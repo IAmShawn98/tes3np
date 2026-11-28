@@ -4602,6 +4602,47 @@ CheckNativeMacroPanelProtocol()
         IniDelete(path, "Values", "slots")
         if IsObject(ReadNativeMacroPanelView(link))
             return false
+        IniWrite("ordered-choice", folder "\panel.ini", "Field2", "Type")
+        IniWrite("1,2,3,4,5,6,7,8,9", folder "\panel.ini", "Field2", "Choices")
+        IniWrite("3", folder "\panel.ini", "Field2", "MaxSelections")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || spec.Fields[1].Kind != "text" || spec.Fields[2].Choices.Length != 9
+            return false
+        field := spec.Fields[2]
+        for minWidth in [72, 110, 170]
+        {
+            grid := NativeMacroChoiceGridPlan(9, minWidth, 34)
+            if grid.Width < minWidth || grid.Columns * grid.Width + (grid.Columns - 1) * 6 > 312
+                || grid.Height < Ceil(9 / grid.Columns) * 40
+                return false
+        }
+        if !IsObject(ParseNativeMacroChoices(field, "")) || IsObject(ParseNativeMacroChoices(field, "1, 1"))
+            || IsObject(ParseNativeMacroChoices(field, "1, 2, 3, 4")) || IsObject(ParseNativeMacroChoices(field, "0"))
+            return false
+        value := ToggleNativeMacroChoiceValue(field, "", "3")
+        value := ToggleNativeMacroChoiceValue(field, value, "2")
+        value := ToggleNativeMacroChoiceValue(field, value, "7")
+        if value != "3, 2, 7" || ToggleNativeMacroChoiceValue(field, value, "9") != value
+            return false
+        value := ToggleNativeMacroChoiceValue(field, value, "2")
+        if value != "3, 7" || ToggleNativeMacroChoiceValue(field, value, "2") != "3, 7, 2"
+            || ToggleNativeMacroChoiceValue(field, "3", "3") != ""
+            return false
+        link.PanelSpec := spec
+        IniWrite("3, 2, 7", path, "Values", "slots")
+        if !IsObject(ReadNativeMacroPanelView(link))
+            return false
+        IniWrite("3, 3", path, "Values", "slots")
+        if IsObject(ReadNativeMacroPanelView(link))
+            return false
+        IniWrite("1,1", folder "\panel.ini", "Field2", "Choices")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("1,2,3", folder "\panel.ini", "Field2", "Choices")
+        IniWrite("4", folder "\panel.ini", "Field2", "MaxSelections")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("3", folder "\panel.ini", "Field2", "MaxSelections")
         IniWrite("key", folder "\panel.ini", "Field2", "Id")
         return !IsObject(ReadNativeMacroPanelSpec(folder))
     }

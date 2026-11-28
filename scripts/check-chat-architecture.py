@@ -2440,7 +2440,14 @@ expect(
     and 'FileMove(path, link.Folder "\\panel-command.ini", true)' in macro_menu_ui
     and 'NativeMacroPanelText("bad" Chr(10) "value", 120)' in launcher_smoke_tests
     and 'CheckNativeMacroPanelProtocol()' in launcher_smoke_tests
-    and 'MoveStyledButton(button, bx, by, stackButtons ? 624 : 196, buttonHeight)' in macro_menu_ui,
+    and 'MoveStyledButton(button, bx, by, stackButtons ? 624 : 196, buttonHeight)' in macro_menu_ui
+    and 'field.Kind = "ordered-choice"' in macro_menu_ui
+    and 'ParseNativeMacroChoices(field, value)' in macro_menu_ui
+    and 'ToggleNativeMacroChoiceValue(field, value, choice)' in macro_menu_ui
+    and 'SetNativeMacroPanelFieldsEnabled(panel, false)' in macro_menu_ui
+    and 'ToggleNativeMacroChoiceValue(field, value, "9") != value' in launcher_smoke_tests
+    and 'NativeMacroChoiceGridPlan(field.Choices.Length, minWidth, buttonHeight)' in macro_menu_ui
+    and 'NativeMacroChoiceGridPlan(9, minWidth, 34)' in launcher_smoke_tests,
 )
 
 login_progress = (ROOT / "src" / "ui" / "login-progress.ahk").read_text(encoding="utf-8-sig")

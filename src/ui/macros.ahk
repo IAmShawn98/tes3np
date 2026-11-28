@@ -1612,7 +1612,7 @@ ReadNativeMacroPanelSpec(folder)
         count := IniRead(path, "Panel", "Fields", "")
         if !RegExMatch(count, "^[1-6]$")
             return 0
-        fields := [], seen := Map()
+        fields := [], seen := Map(), orderedCount := 0
         seen.CaseSense := "Off"
         Loop count + 0
         {
@@ -1623,7 +1623,32 @@ ReadNativeMacroPanelSpec(folder)
                 || label = "" || !NativeMacroPanelText(label, 64)
                 return 0
             seen[id] := true
-            fields.Push({Id: id, Label: label})
+            kind := IniRead(path, section, "Type", "text")
+            field := {Id: id, Label: label, Kind: kind}
+            if kind = "ordered-choice"
+            {
+                orderedCount += 1
+                if orderedCount > 1
+                    return 0
+                choices := IniRead(path, section, "Choices", "")
+                limit := IniRead(path, section, "MaxSelections", "")
+                if !RegExMatch(choices, "^[1-9A-Z](,[1-9A-Z]){0,8}$") || !RegExMatch(limit, "^[1-3]$")
+                    return 0
+                field.Choices := StrSplit(choices, ",")
+                field.Limit := limit + 0
+                unique := Map()
+                for choice in field.Choices
+                {
+                    if unique.Has(choice)
+                        return 0
+                    unique[choice] := true
+                }
+                if field.Limit > field.Choices.Length
+                    return 0
+            }
+            else if kind != "text"
+                return 0
+            fields.Push(field)
         }
         extra := IniRead(path, "Panel", "ExtraAction", "")
         if extra != "" && !NativeMacroPanelText(extra, 22)
@@ -1669,12 +1694,119 @@ ReadNativeMacroPanelView(link)
             value := IniRead(path, "Values", field.Id, Chr(1))
             if !NativeMacroPanelText(value, 80)
                 return 0
+            if field.Kind = "ordered-choice" && !IsObject(ParseNativeMacroChoices(field, value))
+                return 0
             values[field.Id] := value
         }
         return {Ack: ack + 0, Status: status, Message: message, Values: values}
     }
     catch
         return 0
+}
+
+ParseNativeMacroChoices(field, value)
+{
+    selected := []
+    if value = ""
+        return selected
+    seen := Map()
+    for token in StrSplit(value, ",")
+    {
+        choice := Trim(token)
+        found := false
+        for option in field.Choices
+            if option == choice
+                found := true
+        if !found || seen.Has(choice) || selected.Length >= field.Limit
+            return 0
+        seen[choice] := true
+        selected.Push(choice)
+    }
+    return selected
+}
+
+NativeMacroChoicesText(selected)
+{
+    value := ""
+    for choice in selected
+        value .= (value = "" ? "" : ", ") choice
+    return value
+}
+
+ToggleNativeMacroChoiceValue(field, value, choice)
+{
+    selected := ParseNativeMacroChoices(field, value)
+    if !IsObject(selected)
+        return value
+    for index, option in selected
+        if option == choice
+        {
+            selected.RemoveAt(index)
+            return NativeMacroChoicesText(selected)
+        }
+    if selected.Length >= field.Limit
+        return value
+    for option in field.Choices
+        if option == choice
+        {
+            selected.Push(choice)
+            return NativeMacroChoicesText(selected)
+        }
+    return value
+}
+
+NativeMacroChoiceGridPlan(count, minWidth, buttonHeight)
+{
+    columns := Max(1, Min(3, Floor(318 / (minWidth + 6))))
+    width := Floor((312 - (columns - 1) * 6) / columns)
+    return {Columns: columns, Width: width, Height: Ceil(count / columns) * (buttonHeight + 6) + 4}
+}
+
+RefreshNativeMacroPicker(picker, enabled)
+{
+    selected := ParseNativeMacroChoices(picker.Field, picker.Edit.Value)
+    if !IsObject(selected)
+        selected := []
+    for choice, button in picker.Buttons
+    {
+        position := 0
+        for index, option in selected
+            if option == choice
+                position := index
+        caption := choice (position ? " (" position ")" : "")
+        if button.Text != caption
+        {
+            button.Text := caption
+            DllCall("InvalidateRect", "Ptr", button.Hwnd, "Ptr", 0, "Int", 0)
+        }
+        allowed := enabled && (position || selected.Length < picker.Field.Limit)
+        if button.Enabled != !!allowed
+            button.Enabled := !!allowed
+    }
+}
+
+ToggleNativeMacroChoice(id, choice, *)
+{
+    global NativeMacroPanel
+    if !IsObject(NativeMacroPanel)
+        return
+    panel := NativeMacroPanel
+    if !panel.Loaded || panel.PendingAction != "" || !panel.Pickers.Has(id)
+        return
+    picker := panel.Pickers[id]
+    if !picker.Edit.Enabled
+        return
+    picker.Edit.Value := ToggleNativeMacroChoiceValue(picker.Field, picker.Edit.Value, choice)
+    RefreshNativeMacroPicker(picker, true)
+}
+
+SetNativeMacroPanelFieldsEnabled(panel, enabled)
+{
+    for id, edit in panel.Edits
+        if edit.Enabled != enabled
+            edit.Enabled := enabled
+    for id, picker in panel.Pickers
+        RefreshNativeMacroPicker(picker, enabled)
 }
 
 OpenNativeMacroPanel(item, link)
@@ -1694,17 +1826,38 @@ OpenNativeMacroPanel(item, link)
         SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
         status := panel.Add("Text", "x28 y" y " w624 h82 BackgroundTrans +Wrap", "Waiting for macro status...")
         y += 90
-        edits := Map()
+        edits := Map(), pickers := Map()
         for field in link.PanelSpec.Fields
         {
             SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
             label := panel.Add("Text", "x28 y" (y + 4) " w300 BackgroundTrans +Wrap", field.Label)
             label.GetPos(, , , &lh)
             height := Max(34, lh + 8, MeasureAccessibleSingleLineText(label, "Ag").Height + 10)
-            edit := AddThemedEdit(panel, "x340 y" y " w312 h" height " Limit80 -Multi")
+            edit := AddThemedEdit(panel, "x340 y" y " w312 h" height " Limit80 -Multi"
+                (field.Kind = "ordered-choice" ? " +ReadOnly" : ""))
             edit.Enabled := false
             edits[field.Id] := edit
             y += height + 10
+            if field.Kind = "ordered-choice"
+            {
+                buttons := Map(), buttonHeight := 34, minWidth := 72
+                for choice in field.Choices
+                {
+                    button := AddStyledButton(panel, 340, y, 100, 34, choice,
+                        ToggleNativeMacroChoice.Bind(field.Id, choice))
+                    extent := MeasureAccessibleSingleLineText(button, choice " (" field.Limit ")")
+                    minWidth := Max(minWidth, extent.Width + 20)
+                    buttonHeight := Max(buttonHeight, extent.Height + 12)
+                    button.Enabled := false
+                    buttons[choice] := button
+                }
+                grid := NativeMacroChoiceGridPlan(field.Choices.Length, minWidth, buttonHeight)
+                for index, choice in field.Choices
+                    MoveStyledButton(buttons[choice], 340 + Mod(index - 1, grid.Columns) * (grid.Width + 6),
+                        y + ((index - 1) // grid.Columns) * (buttonHeight + 6), grid.Width, buttonHeight)
+                y += grid.Height
+                pickers[field.Id] := {Field: field, Edit: edit, Buttons: buttons}
+            }
         }
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
         feedback := panel.Add("Text", "x28 y" y " w624 h66 BackgroundTrans +Wrap", "")
@@ -1740,7 +1893,7 @@ OpenNativeMacroPanel(item, link)
         panel.NativePromptHeight := required
         panel.NativePromptBackground.Move(, , , required - 4)
         NativeMacroPanel := {Gui: panel, Link: link, Status: status, Feedback: feedback,
-            Edits: edits, Save: save, Extra: extra, Loaded: false, Waiting: link.PanelSerial,
+            Edits: edits, Pickers: pickers, Save: save, Extra: extra, Loaded: false, Waiting: link.PanelSerial,
             PendingAction: "", PendingSince: A_TickCount}
         panel.OnEvent("Escape", CloseNativeMacroPanel)
         panel.OnEvent("Close", CloseNativeMacroPanel)
@@ -1798,6 +1951,7 @@ RefreshNativeMacroPanel(*)
         panel.Save.Enabled := false
         if IsObject(panel.Extra)
             panel.Extra.Enabled := false
+        SetNativeMacroPanelFieldsEnabled(panel, false)
         return
     }
     if NativeMacroPanel != panel
@@ -1817,8 +1971,6 @@ RefreshNativeMacroPanel(*)
         if !panel.Loaded || (panel.PendingAction = "save" && view.Message = "Saved")
             for id, edit in panel.Edits
                 edit.Value := view.Values[id]
-        for id, edit in panel.Edits
-            edit.Enabled := true
         panel.Loaded := true
         action := panel.PendingAction
         panel.PendingAction := ""
@@ -1830,6 +1982,7 @@ RefreshNativeMacroPanel(*)
             return
         }
     }
+    SetNativeMacroPanelFieldsEnabled(panel, true)
     panel.Save.Enabled := true
     if IsObject(panel.Extra)
         panel.Extra.Enabled := true
@@ -1876,8 +2029,7 @@ SendNativeMacroPanelCommand(action, *)
         panel.Save.Enabled := false
         if IsObject(panel.Extra)
             panel.Extra.Enabled := false
-        for id, edit in panel.Edits
-            edit.Enabled := false
+        SetNativeMacroPanelFieldsEnabled(panel, false)
     }
     catch
         panel.Feedback.Text := "Could not send the request. Try again."
