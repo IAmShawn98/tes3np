@@ -517,6 +517,29 @@ CheckCrashRecoveryProfiles()
         || IsTES3MPCrashExit(0xC000013A) || IsTES3MPCrashExit(0xC0000135)
         || NewCharacterProfile().AutoReconnect
         ExitApp(222)
+    if !GameRecoveryStatusAllowsLaunch(1, 100, 45100)
+        || GameRecoveryStatusAllowsLaunch(1, 100, 45101)
+        || GameRecoveryStatusAllowsLaunch(2, 100, 100)
+        || GameRecoveryStatusAllowsLaunch(0, 100, 100)
+        || GameRecoveryStatusAllowsLaunch(3, 100, 100)
+        || GameRecoveryStatusAllowsLaunch(1, 0, 100)
+        || GameRecoveryBackoff(1) != 5000 || GameRecoveryBackoff(2) != 10000
+        || GameRecoveryBackoff(10) != 60000
+        || GameRecoveryErrorKind("Connection lost") != "Connection"
+        || GameRecoveryErrorKind("Connection error: wrong password") != "Permanent"
+        || GameRecoveryErrorKind("Plugin mismatch: disconnected") != "Permanent"
+        || GameRecoveryErrorKind("Application has stopped working") != "Crash"
+        ExitApp(222)
+    request := ParseMacroSessionRequest("2|stop")
+    if !IsObject(request) || request.Serial != 2 || request.Action != "stop"
+        || IsObject(ParseMacroSessionRequest("0|arm"))
+        || IsObject(ParseMacroSessionRequest("2|restart"))
+        || MacroSessionPayload({Record: 0, State: "Waiting", Serial: 1}) != "1|1|Waiting|0|0|0"
+        ExitApp(222)
+    disabled := NewCharacterProfile()
+    record := NewTrackedGameSession(disabled)
+    if record.AllowRecovery || IsObject(record.Profile) || IsObject(RecoveryProfileForRecord(record))
+        ExitApp(222)
     oldProfile := NewCharacterProfile()
     oldProfile.Name := "Recovery fixture"
     oldProfile.AutoReconnect := true

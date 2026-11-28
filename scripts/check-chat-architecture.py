@@ -2410,6 +2410,23 @@ expect(
     and 'Client.Profile := 0' in section_between(session, "StopClient(*)", "\nFindGameWindow(")
     and 'ReleaseTES3NPGameClients()' in bootstrap,
 )
+expect(
+    "Generic opt-in macro session handoff preserves per-character recovery and fresh Online gate",
+    'IniRead(macro.Folder "\\macro.ini", "Macro", "SessionProtocol", "") = "1"' in macro_menu_ui
+    and '--tes3np-session-v1' in macro_menu_ui
+    and 'AttachWaitingMacroSession(record, macroClaim)' in session
+    and 'Crash Assist is disabled for this character.' in session
+    and 'link.Serial != claim.Serial' in macro_menu_ui
+    and 'ProcessCreationStamp(handle)' in session
+    and 'Profile: profile.AutoReconnect ? profile : 0' in session
+    and 'TES3NPRecoveryQueue[record] := record' in session
+    and 'if Client.Enabled || !GameRecoveryServerOnline() || CountTES3NPGameClients() >= 4' in session
+    and 'if Client.Recovering && !GameRecoveryServerOnline()' in session
+    and 'GameRecoveryStatusAllowsLaunch(1, 100, 45101)' in launcher_smoke_tests
+    and 'ParseMacroSessionRequest("2|stop")' in launcher_smoke_tests
+    and 'StopTrackedMacroProcess(macro.ProcessHandle)' in macro_menu_ui,
+)
+
 login_progress = (ROOT / "src" / "ui" / "login-progress.ahk").read_text(encoding="utf-8-sig")
 login_cleanup = section_between(login_progress, "UpdateGameLoginProgress(*)", "\n}")
 session_stop = section_between(session, "StopClient(*)", "\nFindGameWindow(")

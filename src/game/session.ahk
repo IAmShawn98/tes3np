@@ -2,8 +2,10 @@
 
 ; Track successfully launched clients without retaining credentials or HWNDs.
 global TES3NPActiveGameHandles := []
-; Only opted-in characters retain a reconnect reference after login.
+; Only opted-in characters retain a reconnect reference; session-aware macros
+; can observe a selected process without owning its login or recovery.
 global TES3NPCrashRecovery := Map()
+global TES3NPRecoveryQueue := Map()
 global GameRecoveryGeneration := 0
 
 CountTES3NPGameClients()
@@ -97,18 +99,41 @@ LaunchProfileIndex(index)
         return
     profile := Profiles[index]
     executable := GetSharedExecutable()
+    claim := GetWaitingMacroSession()
+    if IsObject(claim) && !profile.AutoReconnect
+    {
+        answer := MsgBox("A session-aware macro is waiting for a character. Crash Assist is disabled for this character."
+            . "`n`nYes: continue without automatic recovery.`nNo: return to Character Book to enable Crash Assist, then Play again.",
+            "Crash Assist is disabled", "YesNo Icon! Default2")
+        if answer != "Yes"
+            return
+    }
     if ValidateLaunch(profile, executable)
-        StartProfileSession(profile, executable)
+    {
+        if IsObject(claim)
+            StartProfileSession(profile, executable, false, false, -1, 0, claim)
+        else
+            StartProfileSession(profile, executable)
+    }
 }
 
-StartProfileSession(profile, executable, packChecked := false, packCurrent := false, recoveryGeneration := -1)
+StartProfileSession(profile, executable, packChecked := false, packCurrent := false, recoveryGeneration := -1,
+    record := 0, macroClaim := 0)
 {
-    global Client, TES3MPLastMismatchEvidence, DataFile, GameRecoveryGeneration
+    global Client, TES3MPLastMismatchEvidence, DataFile, GameRecoveryGeneration, TES3NPRecoveryQueue
     recovering := recoveryGeneration >= 0
     if recovering
     {
-        profile := FindCrashRecoveryProfile(profile)
-        if !IsObject(profile) || recoveryGeneration != GameRecoveryGeneration
+        if !IsObject(record) || !TES3NPRecoveryQueue.Has(record) || recoveryGeneration != GameRecoveryGeneration
+            return
+        record.PreflightUntil := 0
+        profile := RecoveryProfileForRecord(record)
+        if !IsObject(profile)
+        {
+            CancelQueuedGameRecovery(record)
+            return
+        }
+        if !GameRecoveryServerOnline()
             return
     }
     ; A file picker or prompt can yield to another launch request.
@@ -116,21 +141,50 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
         return
     config := PatchConfigurationPath()
     if !packChecked && ExpansionPackInLoadOrder(config)
-        && TES3MPCheckExpansionBeforeAction(config, ResumeProfileLaunch.Bind(profile, executable, recoveryGeneration))
+        && TES3MPCheckExpansionBeforeAction(config,
+            ResumeProfileLaunch.Bind(profile, executable, recoveryGeneration, record, macroClaim))
+    {
+        if recovering
+            record.PreflightUntil := A_TickCount + 120000
         return
+    }
     previousCritical := Critical("On")
     try
     {
         if Client.Enabled || !CanUseNPLauncher(false)
-            || (recovering && recoveryGeneration != GameRecoveryGeneration)
+            || (recovering && (recoveryGeneration != GameRecoveryGeneration
+                || !TES3NPRecoveryQueue.Has(record) || !GameRecoveryServerOnline()))
             return
+        if recovering
+        {
+            TES3NPRecoveryQueue.Delete(record)
+            record.Profile := profile
+            record.RecoveryCause := ""
+        }
+        else if IsObject(profile)
+        {
+            superseded := []
+            for _, pending in TES3NPRecoveryQueue
+                if pending.Profile.Name == profile.Name && pending.Profile.Password == profile.Password
+                    superseded.Push(pending)
+            for pending in superseded
+                CancelQueuedGameRecovery(pending)
+            if profile.AutoReconnect || IsObject(macroClaim)
+            {
+                record := NewTrackedGameSession(profile)
+                AttachWaitingMacroSession(record, macroClaim)
+            }
+        }
+        if IsObject(record)
+            SetTrackedGameState(record, "LoggingIn")
         session := {PID: 0, HWND: 0, Phase: "launch", Deadline: 0, Enabled: true, LaunchIssued: false,
             Profile: IsObject(profile) ? {Name: profile.Name, Password: profile.Password} : 0, Executable: executable,
             UsernameDelay: IsObject(profile) ? profile.UsernameDelay : 0,
             PasswordDelay: IsObject(profile) ? profile.PasswordDelay : 0,
             LoadDelay: IsObject(profile) ? profile.LoadDelay : 0, ProcessHandle: 0,
             ExpansionPackCurrent: packCurrent,
-            SavedProfile: IsObject(profile) && profile.AutoReconnect ? profile : 0, Recovering: recovering}
+            SavedProfile: IsObject(profile) && profile.AutoReconnect ? profile : 0, Recovering: recovering,
+            SessionRecord: record}
         Client := session
     }
     finally Critical(previousCritical)
@@ -155,27 +209,41 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
     ClientTick()
 }
 
-ResumeProfileLaunch(profile, executable, recoveryGeneration, packCurrent := false)
+ResumeProfileLaunch(profile, executable, recoveryGeneration, record := 0, macroClaim := 0, packCurrent := false)
 {
-    StartProfileSession(profile, executable, true, packCurrent, recoveryGeneration)
+    StartProfileSession(profile, executable, true, packCurrent, recoveryGeneration, record, macroClaim)
 }
 
 StopGameRecovery(*)
 {
-    global TES3NPCrashRecovery, GameRecoveryGeneration
+    global TES3NPCrashRecovery, GameRecoveryGeneration, TES3NPRecoveryQueue
     GameRecoveryGeneration += 1
-    TES3NPCrashRecovery.Clear()
+    for _, record in TES3NPCrashRecovery
+        record.AllowRecovery := false, record.Profile := 0
+    for _, record in TES3NPRecoveryQueue
+    {
+        record.AllowRecovery := false
+        SetTrackedGameState(record, "Ended")
+    }
+    TES3NPRecoveryQueue.Clear()
     StopClient()
 }
 
 StopClient(*)
 {
-    global Client, LoginProgressMode, LoginProgressCloseAt, TES3NPCrashRecovery
+    global Client, LoginProgressMode, LoginProgressCloseAt, TES3NPCrashRecovery, TES3NPRecoveryQueue
+    if Client.HasOwnProp("SessionRecord") && IsObject(Client.SessionRecord)
+    {
+        record := Client.SessionRecord
+        if record.State = "LoggingIn" || (record.State = "Recovering" && !TES3NPRecoveryQueue.Has(record))
+            SetTrackedGameState(record, "Failed")
+        Client.SessionRecord := 0
+    }
     wasEnabled := Client.Enabled
     phase := Client.Phase
     Client.Enabled := false
     Client.Phase := "stopped"
-    if !TES3NPCrashRecovery.Count
+    if !TES3NPCrashRecovery.Count && !TES3NPRecoveryQueue.Count
         SetTimer(ClientTick, 0)
     ; Saved LoadDelay may be only one second. Keep the four-second visual
     ; finishing sequence alive when the successful manual watchdog ends.
@@ -261,42 +329,222 @@ ReadTES3MPExitCode(handle)
     return -1
 }
 
+; A macro sees only the opaque lifetime of this record, never the saved profile.
+NewTrackedGameSession(profile)
+{
+    return {Profile: profile.AutoReconnect ? profile : 0, Link: 0, State: "LoggingIn", PID: 0, HWND: 0, Handle: 0,
+        Birth: 0, AllowRecovery: !!profile.AutoReconnect, RecoveryCause: "", Attempts: 0, Due: 0,
+        ReadyAt: 0, NextProbe: 0, PreflightUntil: 0}
+}
+
+SetTrackedGameState(record, state)
+{
+    record.State := state
+    if state = "Ended" || state = "Failed"
+        record.Profile := 0, record.AllowRecovery := false
+    if IsObject(record.Link) && record.Link.Record == record
+        record.Link.State := state
+}
+
+ProcessCreationStamp(handle)
+{
+    if !handle
+        return 0
+    times := Buffer(32, 0)
+    if !DllCall("GetProcessTimes", "Ptr", handle, "Ptr", times.Ptr,
+        "Ptr", times.Ptr + 8, "Ptr", times.Ptr + 16, "Ptr", times.Ptr + 24)
+        return 0
+    return NumGet(times, 0, "Int64")
+}
+
+RecoveryProfileForRecord(record)
+{
+    return record.AllowRecovery ? FindCrashRecoveryProfile(record.Profile) : 0
+}
+
+GameRecoveryStatusAllowsLaunch(status, seen, now)
+{
+    return status = 1 && seen > 0 && now >= seen && now - seen <= 45000
+}
+
+GameRecoveryServerOnline()
+{
+    global LauncherServerStatus, LauncherServerStatusSeen, EmbeddedChatPid
+    return EmbeddedChatPid && ProcessExist(EmbeddedChatPid)
+        && GameRecoveryStatusAllowsLaunch(LauncherServerStatus, LauncherServerStatusSeen, A_TickCount)
+}
+
+GameRecoveryBackoff(attempts)
+{
+    return Min(60000, 5000 * (2 ** Min(4, Max(0, attempts - 1))))
+}
+
+; Permanent-login evidence takes precedence over broad connection wording.
+GameRecoveryErrorKind(details)
+{
+    if RegExMatch(details, "i)(password|credentials|authentication|banned|kicked|plugins?|load order|version mismatch|missing (master|file|dll))")
+        return "Permanent"
+    if RegExMatch(details, "i)(connection (error|failed|lost|closed)|disconnected|failed to connect|unable to connect|server unavailable)")
+        return "Connection"
+    if RegExMatch(details, "i)(has stopped working|unhandled exception|application crash)")
+        return "Crash"
+    return ""
+}
+
+; Only a dialog belonging to this exact game is evidence.
+FindTrackedGameError(record)
+{
+    if !record.Handle || !record.PID
+        || DllCall("WaitForSingleObject", "Ptr", record.Handle, "UInt", 0, "UInt") != 258
+        return ""
+    for hwnd in WinGetList()
+    {
+        if hwnd = record.HWND
+            continue
+        try
+        {
+            if !DllCall("IsWindowVisible", "Ptr", hwnd) || WinGetClass("ahk_id " hwnd) != "#32770"
+                continue
+            pid := WinGetPID("ahk_id " hwnd)
+            owner := DllCall("GetWindow", "Ptr", hwnd, "UInt", 4, "Ptr")
+            if pid != record.PID && (!record.HWND || owner != record.HWND)
+                continue
+            if owner = record.HWND && owner && WinGetPID("ahk_id " owner) != record.PID
+                continue
+            kind := GameRecoveryErrorKind(WinGetTitle("ahk_id " hwnd) . " " . WinGetText("ahk_id " hwnd))
+            if kind != ""
+                return kind
+        }
+        catch
+            continue
+    }
+    return ""
+}
+
+QueueTrackedGameRecovery(record, increment := true)
+{
+    global TES3NPRecoveryQueue, AppConfig
+    record.Handle := 0, record.PID := 0, record.HWND := 0, record.Birth := 0
+    if !IsObject(RecoveryProfileForRecord(record))
+    {
+        SetTrackedGameState(record, "Ended")
+        return false
+    }
+    if record.ReadyAt && A_TickCount - record.ReadyAt >= 60000
+        record.Attempts := 0
+    record.ReadyAt := 0
+    if increment
+        record.Attempts += 1
+    record.Due := A_TickCount + GameRecoveryBackoff(record.Attempts)
+    record.PreflightUntil := 0
+    TES3NPRecoveryQueue[record] := record
+    SetTrackedGameState(record, "Recovering")
+    SetTimer(ClientTick, AppConfig.WatchdogMs)
+    LogLauncherEvent("GAME | RECOVERY | Character recovery queued; waiting for fresh Online status and retry delay.")
+    return true
+}
+
+CancelQueuedGameRecovery(record)
+{
+    global TES3NPRecoveryQueue
+    if TES3NPRecoveryQueue.Has(record)
+        TES3NPRecoveryQueue.Delete(record)
+    SetTrackedGameState(record, "Ended")
+}
+
 CheckTES3MPCrashRecovery()
 {
-    global Client, TES3NPCrashRecovery, GameRecoveryGeneration
-    global ExpansionMismatchDialog, ExpansionInstallPromptGui, ExpansionAutoFailurePromptGui
+    global Client, TES3NPCrashRecovery, TES3NPRecoveryQueue, GameRecoveryGeneration
+    global ExpansionMismatchDialog, ExpansionInstallPromptGui, ExpansionAutoFailurePromptGui, ExpansionPackPreflight
     static checking := false
-    if checking || !CanUseNPLauncher(false) || IsObject(ExpansionMismatchDialog)
+    if checking || Client.Enabled || !CanUseNPLauncher(false) || IsObject(ExpansionMismatchDialog)
         || IsObject(ExpansionInstallPromptGui) || IsObject(ExpansionAutoFailurePromptGui)
+        || IsObject(ExpansionPackPreflight)
         return
     checking := true
     try
     {
-        for handle, profile in TES3NPCrashRecovery
+        for handle, record in TES3NPCrashRecovery
         {
-            current := FindCrashRecoveryProfile(profile)
-            if IsObject(current)
-                && DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 0, "UInt") = 258
+            if DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 0, "UInt") = 258
+            {
+                if record.RecoveryCause != "" || record.State != "Ready" || A_TickCount < record.NextProbe
+                    continue
+                record.NextProbe := A_TickCount + 10000
+                if !IsObject(record.Link) && !IsObject(RecoveryProfileForRecord(record))
+                    continue
+                kind := FindTrackedGameError(record)
+                if kind = ""
+                    continue
+                if kind = "Permanent"
+                {
+                    SetTrackedGameState(record, "Failed")
+                    continue
+                }
+                if !IsObject(RecoveryProfileForRecord(record))
+                {
+                    SetTrackedGameState(record, "Ended")
+                    continue
+                }
+                if DllCall("TerminateProcess", "Ptr", handle, "UInt", 1)
+                {
+                    record.RecoveryCause := kind
+                    SetTrackedGameState(record, "Recovering")
+                    LogLauncherEvent("GAME | RECOVERY | Game-owned error dialog; waiting for process exit.")
+                }
+                else
+                    SetTrackedGameState(record, "Failed")
+                continue
+            }
+            exitCode := ReadTES3MPExitCode(handle)
+            TES3NPCrashRecovery.Delete(handle)
+            if (record.RecoveryCause != "" || IsTES3MPCrashExit(exitCode)) && record.AllowRecovery
+                QueueTrackedGameRecovery(record)
+            else
+                SetTrackedGameState(record, "Ended")
+            CountTES3NPGameClients()
+            break
+        }
+        expired := []
+        for _, record in TES3NPRecoveryQueue
+            if !IsObject(RecoveryProfileForRecord(record))
+                expired.Push(record)
+        for record in expired
+            CancelQueuedGameRecovery(record)
+        if Client.Enabled || !GameRecoveryServerOnline() || CountTES3NPGameClients() >= 4
+            return
+        for _, record in TES3NPRecoveryQueue
+        {
+            profile := RecoveryProfileForRecord(record)
+            if !IsObject(profile)
+            {
+                CancelQueuedGameRecovery(record)
+                break
+            }
+            if record.PreflightUntil
+            {
+                if A_TickCount >= record.PreflightUntil
+                    CancelQueuedGameRecovery(record)
+                continue
+            }
+            if A_TickCount < record.Due
                 continue
             generation := GameRecoveryGeneration
-            if !TES3NPCrashRecovery.Has(handle)
-                break
-            TES3NPCrashRecovery.Delete(handle)
-            exitCode := ReadTES3MPExitCode(handle)
-            CountTES3NPGameClients()
-            if IsObject(current) && IsTES3MPCrashExit(exitCode)
-            {
-                LogLauncherEvent("GAME | RECOVERY | Relaunch after TES3MP crash | Exit code: " Format("0x{:08X}", exitCode) ".")
-                executable := GetSharedExecutable()
-                if ValidateLaunch(current, executable)
-                    StartProfileSession(current, executable, false, false, generation)
-            }
+            record.Due := A_TickCount + 5000
+            executable := GetSharedExecutable()
+            if !ValidateLaunch(profile, executable)
+                CancelQueuedGameRecovery(record)
+            else if generation = GameRecoveryGeneration && TES3NPRecoveryQueue.Has(record)
+                StartProfileSession(profile, executable, false, false, generation, record)
             break
         }
     }
-    finally checking := false
-    if !Client.Enabled && !TES3NPCrashRecovery.Count
-        SetTimer(ClientTick, 0)
+    finally
+    {
+        checking := false
+        if !Client.Enabled && !TES3NPCrashRecovery.Count && !TES3NPRecoveryQueue.Count
+            SetTimer(ClientTick, 0)
+    }
 }
 
 ClientTick()
@@ -332,6 +580,17 @@ ClientTick()
                 return
             SplitPath(Client.Executable, , &workingDirectory)
             Client.LogWatch := CaptureTES3MPLogBaseline()
+            if Client.Recovering && !GameRecoveryServerOnline()
+            {
+                QueueTrackedGameRecovery(Client.SessionRecord, false)
+                StopClient()
+                return
+            }
+            if Client.Recovering && !IsObject(RecoveryProfileForRecord(Client.SessionRecord))
+            {
+                StopClient()
+                return
+            }
             Run('"' Client.Executable '" --connect=' AppConfig.Server, workingDirectory, , &pid)
             Client.PID := pid
             ; Keep a handle for the lifetime of the launched process, including
@@ -343,6 +602,12 @@ ClientTick()
             {
                 Client.ProcessHandle := handle
                 TES3NPActiveGameHandles.Push(handle)
+            }
+            if IsObject(Client.SessionRecord)
+            {
+                record := Client.SessionRecord
+                record.Handle := handle, record.PID := pid
+                record.Birth := ProcessCreationStamp(handle)
             }
             Client.Phase := "window"
             Client.Deadline := A_TickCount + AppConfig.GameWindowWaitMs
@@ -382,10 +647,11 @@ ClientTick()
                     codeText .= " (illegal instruction)"
             }
             LogLauncherEvent("GAME | EXIT | Process ended | Phase: " Client.Phase " | Exit code: " codeText " | Mode: " IniRead(DataFile, "Launch", "ClientMode", "Bundled"))
-            retryCrash := !Client.Recovering && IsTES3MPCrashExit(exitCode) && IsObject(FindCrashRecoveryProfile(Client.SavedProfile))
-            if retryCrash
-                TES3NPCrashRecovery[Client.ProcessHandle] := Client.SavedProfile
-            else
+            record := Client.SessionRecord
+            retryCrash := IsObject(record) && Client.ProcessHandle
+                && (record.RecoveryCause != "" || IsTES3MPCrashExit(exitCode))
+                && QueueTrackedGameRecovery(record)
+            if !retryCrash
                 LogLauncherEvent("GAME | Game process closed; login recovery stopped.")
             failedToStart := Client.Phase = "window" && !retryCrash
             StopClient()
@@ -401,12 +667,42 @@ ClientTick()
             }
             return
         }
+        if IsObject(Client.SessionRecord)
+        {
+            record := Client.SessionRecord
+            if record.RecoveryCause != ""
+                return
+            if A_TickCount >= record.NextProbe
+            {
+                record.NextProbe := A_TickCount + 1000
+                kind := FindTrackedGameError(record)
+                if kind != ""
+                {
+                    if kind = "Permanent"
+                    {
+                        EndClientMonitoring("Game-owned permanent login error; automatic recovery stopped")
+                        return
+                    }
+                    if IsObject(RecoveryProfileForRecord(record)) && Client.ProcessHandle
+                        && DllCall("TerminateProcess", "Ptr", Client.ProcessHandle, "UInt", 1)
+                    {
+                        record.RecoveryCause := kind
+                        SetTrackedGameState(record, "Recovering")
+                        return
+                    }
+                    EndClientMonitoring("Game-owned error dialog; automatic recovery unavailable")
+                    return
+                }
+            }
+        }
         hwnd := FindGameWindow(Client.PID)
         if Client.Phase = "window"
         {
             if hwnd
             {
                 Client.HWND := hwnd
+                if IsObject(Client.SessionRecord)
+                    Client.SessionRecord.HWND := hwnd
                 LogLauncherEvent("GAME | TES3MP game window detected.")
                 if !IsObject(Client.Profile)
                 {
@@ -462,8 +758,16 @@ ClientTick()
             LogLauncherEvent("GAME | SUCCESS | Login completed | Character: " Client.Profile.Name " | Active clients: " CountTES3NPGameClients() ".")
             ; Completed manual logins no longer hold the one-at-a-time login
             ; watchdog. Keep the game running and allow another launch.
-            if Client.ProcessHandle && IsObject(FindCrashRecoveryProfile(Client.SavedProfile))
-                TES3NPCrashRecovery[Client.ProcessHandle] := Client.SavedProfile
+            if Client.ProcessHandle && IsObject(Client.SessionRecord)
+            {
+                record := Client.SessionRecord
+                record.ReadyAt := A_TickCount
+                record.NextProbe := A_TickCount
+                TES3NPCrashRecovery[Client.ProcessHandle] := record
+                ; This is the existing configured LoadDelay, not a server
+                ; assertion that authentication succeeded.
+                SetTrackedGameState(record, "Ready")
+            }
             Client.KeepLoginProgress := true
             StopClient()
             return

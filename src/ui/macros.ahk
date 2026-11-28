@@ -1,3 +1,5 @@
+global MacroSessionLinks := Map()
+
 ; Local macro packages. Import extracts files; only Run executes a chosen script.
 
 BuildMacroBookPanel()
@@ -1166,6 +1168,7 @@ RunSelectedMacro(*)
     }
     if MsgBox("Run " macro.Name "? This tool executes code on your computer. Only run files you trust.", "Run macro / app", 0x124) != "Yes"
         return
+    sessionAware := false
     try
     {
         if macro.Kind = "App"
@@ -1185,14 +1188,21 @@ RunSelectedMacro(*)
                 throw Error("Script no longer exists")
             SplitPath(entry, , &directory)
             ; Macro-specific shortcuts and settings belong to the script.
-            Run('"' interpreter '" "' entry '"', directory, , &pid)
+            if IniRead(macro.Folder "\macro.ini", "Macro", "SessionProtocol", "") = "1"
+            {
+                sessionAware := true
+                StartSessionAwareMacro(interpreter, entry, directory, &pid)
+            }
+            else
+                Run('"' interpreter '" "' entry '"', directory, , &pid)
         }
         if macro.ProcessHandle
             DllCall("CloseHandle", "Ptr", macro.ProcessHandle)
         ; SYNCHRONIZE and PROCESS_TERMINATE bind Stop to this exact process.
-        macro.ProcessHandle := DllCall("OpenProcess", "UInt", 0x100001, "Int", 0, "UInt", pid, "Ptr")
+        macro.ProcessHandle := DllCall("OpenProcess", "UInt", sessionAware ? 0x101001 : 0x100001, "Int", 0, "UInt", pid, "Ptr")
         if !macro.ProcessHandle
         {
+            StopUntrackedMacroSession(pid)
             if ProcessExist(pid)
             {
                 macro.LastError := "Process tracking unavailable"
@@ -1231,7 +1241,7 @@ StopSelectedMacro(*)
     macro := MacroItems[row]
     if MacroProcessRunning(macro)
     {
-        if !DllCall("TerminateProcess", "Ptr", macro.ProcessHandle, "UInt", 0)
+        if !StopTrackedMacroProcess(macro.ProcessHandle)
         {
             macro.LastError := "Could not stop"
             RefreshMacroButtons()
@@ -1255,6 +1265,7 @@ RefreshMacroProcesses()
             MacroList.Modify(row, , macro.Name,
                 ValidMacroApplication(macro) ? "Ready" : "Missing", MacroTypeLabel(macro))
         }
+    PollMacroSessionLinks()
     RefreshMacroButtons()
 }
 
@@ -1310,13 +1321,14 @@ CleanupMacros()
     for macro in MacroItems
     {
         if macro.Kind != "App" && MacroProcessRunning(macro)
-            DllCall("TerminateProcess", "Ptr", macro.ProcessHandle, "UInt", 0)
+            StopTrackedMacroProcess(macro.ProcessHandle)
         if macro.ProcessHandle
         {
             DllCall("CloseHandle", "Ptr", macro.ProcessHandle)
             macro.ProcessHandle := 0
         }
     }
+    CleanupMacroSessionLinks()
 }
 
 ; Single scripts need no archive or manifest. Supporting files belong in a ZIP.
@@ -1340,4 +1352,222 @@ ImportMacroScript(source)
         RefreshMacroButtons()
         MsgBox("Could not copy this AutoHotkey script. Check that the file is readable.", "Import Macro")
     }
+}
+
+
+; Generic optional session protocol. Ordinary macros receive no extra arguments.
+StartSessionAwareMacro(interpreter, entry, directory, &pid)
+{
+    global MacroSessionLinks
+    PollMacroSessionLinks()
+    folder := A_Temp "\tes3np-macro-session-" NewLauncherFileId()
+    if FileExist(folder)
+        throw Error("Macro session directory already exists")
+    DirCreate(folder)
+    link := {Folder: folder, Handle: 0, Serial: 1, State: "Waiting", Record: 0, LastPayload: ""}
+    try
+    {
+        PublishMacroSessionLink(link)
+        if link.LastPayload = ""
+            throw Error("Macro session state could not be initialized")
+        parent := DllCall("GetCurrentProcessId", "UInt")
+        birth := ProcessCreationStamp(DllCall("GetCurrentProcess", "Ptr"))
+        if !birth
+            throw Error("Launcher process identity unavailable")
+        Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth, directory, , &pid)
+        link.Handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", pid, "Ptr")
+        if !link.Handle
+            throw Error("Macro session process tracking unavailable")
+        MacroSessionLinks[pid] := link
+        SetTimer(PollMacroSessionLinks, 250)
+    }
+    catch
+    {
+        DisposeMacroSessionLink(link)
+        throw
+    }
+}
+
+MacroSessionLinkAlive(link)
+{
+    return IsObject(link) && link.Handle
+        && DllCall("WaitForSingleObject", "Ptr", link.Handle, "UInt", 0, "UInt") = 258
+}
+
+ParseMacroSessionRequest(value)
+{
+    if !RegExMatch(value, "^([1-9][0-9]{0,8})\|(arm|stop)\z", &match)
+        return 0
+    return {Serial: match[1] + 0, Action: match[2]}
+}
+
+MacroSessionPayload(link)
+{
+    record := link.Record
+    state := link.State, pid := 0, hwnd := 0, birth := 0
+    if state = "Ready" && IsObject(record)
+    {
+        if record.Handle && record.Birth
+            && DllCall("WaitForSingleObject", "Ptr", record.Handle, "UInt", 0, "UInt") = 258
+        {
+            pid := record.PID, hwnd := record.HWND, birth := record.Birth
+        }
+        else
+            state := "Recovering"
+    }
+    return "1|" link.Serial "|" state "|" pid "|" hwnd "|" birth
+}
+
+PublishMacroSessionLink(link)
+{
+    payload := MacroSessionPayload(link)
+    if payload = link.LastPayload
+        return
+    try
+    {
+        file := FileOpen(link.Folder "\state.tmp", "w", "UTF-8-RAW")
+        file.Write(payload)
+        file.Close()
+        FileMove(link.Folder "\state.tmp", link.Folder "\state.txt", true)
+        link.LastPayload := payload
+    }
+    catch
+    {
+        ; Retry on the next poll. An unreadable state never authorizes input.
+    }
+}
+
+DetachMacroSessionLink(link)
+{
+    if IsObject(link.Record) && link.Record.Link == link
+        link.Record.Link := 0
+    link.Record := 0
+}
+
+DisposeMacroSessionLink(link)
+{
+    DetachMacroSessionLink(link)
+    if link.Handle
+        DllCall("CloseHandle", "Ptr", link.Handle)
+    link.Handle := 0
+    for name in ["state.txt", "state.tmp", "request.txt", "request.tmp"]
+        try FileDelete(link.Folder "\" name)
+    try DirDelete(link.Folder)
+}
+
+StopUntrackedMacroSession(pid)
+{
+    global MacroSessionLinks
+    if MacroSessionLinks.Has(pid)
+    {
+        link := MacroSessionLinks.Delete(pid)
+        if MacroSessionLinkAlive(link)
+            DllCall("TerminateProcess", "Ptr", link.Handle, "UInt", 0)
+        DisposeMacroSessionLink(link)
+    }
+}
+
+PollMacroSessionLinks(*)
+{
+    global MacroSessionLinks
+    static checking := false
+    if checking
+        return
+    checking := true
+    try
+    {
+        dead := []
+        for pid, link in MacroSessionLinks
+        {
+            if !MacroSessionLinkAlive(link)
+            {
+                dead.Push(pid)
+                continue
+            }
+            RefreshMacroSessionRequest(link)
+            PublishMacroSessionLink(link)
+        }
+        for pid in dead
+            if MacroSessionLinks.Has(pid)
+                DisposeMacroSessionLink(MacroSessionLinks.Delete(pid))
+        if !MacroSessionLinks.Count
+            SetTimer(PollMacroSessionLinks, 0)
+    }
+    finally checking := false
+}
+
+GetWaitingMacroSession()
+{
+    global MacroSessionLinks
+    PollMacroSessionLinks()
+    for _, link in MacroSessionLinks
+        if link.State = "Waiting" && MacroSessionLinkAlive(link)
+            return {Link: link, Serial: link.Serial}
+    return 0
+}
+
+AttachWaitingMacroSession(record, claim)
+{
+    if !IsObject(claim)
+        return
+    link := claim.Link
+    RefreshMacroSessionRequest(link)
+    ; A delayed expansion approval must not bind a stopped/rearmed macro.
+    if link.Serial != claim.Serial || link.State != "Waiting" || !MacroSessionLinkAlive(link)
+        return
+    record.Link := link
+    link.Record := record
+    link.State := "LoggingIn"
+}
+
+CleanupMacroSessionLinks()
+{
+    global MacroSessionLinks
+    SetTimer(PollMacroSessionLinks, 0)
+    for _, link in MacroSessionLinks
+        DisposeMacroSessionLink(link)
+    MacroSessionLinks.Clear()
+}
+
+
+RefreshMacroSessionRequest(link)
+{
+    if link.State = "Stopping"
+        return
+    try
+    {
+        path := link.Folder "\request.txt"
+        if FileExist(path) && FileGetSize(path) <= 128
+        {
+            request := ParseMacroSessionRequest(FileRead(path, "UTF-8"))
+            if IsObject(request) && request.Serial > link.Serial
+            {
+                DetachMacroSessionLink(link)
+                link.Serial := request.Serial
+                link.State := request.Action = "arm" ? "Waiting" : "Stopped"
+            }
+        }
+    }
+}
+
+StopTrackedMacroProcess(handle)
+{
+    global MacroSessionLinks
+    ; Only opted-in scripts have query access and a separate matching link.
+    ; Ordinary uploaded scripts retain the existing direct Stop behavior.
+    pid := DllCall("GetProcessId", "Ptr", handle, "UInt")
+    if pid && MacroSessionLinks.Has(pid)
+    {
+        link := MacroSessionLinks[pid]
+        if MacroSessionLinkAlive(link) && ProcessCreationStamp(handle)
+            && ProcessCreationStamp(handle) = ProcessCreationStamp(link.Handle)
+        {
+            DetachMacroSessionLink(link)
+            link.State := "Stopping"
+            PublishMacroSessionLink(link)
+            if DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 1500, "UInt") = 0
+                return true
+        }
+    }
+    return !!DllCall("TerminateProcess", "Ptr", handle, "UInt", 0)
 }
