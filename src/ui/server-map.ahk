@@ -84,6 +84,7 @@ CreateLauncherMapPanel(owner, loadPlacement := true)
         panel.MapBrowserPid := 0
         panel.MapBrowserStarted := false
         panel.MapSizeKey := ""
+        panel.MapStatusScale := 1
         panel.MapManualBounds := loadPlacement ? ReadLauncherMapPlacement() : false
         panel.MapPlacementEnabled := loadPlacement
         panel.MapDrag := false
@@ -298,7 +299,8 @@ LayoutLauncherMapPanel(panel, w, h)
     finally DllCall("gdi32\DeleteObject", "Ptr", frame)
     panel.MapFrame.Move(0, 0, w, h)
     panel.MapTitle.Move(Round((w - titleW) / 2), titleTop, titleW, Max(1, headerPx - titleTop))
-    panel.MapViewport.SetFont("s" Max(5, Round(AccessibilityFontSize(12) * scale * 96 / A_ScreenDPI)) " cE1BD79", LauncherThemeFont())
+    panel.MapStatusScale := scale
+    SetLauncherMapViewportStatus(panel, panel.MapViewport.Text)
     panel.MapViewport.Move(rim, bodyTop, innerW, Max(1, h - footer - bodyTop))
     panel.MapSizeKey := key
 }
@@ -547,9 +549,17 @@ SyncLauncherMapPanelCore()
         && !ProcessExist(LauncherMapPanel.MapBrowserPid)
     {
         LauncherMapPanel.MapBrowserPid := 0
-        LauncherMapPanel.MapViewport.Text := "Map unavailable. Click to retry."
+        SetLauncherMapViewportStatus(LauncherMapPanel, "Map unavailable. Click to retry.")
     }
     return true
+}
+
+SetLauncherMapViewportStatus(panel, text)
+{
+    ; Keep the longer failure messages at their existing size.
+    size := text = "Loading map..." ? 16 : 12
+    panel.MapViewport.SetFont("s" Max(5, Round(AccessibilityFontSize(size) * panel.MapStatusScale * 96 / A_ScreenDPI)) " cE1BD79", LauncherThemeFont())
+    panel.MapViewport.Text := text
 }
 
 StartLauncherMapBrowser(panel)
@@ -561,11 +571,11 @@ StartLauncherMapBrowser(panel)
         return
     panel.MapBrowserStarted := true
     panel.MapBrowserPid := 0
-    panel.MapViewport.Text := "Loading map..."
+    SetLauncherMapViewportStatus(panel, "Loading map...")
     host := A_ScriptDir "\chat-host\tes3np.ChatHost.exe"
     if !FileExist(host)
     {
-        panel.MapViewport.Text := "Map browser missing. Rebuild the launcher."
+        SetLauncherMapViewportStatus(panel, "Map browser missing. Rebuild the launcher.")
         return
     }
     try
@@ -575,7 +585,7 @@ StartLauncherMapBrowser(panel)
         panel.MapBrowserPid := pid
     }
     catch
-        panel.MapViewport.Text := "Map unavailable. Click to retry."
+        SetLauncherMapViewportStatus(panel, "Map unavailable. Click to retry.")
 }
 
 DisposeLauncherMapPanel()

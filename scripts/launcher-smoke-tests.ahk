@@ -3334,6 +3334,12 @@ CheckLauncherMapShell()
                 extent := MeasureAccessibleSingleLineText(LauncherMapPanel.MapTitle, LauncherMapPanel.MapTitle.Text)
                 if vy <= ty + th || vh <= 0 || extent.Width > tw || extent.Height > th
                     throw Error("Map title clips or overlaps its empty viewport.")
+                SetLauncherMapViewportStatus(LauncherMapPanel, "Loading map...")
+                LauncherMapPanel.MapViewport.GetPos(, , &vw, &vh)
+                loadingExtent := MeasureAccessibleSingleLineText(LauncherMapPanel.MapViewport, LauncherMapPanel.MapViewport.Text)
+                if loadingExtent.Width > vw || loadingExtent.Height > vh
+                    throw Error("Map loading text must fit its viewport.")
+                SetLauncherMapViewportStatus(LauncherMapPanel, "")
                 frame := DllCall("SendMessageW", "Ptr", LauncherMapPanel.MapFrame.Hwnd,
                     "UInt", 0x173, "Ptr", 0, "Ptr", 0, "Ptr")
                 info := Buffer(A_PtrSize = 8 ? 32 : 24, 0)

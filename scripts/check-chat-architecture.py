@@ -3253,6 +3253,18 @@ expect(
 map_host = (chat_root / "ServerMapHost.cs").read_text(encoding="utf-8-sig")
 map_program = (chat_root / "Program.cs").read_text(encoding="utf-8-sig")
 expect(
+    "Map loading text uses a larger shared theme font on both native and browser-host surfaces",
+    'using var loadingFont = GameChatTypography.ThemeFont(16, FontStyle.Regular);' in map_host
+    and 'Font = loadingFont, Text = "Loading map..."' in map_host
+    and 'status.Font = loadingFont;\n                status.Text = "Loading map...";' in map_host
+    and 'status.Font = window.Font;\n                status.Text = "Map unavailable. Click to retry.";' in map_host
+    and 'size := text = "Loading map..." ? 16 : 12' in server_map
+    and 'AccessibilityFontSize(size) * panel.MapStatusScale * 96 / A_ScreenDPI' in server_map
+    and 'SetLauncherMapViewportStatus(panel, "Loading map...")' in server_map
+    and 'SetLauncherMapViewportStatus(panel, panel.MapViewport.Text)' in server_map
+    and 'Map loading text must fit its viewport.' in launcher_smoke_tests,
+)
+expect(
     "Public map uses a separate unauthenticated browser and a bounded native viewport",
     'https://map.nerevarineprophecies.com/' in map_host
     and in_order(map_program, 'args[0] == "--server-map"', 'ServerMapHost.Run(args)', 'new GameChatWindow(')

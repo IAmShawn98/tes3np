@@ -72,6 +72,7 @@ internal static class ServerMapHost
         {
             ApplicationConfiguration.Initialize();
             Application.SetDefaultFont(GameChatTypography.ThemeFont(9, FontStyle.Regular));
+            using var loadingFont = GameChatTypography.ThemeFont(16, FontStyle.Regular);
             using var window = new MapBrowserWindow
             {
                 Text = "Server Map",
@@ -89,7 +90,7 @@ internal static class ServerMapHost
             {
                 Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat,
                 BackColor = window.BackColor, ForeColor = Color.FromArgb(225, 189, 121),
-                Text = "Loading map...", TabStop = false, UseVisualStyleBackColor = false
+                Font = loadingFont, Text = "Loading map...", TabStop = false, UseVisualStyleBackColor = false
             };
             status.FlatAppearance.BorderSize = 0;
             window.Controls.Add(status);
@@ -145,6 +146,7 @@ internal static class ServerMapHost
                 if (stopping || window.IsDisposed || !ReferenceEquals(browser, candidate)) return;
                 failed = true;
                 navigationDeadline = null;
+                status.Font = window.Font;
                 status.Text = "Map unavailable. Click to retry.";
                 status.TabStop = true;
                 if (candidate is { IsDisposed: false }) candidate.Hide();
@@ -157,6 +159,7 @@ internal static class ServerMapHost
                 if (loading || stopping || !IsViewport(viewport, ownerPid)) return;
                 loading = true;
                 failed = false;
+                status.Font = loadingFont;
                 status.Text = "Loading map...";
                 status.TabStop = false;
                 status.Show();
