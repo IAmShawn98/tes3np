@@ -1,4 +1,5 @@
 global MacroSessionLinks := Map()
+global NativeMacroPanel := 0
 
 ; Local macro packages. Import extracts files; only Run executes a chosen script.
 
@@ -481,7 +482,11 @@ RefreshMacroBookRows()
         running := MacroProcessRunning(item)
         missing := !ValidMacroApplication(item)
             || (item.Kind != "App" && !ValidMacroEntry(item.Folder, item.Entry))
-        canRun := !missing && !running && !busy
+        panelLink := running ? NativeMacroPanelLink(item) : 0
+        runCaption := IsObject(panelLink) ? "Open" : "Run"
+        if itemRow.Run.Text != runCaption
+            SetPaintedLabelText(itemRow.Run, runCaption)
+        canRun := !missing && (!running || IsObject(panelLink)) && !busy
         canStop := !!running
         canRemove := !running && !busy
         if itemRow.Run.Enabled != canRun
@@ -1159,7 +1164,12 @@ RunSelectedMacro(*)
         return
     macro := MacroItems[row]
     if MacroProcessRunning(macro)
+    {
+        link := NativeMacroPanelLink(macro)
+        if IsObject(link)
+            OpenNativeMacroPanel(macro, link)
         return
+    }
     if !ValidMacroApplication(macro)
         || (macro.Kind != "App" && !ValidMacroEntry(macro.Folder, macro.Entry))
     {
@@ -1191,7 +1201,7 @@ RunSelectedMacro(*)
             if IniRead(macro.Folder "\macro.ini", "Macro", "SessionProtocol", "") = "1"
             {
                 sessionAware := true
-                StartSessionAwareMacro(interpreter, entry, directory, &pid)
+                StartSessionAwareMacro(interpreter, entry, directory, &pid, ReadNativeMacroPanelSpec(macro.Folder))
             }
             else
                 Run('"' interpreter '" "' entry '"', directory, , &pid)
@@ -1216,6 +1226,9 @@ RunSelectedMacro(*)
         macro.LastError := ""
         MacroList.Modify(row, , macro.Name, "Running", MacroTypeLabel(macro))
         RefreshMacroButtons()
+        link := NativeMacroPanelLink(macro)
+        if IsObject(link)
+            OpenNativeMacroPanel(macro, link)
     }
     catch Error as err
     {
@@ -1309,6 +1322,7 @@ CleanupMacros()
     global MacroImport, MacroItems
     SetTimer(CheckMacroImport, 0)
     SetTimer(RefreshMacroProcesses, 0)
+    CloseNativeMacroPanel()
     if IsObject(MacroImport)
     {
         try
@@ -1356,7 +1370,7 @@ ImportMacroScript(source)
 
 
 ; Generic optional session protocol. Ordinary macros receive no extra arguments.
-StartSessionAwareMacro(interpreter, entry, directory, &pid)
+StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0)
 {
     global MacroSessionLinks
     PollMacroSessionLinks()
@@ -1364,7 +1378,8 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid)
     if FileExist(folder)
         throw Error("Macro session directory already exists")
     DirCreate(folder)
-    link := {Folder: folder, Handle: 0, Serial: 1, State: "Waiting", Record: 0, LastPayload: ""}
+    link := {Folder: folder, Handle: 0, Serial: 1, State: "Waiting", Record: 0, LastPayload: "",
+        PanelSpec: panelSpec, PanelSerial: 0}
     try
     {
         PublishMacroSessionLink(link)
@@ -1374,7 +1389,8 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid)
         birth := ProcessCreationStamp(DllCall("GetCurrentProcess", "Ptr"))
         if !birth
             throw Error("Launcher process identity unavailable")
-        Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth, directory, , &pid)
+        panelArg := IsObject(panelSpec) ? " --tes3np-panel-v1" : ""
+        Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg, directory, , &pid)
         link.Handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", pid, "Ptr")
         if !link.Handle
             throw Error("Macro session process tracking unavailable")
@@ -1450,7 +1466,9 @@ DisposeMacroSessionLink(link)
     if link.Handle
         DllCall("CloseHandle", "Ptr", link.Handle)
     link.Handle := 0
-    for name in ["state.txt", "state.tmp", "request.txt", "request.tmp"]
+    CloseNativeMacroPanelForLink(link)
+    for name in ["state.txt", "state.tmp", "request.txt", "request.tmp",
+        "panel-view.ini", "panel-view.tmp", "panel-command.ini", "panel-command.tmp"]
         try FileDelete(link.Folder "\" name)
     try DirDelete(link.Folder)
 }
@@ -1562,6 +1580,7 @@ StopTrackedMacroProcess(handle)
         if MacroSessionLinkAlive(link) && ProcessCreationStamp(handle)
             && ProcessCreationStamp(handle) = ProcessCreationStamp(link.Handle)
         {
+            CloseNativeMacroPanelForLink(link)
             DetachMacroSessionLink(link)
             link.State := "Stopping"
             PublishMacroSessionLink(link)
@@ -1570,4 +1589,296 @@ StopTrackedMacroProcess(handle)
         }
     }
     return !!DllCall("TerminateProcess", "Ptr", handle, "UInt", 0)
+}
+
+
+; Lightweight optional native panel. A package supplies labels/field IDs,
+; not code to execute in the launcher. The running macro owns validation,
+; preferences and actions. The existing session transport is unchanged.
+NativeMacroPanelText(value, limit)
+{
+    return StrLen(value) <= limit && !RegExMatch(value, "[\x00-\x1F\x7F]")
+}
+
+ReadNativeMacroPanelSpec(folder)
+{
+    try
+    {
+        if IniRead(folder "\macro.ini", "Macro", "PanelProtocol", "") != "1"
+            return 0
+        path := folder "\panel.ini"
+        if !FileExist(path) || FileGetSize(path) > 8192
+            return 0
+        count := IniRead(path, "Panel", "Fields", "")
+        if !RegExMatch(count, "^[1-6]$")
+            return 0
+        fields := [], seen := Map()
+        seen.CaseSense := "Off"
+        Loop count + 0
+        {
+            section := "Field" A_Index
+            id := IniRead(path, section, "Id", "")
+            label := IniRead(path, section, "Label", "")
+            if !RegExMatch(id, "^[a-z][a-z0-9_]{0,23}$") || seen.Has(id)
+                || label = "" || !NativeMacroPanelText(label, 64)
+                return 0
+            seen[id] := true
+            fields.Push({Id: id, Label: label})
+        }
+        extra := IniRead(path, "Panel", "ExtraAction", "")
+        if extra != "" && !NativeMacroPanelText(extra, 22)
+            return 0
+        return {Fields: fields, ExtraAction: extra}
+    }
+    catch
+        return 0
+}
+
+NativeMacroPanelLink(item)
+{
+    global MacroSessionLinks
+    if !MacroProcessRunning(item)
+        return 0
+    pid := DllCall("GetProcessId", "Ptr", item.ProcessHandle, "UInt")
+    if !pid || !MacroSessionLinks.Has(pid)
+        return 0
+    link := MacroSessionLinks[pid]
+    if !MacroSessionLinkAlive(link) || !link.HasOwnProp("PanelSpec") || !IsObject(link.PanelSpec)
+        || !ProcessCreationStamp(item.ProcessHandle)
+        || ProcessCreationStamp(item.ProcessHandle) != ProcessCreationStamp(link.Handle)
+        return 0
+    return link
+}
+
+ReadNativeMacroPanelView(link)
+{
+    try
+    {
+        path := link.Folder "\panel-view.ini"
+        if !FileExist(path) || FileGetSize(path) > 8192
+            return 0
+        ack := IniRead(path, "Panel", "Ack", "")
+        status := IniRead(path, "Panel", "Status", "")
+        message := IniRead(path, "Panel", "Message", "")
+        if !RegExMatch(ack, "^(0|[1-9][0-9]{0,8})$") || ack + 0 > link.PanelSerial
+            || !NativeMacroPanelText(status, 120) || !NativeMacroPanelText(message, 120)
+            return 0
+        values := Map()
+        for field in link.PanelSpec.Fields
+        {
+            value := IniRead(path, "Values", field.Id, Chr(1))
+            if !NativeMacroPanelText(value, 80)
+                return 0
+            values[field.Id] := value
+        }
+        return {Ack: ack + 0, Status: status, Message: message, Values: values}
+    }
+    catch
+        return 0
+}
+
+OpenNativeMacroPanel(item, link)
+{
+    global NativeMacroPanel, CharacterPage, LauncherGui
+    if !MacroSessionLinkAlive(link)
+        return
+    CloseNativeMacroPanel()
+    panel := 0
+    try
+    {
+        owner := IsObject(CharacterPage) && DllCall("IsWindowVisible", "Ptr", CharacterPage.Hwnd)
+            ? CharacterPage.Hwnd : LauncherGui.Hwnd
+        panel := CreateGoldNativePrompt(owner, "tes3np - Macro", 680, 620)
+        SetAccessibleTextFont(panel, "s17 Bold cC5A45C", LauncherThemeFont())
+        y := 22 + 42 + AddGoldPromptCopy(panel, 28, 22, 624, 34, SubStr(item.Name, 1, 100))
+        SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
+        status := panel.Add("Text", "x28 y" y " w624 h82 BackgroundTrans +Wrap", "Waiting for macro status...")
+        y += 90
+        edits := Map()
+        for field in link.PanelSpec.Fields
+        {
+            SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+            label := panel.Add("Text", "x28 y" (y + 4) " w300 BackgroundTrans +Wrap", field.Label)
+            label.GetPos(, , , &lh)
+            height := Max(34, lh + 8, MeasureAccessibleSingleLineText(label, "Ag").Height + 10)
+            edit := AddThemedEdit(panel, "x340 y" y " w312 h" height " Limit80 -Multi")
+            edit.Enabled := false
+            edits[field.Id] := edit
+            y += height + 10
+        }
+        SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+        feedback := panel.Add("Text", "x28 y" y " w624 h66 BackgroundTrans +Wrap", "")
+        y += 76
+        save := AddStyledButton(panel, 28, y, 196, 44, "Save settings", SendNativeMacroPanelCommand.Bind("save"))
+        save.Enabled := false
+        extra := 0
+        if link.PanelSpec.ExtraAction != ""
+        {
+            extra := AddStyledButton(panel, 242, y, 196, 44, link.PanelSpec.ExtraAction, SendNativeMacroPanelCommand.Bind("extra"))
+            extra.Enabled := false
+        }
+        close := AddStyledButton(panel, 456, y, 196, 44, "Close", CloseNativeMacroPanel)
+        ; Reflow all native actions together at the selected text size.
+        buttons := [save]
+        if IsObject(extra)
+            buttons.Push(extra)
+        buttons.Push(close)
+        buttonHeight := 44, stackButtons := false
+        for button in buttons
+        {
+            extent := MeasureAccessibleSingleLineText(button, button.Text)
+            buttonHeight := Max(buttonHeight, extent.Height + 12)
+            stackButtons := stackButtons || extent.Width + 20 > 196
+        }
+        for index, button in buttons
+        {
+            bx := stackButtons ? 28 : (index = buttons.Length ? 456 : (index = 1 ? 28 : 242))
+            by := stackButtons ? y + (index - 1) * (buttonHeight + 8) : y
+            MoveStyledButton(button, bx, by, stackButtons ? 624 : 196, buttonHeight)
+        }
+        required := y + (stackButtons ? buttons.Length * (buttonHeight + 8) - 8 : buttonHeight) + 24
+        panel.NativePromptHeight := required
+        panel.NativePromptBackground.Move(, , , required - 4)
+        NativeMacroPanel := {Gui: panel, Link: link, Status: status, Feedback: feedback,
+            Edits: edits, Save: save, Extra: extra, Loaded: false, Waiting: link.PanelSerial,
+            PendingAction: "", PendingSince: A_TickCount}
+        panel.OnEvent("Escape", CloseNativeMacroPanel)
+        panel.OnEvent("Close", CloseNativeMacroPanel)
+        RefreshNativeMacroPanel()
+        if IsObject(NativeMacroPanel) && NativeMacroPanel.Gui == panel
+        {
+            ShowGoldNativePrompt(panel)
+            SetTimer(RefreshNativeMacroPanel, 400)
+        }
+    }
+    catch
+    {
+        if IsObject(NativeMacroPanel)
+            CloseNativeMacroPanel()
+        else if IsObject(panel)
+            try CloseGoldNativePrompt(panel)
+        MsgBox("Could not open this macro's native panel. Stop and run the macro again.", "Macro Manager", "Icon!")
+    }
+}
+
+CloseNativeMacroPanel(*)
+{
+    global NativeMacroPanel
+    SetTimer(RefreshNativeMacroPanel, 0)
+    if !IsObject(NativeMacroPanel)
+        return
+    panel := NativeMacroPanel.Gui
+    NativeMacroPanel := 0
+    try CloseGoldNativePrompt(panel)
+}
+
+CloseNativeMacroPanelForLink(link)
+{
+    global NativeMacroPanel
+    if IsObject(NativeMacroPanel) && NativeMacroPanel.Link == link
+        CloseNativeMacroPanel()
+}
+
+RefreshNativeMacroPanel(*)
+{
+    global NativeMacroPanel
+    if !IsObject(NativeMacroPanel)
+        return
+    panel := NativeMacroPanel, link := panel.Link
+    if !MacroSessionLinkAlive(link)
+    {
+        CloseNativeMacroPanel()
+        return
+    }
+    view := ReadNativeMacroPanelView(link)
+    if !IsObject(view)
+    {
+        if A_TickCount - panel.PendingSince > 10000
+            panel.Feedback.Text := "Waiting for macro status. Close and reopen, or Stop and Run if needed."
+        panel.Save.Enabled := false
+        if IsObject(panel.Extra)
+            panel.Extra.Enabled := false
+        return
+    }
+    if NativeMacroPanel != panel
+        return
+    if panel.Status.Text != view.Status
+        panel.Status.Text := view.Status
+    if view.Ack < panel.Waiting
+    {
+        if A_TickCount - panel.PendingSince > 10000
+            panel.Feedback.Text := "Macro has not acknowledged the request. Close, or Stop and Run if needed."
+        return
+    }
+    if !panel.Loaded || panel.PendingAction != ""
+    {
+        ; Preserve unsaved edits on rejected saves and don't overwrite edits
+        ; merely because live status changed.
+        if !panel.Loaded || (panel.PendingAction = "save" && view.Message = "Saved")
+            for id, edit in panel.Edits
+                edit.Value := view.Values[id]
+        for id, edit in panel.Edits
+            edit.Enabled := true
+        panel.Loaded := true
+        action := panel.PendingAction
+        panel.PendingAction := ""
+        if panel.Feedback.Text != view.Message
+            panel.Feedback.Text := view.Message
+        if action = "extra" && view.Message = "Opened"
+        {
+            CloseNativeMacroPanel()
+            return
+        }
+    }
+    panel.Save.Enabled := true
+    if IsObject(panel.Extra)
+        panel.Extra.Enabled := true
+}
+
+SendNativeMacroPanelCommand(action, *)
+{
+    global NativeMacroPanel
+    if !IsObject(NativeMacroPanel)
+        return
+    panel := NativeMacroPanel, link := panel.Link
+    if !panel.Loaded || panel.PendingAction != "" || !MacroSessionLinkAlive(link)
+        return
+    if action != "save" && action != "extra"
+        return
+    if link.PanelSerial >= 999999999
+        return
+    if action = "save"
+        for id, edit in panel.Edits
+            if !NativeMacroPanelText(edit.Value, 80)
+            {
+                panel.Feedback.Text := "Use single-line values (up to 80 characters)."
+                return
+            }
+    try
+    {
+        path := link.Folder "\panel-command.tmp"
+        if FileExist(path)
+            FileDelete(path)
+        serial := link.PanelSerial + 1
+        IniWrite(serial, path, "Command", "Serial")
+        IniWrite(action, path, "Command", "Action")
+        if action = "save"
+            for id, edit in panel.Edits
+                IniWrite(edit.Value, path, "Values", id)
+        ; Publish only a complete request; don't overwrite an unacknowledged
+        ; command even if the user closes and reopens this panel.
+        FileMove(path, link.Folder "\panel-command.ini", true)
+        link.PanelSerial := serial
+        panel.Waiting := serial
+        panel.PendingAction := action
+        panel.PendingSince := A_TickCount
+        panel.Feedback.Text := "Waiting for macro..."
+        panel.Save.Enabled := false
+        if IsObject(panel.Extra)
+            panel.Extra.Enabled := false
+        for id, edit in panel.Edits
+            edit.Enabled := false
+    }
+    catch
+        panel.Feedback.Text := "Could not send the request. Try again."
 }

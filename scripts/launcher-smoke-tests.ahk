@@ -536,6 +536,11 @@ CheckCrashRecoveryProfiles()
         || IsObject(ParseMacroSessionRequest("2|restart"))
         || MacroSessionPayload({Record: 0, State: "Waiting", Serial: 1}) != "1|1|Waiting|0|0|0"
         ExitApp(222)
+    if !NativeMacroPanelText("Fishing", 120)
+        || NativeMacroPanelText("bad" Chr(10) "value", 120)
+        || NativeMacroPanelText("too long", 4)
+        || !CheckNativeMacroPanelProtocol()
+        ExitApp(222)
     disabled := NewCharacterProfile()
     record := NewTrackedGameSession(disabled)
     if record.AllowRecovery || IsObject(record.Profile) || IsObject(RecoveryProfileForRecord(record))
@@ -4556,4 +4561,52 @@ CheckUpdateStateHandshake()
         FileAppend("Update-state probe: " err.Message Chr(10), "*")
         ExitApp(223)
     }
+}
+
+
+CheckNativeMacroPanelProtocol()
+{
+    folder := A_Temp "\tes3np-panel-check-" NewLauncherFileId()
+    try
+    {
+        DirCreate(folder)
+        spec := ReadNativeMacroPanelSpec(folder)
+        if IsObject(spec)
+            return false
+        IniWrite("1", folder "\macro.ini", "Macro", "PanelProtocol")
+        IniWrite("2", folder "\panel.ini", "Panel", "Fields")
+        IniWrite("Advanced", folder "\panel.ini", "Panel", "ExtraAction")
+        IniWrite("key", folder "\panel.ini", "Field1", "Id")
+        IniWrite("Fishing key", folder "\panel.ini", "Field1", "Label")
+        IniWrite("slots", folder "\panel.ini", "Field2", "Id")
+        IniWrite("Slots", folder "\panel.ini", "Field2", "Label")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || spec.Fields.Length != 2 || spec.Fields[1].Id != "key"
+            || spec.ExtraAction != "Advanced"
+            return false
+        link := {Folder: folder, PanelSpec: spec, PanelSerial: 1}
+        path := folder "\panel-view.ini"
+        IniWrite("1", path, "Panel", "Ack")
+        IniWrite("Waiting", path, "Panel", "Status")
+        IniWrite("Saved", path, "Panel", "Message")
+        IniWrite("LCtrl", path, "Values", "key")
+        IniWrite("", path, "Values", "slots")
+        view := ReadNativeMacroPanelView(link)
+        if !IsObject(view) || view.Ack != 1 || view.Values["key"] != "LCtrl"
+            || view.Values["slots"] != "" || view.Status != "Waiting"
+            return false
+        IniWrite("2", path, "Panel", "Ack")
+        if IsObject(ReadNativeMacroPanelView(link))
+            return false
+        IniWrite("1", path, "Panel", "Ack")
+        IniDelete(path, "Values", "slots")
+        if IsObject(ReadNativeMacroPanelView(link))
+            return false
+        IniWrite("key", folder "\panel.ini", "Field2", "Id")
+        return !IsObject(ReadNativeMacroPanelSpec(folder))
+    }
+    catch
+        return false
+    finally
+        try DirDelete(folder, true)
 }

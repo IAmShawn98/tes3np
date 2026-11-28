@@ -2427,6 +2427,22 @@ expect(
     and 'StopTrackedMacroProcess(macro.ProcessHandle)' in macro_menu_ui,
 )
 
+expect(
+    "Optional native macro panels retain ordinary Run and isolated session protocol",
+    'ReadNativeMacroPanelSpec(macro.Folder)' in macro_menu_ui
+    and 'PanelProtocol", "") != "1"' in macro_menu_ui
+    and 'panelArg := IsObject(panelSpec) ? " --tes3np-panel-v1" : ""' in macro_menu_ui
+    and 'CreateGoldNativePrompt(owner, "tes3np - Macro"' in macro_menu_ui
+    and 'AddThemedEdit(panel,' in macro_menu_ui
+    and 'runCaption := IsObject(panelLink) ? "Open" : "Run"' in macro_menu_ui
+    and 'CloseNativeMacroPanelForLink(link)' in macro_menu_ui
+    and 'view.Ack < panel.Waiting' in macro_menu_ui
+    and 'FileMove(path, link.Folder "\\panel-command.ini", true)' in macro_menu_ui
+    and 'NativeMacroPanelText("bad" Chr(10) "value", 120)' in launcher_smoke_tests
+    and 'CheckNativeMacroPanelProtocol()' in launcher_smoke_tests
+    and 'MoveStyledButton(button, bx, by, stackButtons ? 624 : 196, buttonHeight)' in macro_menu_ui,
+)
+
 login_progress = (ROOT / "src" / "ui" / "login-progress.ahk").read_text(encoding="utf-8-sig")
 login_cleanup = section_between(login_progress, "UpdateGameLoginProgress(*)", "\n}")
 session_stop = section_between(session, "StopClient(*)", "\nFindGameWindow(")
