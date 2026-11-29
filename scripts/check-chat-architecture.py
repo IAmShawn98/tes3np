@@ -2462,7 +2462,11 @@ expect(
     and 'ToggleNativeMacroChoiceValue(field, "", "0")' in launcher_smoke_tests
     and 'AddNativeMacroPages(panel, field, &y)' in macro_menu_ui
     and 'ParseMacroQuickKeyPlan(value)' in macro_menu_ui
-    and 'CheckMacroQuickKeyPages()' in launcher_smoke_tests,
+    and 'CheckMacroQuickKeyPages()' in launcher_smoke_tests
+    and 'target := NativeMacroPageArrowTarget(plan, picker.Page, direction)' in macro_menu_ui
+    and 'picker.Page := target' in macro_menu_ui
+    and 'CancelNativeMacroPageDirection' in macro_menu_ui
+    and 'CheckNativeMacroPagePrompts()' in launcher_smoke_tests,
 )
 
 login_progress = (ROOT / "src" / "ui" / "login-progress.ahk").read_text(encoding="utf-8-sig")

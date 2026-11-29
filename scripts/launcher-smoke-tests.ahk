@@ -4790,5 +4790,49 @@ CheckMacroQuickKeyPages()
         || IsObject(MacroQuickKeyRoute(ParseMacroQuickKeyPlan("1|-,-,-|-,-,0")))
         return false
     grid := NativeMacroPagedGridPlan(48, 44)
-    return grid.Columns = 5 && grid.Size >= 48 && grid.Height = 2 * grid.Size + 6
+    if grid.Columns != 5 || grid.Size < 48 || grid.Height != 2 * grid.Size + 6
+        return false
+    return CheckNativeMacroPagePrompts()
+}
+
+CheckNativeMacroPagePrompts()
+{
+    plan := ParseMacroQuickKeyPlan("1|-,0,23|1,-,0")
+    if !IsObject(plan)
+        return false
+    before := FormatMacroQuickKeyPlan(plan)
+    if NativeMacroPageArrowTarget(plan, 1, 1) != 2
+        || NativeMacroPageArrowTarget(plan, 2, -1) != 1
+        || NativeMacroPageArrowTarget(plan, 2, 1)
+        || NativeMacroPageArrowTarget(plan, 1, -1)
+        return false
+    if FormatMacroQuickKeyPlan(plan) != before
+        return false
+    prompt := NativeMacroPagePrompt(plan, 2, 1, "Quick Keys")
+    if prompt.Heading != "Choose NEXT page key" || !InStr(prompt.Help, "Page 3 in-game from Page 2")
+        return false
+    prompt := NativeMacroPagePrompt(plan, 2, -1, "Quick Keys")
+    if prompt.Heading != "Choose PREVIOUS page key" || !InStr(prompt.Help, "keep key 1")
+        return false
+    prompt := NativeMacroPagePrompt(plan, 1, 0, "Quick Keys")
+    if !InStr(prompt.Heading, "login page") || !InStr(prompt.Help, "browse pages")
+        return false
+    state := NativeMacroPageSlotState(plan.Pages[1], "2", 0)
+    if !state.Selected || state.Label != "2" Chr(10) "#1" || !state.Allowed
+        return false
+    state := NativeMacroPageSlotState(plan.Pages[1], "2", 1)
+    if state.Selected || state.Label != "2" || !state.Allowed
+        return false
+    state := NativeMacroPageSlotState(plan.Pages[2], "1", 1)
+    if state.Allowed || state.Selected
+        return false
+    state := NativeMacroPageSlotState(plan.Pages[2], "1", 0)
+    if !state.Allowed || !state.Selected || state.Label != "1" Chr(10) "<"
+        return false
+    plan := ParseMacroQuickKeyPlan("1|-,0,23|-,-,0")
+    if NativeMacroPageArrowTarget(plan, 2, -1) != 1 || EditMacroQuickKeyPlan(plan, 2, "1", -1) != 1
+        || NativeMacroPageArrowTarget(plan, 2, -1) != 1 || plan.Pages[2].Keys != "0"
+        || plan.Pages[1].Keys != "23"
+        return false
+    return NativeMacroPageArrowTarget(plan, 1, 1) = 2
 }
