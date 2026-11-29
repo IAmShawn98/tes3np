@@ -2532,6 +2532,23 @@ expect(
     and 'if profile.AutoReconnect || IsObject(macroClaim)' not in session,
 )
 
+expect(
+    "Optional native macro overlays use bounded extension-defined controls and host-owned profile display",
+    'ReadNativeMacroOverlaySpec(path)' in macro_menu_ui
+    and 'ReadNativeMacroOverlayView(link, spec, record)' in macro_menu_ui
+    and 'metadata["Birth"] + 0 != birth' in macro_menu_ui
+    and 'ParseNativeMacroOverlaySnapshot(raw, spec, link.Serial, record.Birth)' in macro_menu_ui
+    and 'AddNativeMacroOverlayKeyPair(window, block, view, record' in macro_menu_ui
+    and 'ProcessCreationStamp(record.Handle) = record.Birth' in macro_menu_ui
+    and 'GetCharacterLoginIconPath(record.CharacterSpecies, record.CharacterPortrait)' in macro_menu_ui
+    and 'PositionGameLoginProgress(overlay.Window.Hwnd' in macro_menu_ui
+    and 'DestroyNativeMacroOverlay(link)' in macro_menu_ui
+    and 'CheckNativeMacroOverlayProtocol()' in launcher_smoke_tests
+    and 'CharacterPortrait: NormalizeCustomPortraitFile' in session
+    and 'Profile: profile.AutoReconnect ? profile : 0' in session
+    and '"AutoFish"' not in macro_menu_ui,
+)
+
 login_progress = (ROOT / "src" / "ui" / "login-progress.ahk").read_text(encoding="utf-8-sig")
 login_cleanup = section_between(login_progress, "UpdateGameLoginProgress(*)", "\n}")
 session_stop = section_between(session, "StopClient(*)", "\nFindGameWindow(")

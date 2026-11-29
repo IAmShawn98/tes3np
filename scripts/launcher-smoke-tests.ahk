@@ -534,6 +534,8 @@ CheckMacroRegressionFixtures()
         ExitApp(247)
     if !CheckNativeMacroExistingChoices()
         ExitApp(253)
+    if !CheckNativeMacroOverlayProtocol()
+        ExitApp(254)
 }
 
 CheckCrashRecoveryProfiles()
@@ -5200,6 +5202,90 @@ CheckNativeMacroExistingChoices()
         if MacroExistingClaimMatches(record, claim)
             return false
         return MacroSessionPayload({Record: 0, State: "Stopped", Serial: 1}) = "1|1|Stopped|0|0|0"
+    }
+    catch
+        return false
+    finally
+        try DirDelete(folder, true)
+}
+
+
+CheckNativeMacroOverlayProtocol()
+{
+    folder := A_Temp "\tes3np-overlay-check-" NewLauncherFileId()
+    try
+    {
+        DirCreate(folder)
+        path := folder "\panel.ini"
+        IniWrite("3", path, "Overlay", "Controls")
+        IniWrite("460", path, "Overlay", "Width")
+        IniWrite("text", path, "OverlayControl1", "Type")
+        IniWrite("character_name", path, "OverlayControl1", "Bind")
+        IniWrite("portrait", path, "OverlayControl2", "Type")
+        IniWrite("72", path, "OverlayControl2", "Size")
+        IniWrite("text", path, "OverlayControl3", "Type")
+        IniWrite("progress", path, "OverlayControl3", "Bind")
+        spec := ReadNativeMacroOverlaySpec(path)
+        if !IsObject(spec) || spec.Blocks.Length != 3 || spec.Binds.Count != 1 || !spec.Binds.Has("progress")
+            || spec.Binds.Has("character_name") || spec.Blocks[2].Size != 72
+            return false
+        profile := NewCharacterProfile()
+        profile.Name := "Example"
+        profile.Species := "Nord"
+        profile.PortraitFile := "..\outside.png"
+        record := NewTrackedGameSession(profile)
+        record.Birth := 400
+        if record.CharacterSpecies != "Nord" || record.CharacterPortrait != "" || IsObject(record.Profile)
+            return false
+        link := {Folder: folder, Serial: 1}
+        viewPath := folder "\overlay-view.ini"
+        IniWrite("1", viewPath, "Overlay", "Serial")
+        IniWrite("400", viewPath, "Overlay", "Birth")
+        IniWrite("Working", viewPath, "Text", "progress")
+        IniWrite("active", viewPath, "Tone", "progress")
+        view := ReadNativeMacroOverlayView(link, spec, record)
+        if !IsObject(view) || view["progress"].Copy != "Working" || view["progress"].Color != "E6BD61"
+            || ResolveNativeMacroOverlayCell(spec.Blocks[1].Cells[1], view, record, "body").Copy != "Example"
+            return false
+        malformed := "[Overlay]" Chr(10) "Serial=1" Chr(10) "Birth=400" Chr(10)
+            . "[Text]" Chr(10) "progress=Working" Chr(10) "progress=Duplicate" Chr(10) "[Tone]" Chr(10) "progress=active"
+        if IsObject(ParseNativeMacroOverlaySnapshot(malformed, spec, 1, 400))
+            return false
+        IniWrite("401", viewPath, "Overlay", "Birth")
+        if IsObject(ReadNativeMacroOverlayView(link, spec, record))
+            return false
+        IniWrite("400", viewPath, "Overlay", "Birth")
+        IniWrite("arbitrary", viewPath, "Tone", "progress")
+        if IsObject(ReadNativeMacroOverlayView(link, spec, record))
+            return false
+        IniWrite("character_name", path, "OverlayControl3", "Bind")
+        if IsObject(ReadNativeMacroOverlaySpec(path))
+            return false
+        IniWrite("progress", path, "OverlayControl3", "Bind")
+        IniWrite("129", path, "OverlayControl2", "Size")
+        if IsObject(ReadNativeMacroOverlaySpec(path))
+            return false
+        IniWrite("72", path, "OverlayControl2", "Size")
+        IniWrite("keypair", path, "OverlayControl3", "Type")
+        IniWrite("Run", path, "OverlayControl3", "Text")
+        IniWrite("restart", path, "OverlayControl3", "SecondBind")
+        IniWrite("Reset", path, "OverlayControl3", "SecondText")
+        keySpec := ReadNativeMacroOverlaySpec(path)
+        if !IsObject(keySpec) || keySpec.Blocks[3].Cells.Length != 2 || keySpec.Binds.Count != 2
+            return false
+        IniWrite("1", folder "\macro.ini", "Macro", "PanelProtocol")
+        IniWrite("1", folder "\macro.ini", "Macro", "ExistingSessionProtocol")
+        IniWrite("direct", path, "ExistingSession", "Mode")
+        IniWrite("Choose a session", path, "ExistingSession", "Heading")
+        IniWrite("1", path, "ExistingSession", "Choices")
+        IniWrite("begin", path, "ExistingChoice1", "Id")
+        IniWrite("Begin", path, "ExistingChoice1", "Caption")
+        IniWrite("attach", path, "ExistingChoice1", "Action")
+        existing := ReadNativeMacroExistingSpec(folder)
+        if !IsObject(existing) || existing.Mode != "direct" || existing.Choices.Length != 1
+            return false
+        IniWrite("idle", path, "ExistingChoice1", "Action")
+        return !IsObject(ReadNativeMacroExistingSpec(folder))
     }
     catch
         return false

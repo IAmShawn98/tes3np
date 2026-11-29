@@ -1428,7 +1428,11 @@ RunSelectedMacro(*)
                 existingSpec := ReadNativeMacroExistingSpec(macro.Folder)
                 if !IsObject(existingSpec)
                     throw Error("Invalid existing-session manifest")
-                if !StartSessionAwareMacro(interpreter, entry, directory, &pid, ReadNativeMacroPanelSpec(macro.Folder), existingSpec, macro)
+                panelSpec := ReadNativeMacroPanelSpec(macro.Folder)
+                if IniRead(macro.Folder "\macro.ini", "Macro", "OverlayProtocol", "") != ""
+                    && (!IsObject(panelSpec) || !IsObject(panelSpec.OverlaySpec))
+                    throw Error("Invalid overlay manifest")
+                if !StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec, existingSpec, macro)
                     return
             }
             else
@@ -1634,7 +1638,7 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
             throw Error("Macro session directory already exists")
         DirCreate(folder)
         link := {Folder: folder, Handle: 0, Serial: 1, State: "Waiting", Record: 0, LastPayload: "",
-            PanelSpec: panelSpec, PanelSerial: 0, IdleOnly: false}
+            PanelSpec: panelSpec, PanelSerial: 0, IdleOnly: false, Overlay: 0}
         existingArg := ""
         if choice.Action = "attach"
         {
@@ -1658,7 +1662,9 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
         if !birth
             throw Error("Launcher process identity unavailable")
         panelArg := IsObject(panelSpec) ? " --tes3np-panel-v1" : ""
-        Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg existingArg, directory, , &pid)
+        overlayArg := IsObject(panelSpec) && panelSpec.HasOwnProp("OverlaySpec") && IsObject(panelSpec.OverlaySpec)
+            ? " --tes3np-overlay-v1" : ""
+        Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg existingArg overlayArg, directory, , &pid)
         link.Handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", pid, "Ptr")
         if !link.Handle
             throw Error("Macro session process tracking unavailable")
@@ -1688,6 +1694,9 @@ ReadNativeMacroExistingSpec(folder)
         path := folder "\panel.ini"
         if !FileExist(path) || FileGetSize(path) > 8192
             return 0
+        mode := IniRead(path, "ExistingSession", "Mode", "prompt")
+        if mode != "prompt" && mode != "direct"
+            return 0
         heading := IniRead(path, "ExistingSession", "Heading", "")
         count := IniRead(path, "ExistingSession", "Choices", "")
         if heading = "" || !NativeMacroPanelText(heading, 280) || !RegExMatch(count, "^[1-6]\z")
@@ -1710,7 +1719,9 @@ ReadNativeMacroExistingSpec(folder)
                 attaches += 1
             choices.Push({Id: id, Caption: caption, Description: description, Action: action})
         }
-        return attaches ? {Enabled: true, Heading: heading, Choices: choices} : 0
+        if mode = "direct" && (choices.Length != 1 || attaches != 1)
+            return 0
+        return attaches ? {Enabled: true, Heading: heading, Choices: choices, Mode: mode} : 0
     }
     catch
         return 0
@@ -1769,7 +1780,9 @@ ChooseExistingMacroSession(item, panelSpec, spec)
     }
     if !MacroExistingClaimAvailable(claim)
         return 0
-    picked := ShowNativeMacroLaunchChoices(heading, spec.Heading, spec.Choices, panelSpec.WindowWidth)
+    ; Direct attachment still requires explicit target selection when ambiguous.
+    picked := spec.Mode = "direct" ? spec.Choices[1]
+        : ShowNativeMacroLaunchChoices(heading, spec.Heading, spec.Choices, panelSpec.WindowWidth)
     if !IsObject(picked)
         return 0
     return {Action: picked.Action, Id: picked.Id, Claim: picked.Action = "attach" ? claim : 0}
@@ -1890,13 +1903,14 @@ DetachMacroSessionLink(link)
 
 DisposeMacroSessionLink(link)
 {
+    DestroyNativeMacroOverlay(link)
     DetachMacroSessionLink(link)
     if link.Handle
         DllCall("CloseHandle", "Ptr", link.Handle)
     link.Handle := 0
     CloseNativeMacroPanelForLink(link)
     for name in ["state.txt", "state.tmp", "request.txt", "request.tmp",
-        "panel-view.ini", "panel-view.tmp", "panel-command.ini", "panel-command.tmp"]
+        "panel-view.ini", "panel-view.tmp", "panel-command.ini", "panel-command.tmp", "overlay-view.ini", "overlay-view.tmp"]
         try FileDelete(link.Folder "\" name)
     try DirDelete(link.Folder)
 }
@@ -1932,6 +1946,7 @@ PollMacroSessionLinks(*)
             }
             RefreshMacroSessionRequest(link)
             PublishMacroSessionLink(link)
+            RefreshNativeMacroOverlay(link)
         }
         for pid in dead
             if MacroSessionLinks.Has(pid)
@@ -2010,6 +2025,7 @@ StopTrackedMacroProcess(handle)
             && ProcessCreationStamp(handle) = ProcessCreationStamp(link.Handle)
         {
             CloseNativeMacroPanelForLink(link)
+            DestroyNativeMacroOverlay(link)
             DetachMacroSessionLink(link)
             link.State := "Stopping"
             PublishMacroSessionLink(link)
@@ -2039,7 +2055,7 @@ ReadNativeMacroPanelSpec(folder)
         if !FileExist(path) || FileGetSize(path) > 8192
             return 0
         count := IniRead(path, "Panel", "Fields", "")
-        if !RegExMatch(count, "^[1-6]$")
+        if !RegExMatch(count, "^[1-8]$")
             return 0
         fields := [], seen := Map(), orderedCount := 0
         seen.CaseSense := "Off"
@@ -2110,9 +2126,19 @@ ReadNativeMacroPanelSpec(folder)
         actionSpec := ReadNativeMacroPanelActions(path, extra)
         if !IsObject(actionSpec)
             return 0
+        overlayVersion := IniRead(folder "\macro.ini", "Macro", "OverlayProtocol", "")
+        overlaySpec := 0
+        if overlayVersion != ""
+        {
+            if overlayVersion != "1" || IniRead(folder "\macro.ini", "Macro", "SessionProtocol", "") != "1"
+                return 0
+            overlaySpec := ReadNativeMacroOverlaySpec(path)
+            if !IsObject(overlaySpec)
+                return 0
+        }
         return {Fields: fields, ExtraAction: extra, Intro: intro, FieldsHeading: fieldsHeading,
             WindowTitle: windowTitle, WindowHeading: windowHeading, WindowWidth: windowWidth + 0,
-            Actions: actionSpec.Items, LegacyActions: actionSpec.Legacy, BodySpec: bodySpec}
+            Actions: actionSpec.Items, LegacyActions: actionSpec.Legacy, BodySpec: bodySpec, OverlaySpec: overlaySpec}
     }
     catch
         return 0
@@ -3087,5 +3113,454 @@ RefreshNativeMacroEventGrid(picker, enabled)
         }
         if changed && button.Visible
             DllCall("InvalidateRect", "Ptr", button.Hwnd, "Ptr", 0, "Int", 0)
+    }
+}
+
+
+; Generic native, non-interactive game overlay. The package describes its
+; ordered blocks and publishes display values; the launcher resolves the
+; associated character identity and owns window lifetime and presentation.
+ReadNativeMacroOverlaySpec(path)
+{
+    count := IniRead(path, "Overlay", "Controls", "")
+    width := IniRead(path, "Overlay", "Width", "460")
+    if !RegExMatch(count, "^([1-9]|1[0-9]|2[0-4])$") || !RegExMatch(width, "^[0-9]{3}$")
+        || width + 0 < 300 || width + 0 > 640
+        return 0
+    blocks := [], binds := Map(), seen := Map()
+    seen.CaseSense := "Off"
+    Loop count + 0
+    {
+        section := "OverlayControl" A_Index
+        kind := IniRead(path, section, "Type", "")
+        gap := IniRead(path, section, "Gap", "4")
+        if !RegExMatch(gap, "^([0-9]|[12][0-9]|3[0-2])$")
+            return 0
+        block := {Kind: kind, Gap: gap + 0}
+        if kind = "portrait"
+        {
+            size := IniRead(path, section, "Size", "64")
+            if !RegExMatch(size, "^[0-9]{2,3}$") || size + 0 < 32 || size + 0 > 128
+                return 0
+            block.Size := size + 0
+        }
+        else if kind = "text" || kind = "pair" || kind = "keypair"
+        {
+            style := IniRead(path, section, "Style", "body")
+            align := IniRead(path, section, "Options", "Center")
+            if (style != "title" && style != "heading" && style != "body")
+                || (align != "Center" && align != "Left")
+                return 0
+            block.Style := style, block.Centered := align = "Center", block.Cells := []
+            Loop (kind = "text" ? 1 : 2)
+            {
+                prefix := A_Index = 2 ? "Second" : ""
+                binding := IniRead(path, section, prefix "Bind", "")
+                copy := IniRead(path, section, prefix "Text", "")
+                sample := IniRead(path, section, prefix "Sample", "")
+                if !NativeMacroPanelText(copy, 120) || !NativeMacroPanelText(sample, 120)
+                    return 0
+                if kind = "keypair"
+                {
+                    if binding = "" || copy = "" || !NativeMacroPanelText(copy, 32)
+                        || binding = "character_name" || binding = "character_race"
+                        return 0
+                }
+                else if (binding = "" && copy = "") || (binding != "" && copy != "")
+                    return 0
+                if binding != ""
+                {
+                    if !RegExMatch(binding, "^[a-z][a-z0-9_]{0,23}$") || seen.Has(binding)
+                        return 0
+                    seen[binding] := true
+                    if binding != "character_name" && binding != "character_race"
+                        binds[binding] := true
+                }
+                block.Cells.Push({Bind: binding, Copy: copy, Sample: sample})
+            }
+        }
+        else if kind != "divider"
+            return 0
+        blocks.Push(block)
+    }
+    return {Width: width + 0, Blocks: blocks, Binds: binds}
+}
+
+NativeMacroOverlayTone(tone)
+{
+    colors := Map("neutral", "EDE1C9", "active", "E6BD61", "complete", "83B98B",
+        "muted", "999999", "skipped", "AAAAAA", "warning", "E7A769")
+    return colors.Has(tone) ? colors[tone] : ""
+}
+
+; Parse one immutable snapshot, rather than mixing separate INI reads across
+; a producer's atomic replacement. Accept the UTF-16 BOM written by IniWrite.
+ParseNativeMacroOverlaySnapshot(raw, spec, serial, birth)
+{
+    if StrLen(raw) > 16384
+        return 0
+    sections := Map()
+    sections.CaseSense := "Off"
+    sections["Overlay"] := Map(), sections["Text"] := Map(), sections["Tone"] := Map()
+    for _, entries in sections
+        entries.CaseSense := "Off"
+    section := "", seen := Map()
+    seen.CaseSense := "Off"
+    for line in StrSplit(raw, Chr(10))
+    {
+        line := Trim(line, " " Chr(9) Chr(13) Chr(0xFEFF))
+        if line = ""
+            continue
+        if RegExMatch(line, "^\[([A-Za-z]+)\]$", &matched)
+        {
+            section := matched[1]
+            if !sections.Has(section) || seen.Has(section)
+                return 0
+            seen[section] := true
+            continue
+        }
+        if section = "" || !RegExMatch(line, "^([a-zA-Z][a-zA-Z0-9_]{0,23})=(.*)$", &matched)
+            return 0
+        key := matched[1], value := matched[2]
+        if sections[section].Has(key) || !NativeMacroPanelText(value, 120)
+            return 0
+        sections[section][key] := value
+    }
+    metadata := sections["Overlay"]
+    if metadata.Count != 2 || !metadata.Has("Serial") || !metadata.Has("Birth")
+        || !RegExMatch(metadata["Serial"], "^[1-9][0-9]{0,8}$") || metadata["Serial"] + 0 != serial
+        || !RegExMatch(metadata["Birth"], "^[1-9][0-9]{0,18}$") || metadata["Birth"] + 0 != birth
+        || sections["Text"].Count != spec.Binds.Count || sections["Tone"].Count != spec.Binds.Count
+        return 0
+    values := Map()
+    for id, _ in spec.Binds
+    {
+        if !sections["Text"].Has(id) || !sections["Tone"].Has(id)
+            return 0
+        color := NativeMacroOverlayTone(sections["Tone"][id])
+        if color = ""
+            return 0
+        values[id] := {Copy: sections["Text"][id], Color: color}
+    }
+    return values
+}
+
+ReadNativeMacroOverlayView(link, spec, record)
+{
+    try
+    {
+        path := link.Folder "\overlay-view.ini"
+        if !FileExist(path) || InStr(FileExist(path), "L") || FileGetSize(path) > 16384
+            return 0
+        raw := FileRead(path, "UTF-8")
+        return ParseNativeMacroOverlaySnapshot(raw, spec, link.Serial, record.Birth)
+    }
+    catch
+        return 0
+}
+
+ResolveNativeMacroOverlayCell(cell, view, record, style)
+{
+    color := style = "title" || style = "heading" ? "C5A45C" : "EDE1C9"
+    if cell.Bind = "character_name"
+        copy := SubStr(RegExReplace(record.CharacterLabel, "[\x00-\x1F\x7F]", " "), 1, 100)
+    else if cell.Bind = "character_race"
+        copy := record.CharacterSpecies
+    else if cell.Bind != ""
+        return view[cell.Bind]
+    else
+        copy := cell.Copy
+    return {Copy: copy, Color: color}
+}
+
+DestroyNativeMacroOverlay(link)
+{
+    if !link.HasOwnProp("Overlay") || !IsObject(link.Overlay)
+        return
+    overlay := link.Overlay
+    link.Overlay := 0
+    try overlay.Window.Destroy()
+}
+
+HideNativeMacroOverlay(link)
+{
+    if link.HasOwnProp("Overlay") && IsObject(link.Overlay) && link.Overlay.Shown
+    {
+        try link.Overlay.Window.Hide()
+        link.Overlay.Shown := false
+    }
+}
+
+NativeMacroOverlayGameReady(link)
+{
+    record := link.Record
+    return link.State = "Ready" && IsObject(record) && record.Link == link
+        && record.State = "Ready" && record.RecoveryCause = "" && record.Handle && record.Birth
+        && DllCall("WaitForSingleObject", "Ptr", record.Handle, "UInt", 0, "UInt") = 258
+        && ProcessCreationStamp(record.Handle) = record.Birth
+        && DllCall("GetProcessId", "Ptr", record.Handle, "UInt") = record.PID
+        && record.HWND && FindGameWindow(record.PID) = record.HWND
+        && !DllCall("IsHungAppWindow", "Ptr", record.HWND)
+}
+
+; Build a bounded, measured layout while hidden. All controls use the shared
+; theme font. Profiles are resolved by the host, not from extension file paths.
+CreateNativeMacroOverlay(spec, view, record, scale, maxHeight)
+{
+    window := Gui("-Caption -Border +ToolWindow -DPIScale +E0x08080020", "tes3np Extension Overlay")
+    try
+    {
+        window.MarginX := 0, window.MarginY := 0
+        window.BackColor := "C5A45C"
+        width := Round(spec.Width * scale), rim := Max(1, Round(2 * scale))
+        pad := Max(5, Round(16 * scale)), contentWidth := width - 2 * pad
+        background := window.Add("Text", "x" rim " y" rim " w" (width - 2 * rim) " h1 Background18120B", "")
+        y := Max(rim + 2, Round(12 * scale)), cells := []
+        for block in spec.Blocks
+        {
+            if block.Kind = "portrait"
+            {
+                size := Round(block.Size * scale)
+                path := GetCharacterLoginIconPath(record.CharacterSpecies, record.CharacterPortrait)
+                opts := "x" ((width - size) // 2) " y" y " w" size " h" size
+                if RegExMatch(path, "i)\.ico$")
+                    opts .= " Icon1"
+                try window.Add("Picture", opts, path)
+                catch
+                {
+                    ; Missing or invalid custom images fall back to the
+                    ; same race/icon resolution used by character login.
+                    fallback := GetCharacterLoginIconPath(record.CharacterSpecies, "")
+                    window.Add("Picture", opts " Icon1", fallback)
+                }
+                y += size
+            }
+            else if block.Kind = "divider"
+            {
+                ; Gold rule with a centered diamond, using the native text font.
+                center := width // 2, diamond := Max(12, Round(18 * scale))
+                rule := Max(1, Round(scale))
+                SetAccessibleTextFont(window, "s" GameLoginProgressFontSize(11, scale) " Norm cC5A45C", LauncherThemeFont())
+                ornament := AddGoldPromptText(window, "x" (center - diamond) " y" y " w" (2 * diamond) " BackgroundTrans", Chr(0x25C6), true)
+                dh := Max(diamond, MeasureAccessibleWrappedText(ornament, Chr(0x25C6), 2 * diamond) + 2)
+                ornament.Move(, , , dh)
+                window.Add("Text", "x" pad " y" (y + dh // 2) " w" (center - pad - diamond) " h" rule " Background967C47", "")
+                window.Add("Text", "x" (center + diamond) " y" (y + dh // 2) " w" (width - pad - center - diamond) " h" rule " Background967C47", "")
+                y += dh
+            }
+            else if block.Kind = "keypair"
+            {
+                y += AddNativeMacroOverlayKeyPair(window, block, view, record, scale, pad, contentWidth, y, cells)
+            }
+            else
+            {
+                points := block.Style = "title" ? 17 : block.Style = "heading" ? 13 : 10
+                font := "s" GameLoginProgressFontSize(points, scale) (block.Style = "body" ? " Norm" : " Bold")
+                gap := block.Kind = "pair" ? Max(4, Round(12 * scale)) : 0
+                lane := (contentWidth - gap) // block.Cells.Length
+                row := [], height := 0
+                for index, cell in block.Cells
+                {
+                    value := ResolveNativeMacroOverlayCell(cell, view, record, block.Style)
+                    SetAccessibleTextFont(window, font " c" value.Color, LauncherThemeFont())
+                    x := pad + (index - 1) * (lane + gap)
+                    control := AddGoldPromptText(window, "x" x " y" y " w" lane " BackgroundTrans +Wrap +0x80", value.Copy, block.Centered)
+                    measured := Max(MeasureAccessibleWrappedText(control, cell.Sample, lane),
+                        MeasureAccessibleWrappedText(control, value.Copy, lane),
+                        MeasureAccessibleWrappedText(control, "Ag", lane)) + Max(3, Round(4 * scale))
+                    height := Max(height, measured)
+                    row.Push({Control: control, Cell: cell, Style: block.Style, Width: lane,
+                        Copy: value.Copy, Color: value.Color})
+                }
+                for item in row
+                {
+                    item.Control.Move(, , , height)
+                    item.Height := height
+                    cells.Push(item)
+                }
+                y += height
+            }
+            y += Round(block.Gap * scale)
+        }
+        height := y + Max(rim + 2, Round(12 * scale))
+        if height > maxHeight
+        {
+            window.Destroy()
+            return {Fits: false, Height: height}
+        }
+        background.Move(, , , height - 2 * rim)
+        window.Show("Hide w" width " h" height)
+        if !DllCall("SetLayeredWindowAttributes", "Ptr", window.Hwnd, "UInt", 0, "UChar", 255, "UInt", 2)
+            throw Error("Overlay layered presentation failed")
+        return {Fits: true, Window: window, Cells: cells, Width: width, Height: height, Shown: false,
+            Birth: record.Birth, X: 0, Y: 0}
+    }
+    catch
+    {
+        try window.Destroy()
+        throw
+    }
+}
+
+
+; Two independently bound keycaps and two extension-owned descriptions.
+; Each group remains in its own column, stacking its description only when
+; the actual key and description cannot fit on the same line.
+AddNativeMacroOverlayKeyPair(window, block, view, record, scale, pad, contentWidth, y, cells)
+{
+    spacing := Max(4, Round(8 * scale)), lane := (contentWidth - spacing) // 2
+    inset := Max(3, Round(5 * scale)), rowHeight := 0
+    for index, cell in block.Cells
+    {
+        x := pad + (index - 1) * (lane + spacing)
+        value := ResolveNativeMacroOverlayCell(cell, view, record, "body")
+        SetAccessibleTextFont(window, "s" GameLoginProgressFontSize(11, scale) " Bold c" value.Color, LauncherThemeFont())
+        border := window.Add("Text", "x0 y0 w1 h1 Background967C47", "")
+        fill := window.Add("Text", "x0 y0 w1 h1 Background18120B", "")
+        key := AddGoldPromptText(window, "x0 y0 w" lane " BackgroundTrans +Wrap +0x80", value.Copy, true)
+        keyWidth := Max(MeasureAccessibleSingleLineText(key, value.Copy).Width,
+            MeasureAccessibleSingleLineText(key, cell.Sample = "" ? "F12" : cell.Sample).Width) + 2 * inset + 2
+        keyWidth := Min(lane, Max(Round(40 * scale), keyWidth))
+        keyTextW := keyWidth - 2 * inset - 2
+        keyDisplay := MeasureAccessibleSingleLineText(key, value.Copy).Width > keyTextW
+            ? StrReplace(value.Copy, "+", " + ") : value.Copy
+        key.Text := keyDisplay
+        keyHeight := Max(MeasureAccessibleWrappedText(key, keyDisplay, keyTextW),
+            MeasureAccessibleWrappedText(key, cell.Sample, keyTextW), MeasureAccessibleWrappedText(key, "Ag", keyTextW))
+            + 2 * inset + 2
+        SetAccessibleTextFont(window, "s" GameLoginProgressFontSize(10, scale) " Norm cEDE1C9", LauncherThemeFont())
+        label := AddGoldPromptText(window, "x0 y0 w" lane " BackgroundTrans +Wrap +0x80", cell.Copy, true)
+        labelWidth := MeasureAccessibleSingleLineText(label, cell.Copy).Width + 4
+        stack := keyWidth + spacing + labelWidth > lane
+        if stack
+        {
+            keyX := x + (lane - keyWidth) // 2, keyY := y
+            labelY := y + keyHeight + spacing
+            labelHeight := MeasureAccessibleWrappedText(label, cell.Copy, lane) + 4
+            label.Move(x, labelY, lane, labelHeight)
+            height := keyHeight + spacing + labelHeight
+        }
+        else
+        {
+            groupWidth := keyWidth + spacing + labelWidth
+            keyX := x + (lane - groupWidth) // 2, keyY := y
+            labelHeight := MeasureAccessibleWrappedText(label, cell.Copy, labelWidth) + 4
+            height := Max(keyHeight, labelHeight)
+            keyY += (height - keyHeight) // 2
+            label.Move(keyX + keyWidth + spacing, y + (height - labelHeight) // 2, labelWidth, labelHeight)
+        }
+        border.Move(keyX, keyY, keyWidth, keyHeight)
+        fill.Move(keyX + 1, keyY + 1, keyWidth - 2, keyHeight - 2)
+        key.Move(keyX + inset + 1, keyY + inset + 1, keyTextW, keyHeight - 2 * inset - 2)
+        cells.Push({Control: key, Cell: cell, Style: "body", Width: keyTextW,
+            Height: keyHeight - 2 * inset - 2, Copy: value.Copy, Color: value.Color, Keycap: true})
+        rowHeight := Max(rowHeight, height)
+    }
+    return rowHeight
+}
+
+UpdateNativeMacroOverlayCells(overlay, view, record)
+{
+    for item in overlay.Cells
+    {
+        value := ResolveNativeMacroOverlayCell(item.Cell, view, record, item.Style)
+        if value.Copy != item.Copy
+        {
+            ; Keycap widths are measured against the actual binding: reflow
+            ; rather than clipping a longer newly saved modifier combination.
+            if item.HasOwnProp("Keycap") || MeasureAccessibleWrappedText(item.Control, value.Copy, item.Width) + 2 > item.Height
+                return false
+        }
+    }
+    for item in overlay.Cells
+    {
+        value := ResolveNativeMacroOverlayCell(item.Cell, view, record, item.Style)
+        if value.Color != item.Color
+        {
+            SetAccessibleTextFont(item.Control, "c" value.Color)
+            item.Color := value.Color
+        }
+        if value.Copy != item.Copy
+        {
+            item.Control.Text := value.Copy
+            item.Copy := value.Copy
+        }
+    }
+    return true
+}
+
+RefreshNativeMacroOverlay(link)
+{
+    global AccessibilityTextSize
+    if !IsObject(link.PanelSpec) || !link.PanelSpec.HasOwnProp("OverlaySpec") || !IsObject(link.PanelSpec.OverlaySpec)
+        return
+    try
+    {
+        if !NativeMacroOverlayGameReady(link)
+        {
+            DestroyNativeMacroOverlay(link)
+            return
+        }
+        record := link.Record
+        target := "ahk_id " record.HWND
+        if !WinActive(target) || WinGetMinMax(target) = -1
+        {
+            HideNativeMacroOverlay(link)
+            return
+        }
+        spec := link.PanelSpec.OverlaySpec
+        view := ReadNativeMacroOverlayView(link, spec, record)
+        if !IsObject(view)
+        {
+            HideNativeMacroOverlay(link)
+            return
+        }
+        WinGetClientPos(&x, &y, &w, &h, target)
+        if w < 320 || h < 240
+        {
+            HideNativeMacroOverlay(link)
+            return
+        }
+        portrait := GetCharacterLoginIconPath(record.CharacterSpecies, record.CharacterPortrait)
+        layoutKey := record.Birth "|" w "|" h "|" A_ScreenDPI "|" AccessibilityTextSize "|" portrait
+        overlay := link.Overlay
+        if !IsObject(overlay) || overlay.LayoutKey != layoutKey || !UpdateNativeMacroOverlayCells(overlay, view, record)
+        {
+            DestroyNativeMacroOverlay(link)
+            scale := Min(A_ScreenDPI / 96, (w - 24) / spec.Width)
+            Loop 5
+            {
+                if scale < 0.35
+                    return
+                overlay := CreateNativeMacroOverlay(spec, view, record, scale, h - 24)
+                if overlay.Fits
+                    break
+                scale *= Min(0.92, (h - 24) / overlay.Height * 0.96)
+            }
+            if !overlay.Fits
+                return
+            overlay.LayoutKey := layoutKey
+            link.Overlay := overlay
+        }
+        ; Keep the card within the exact game client's bounds, without moving
+        ; keyboard focus or changing the game's own state.
+        px := x + Max(12, Min(w - overlay.Width - 12, Round(w * 0.77 - overlay.Width / 2)))
+        py := y + Max(12, Min(h - overlay.Height - 12, Round(h * 0.56 - overlay.Height / 2)))
+        if !NativeMacroOverlayGameReady(link) || !WinActive(target)
+        {
+            HideNativeMacroOverlay(link)
+            return
+        }
+        layout := {X: px, Y: py, Width: overlay.Width, Height: overlay.Height}
+        if PositionGameLoginProgress(overlay.Window.Hwnd, record.HWND, layout,
+            !overlay.Shown, px != overlay.X || py != overlay.Y)
+        {
+            overlay.Shown := true, overlay.X := px, overlay.Y := py
+        }
+    }
+    catch
+    {
+        ; A view or image failure must never affect the associated session.
+        DestroyNativeMacroOverlay(link)
     }
 }

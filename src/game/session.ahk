@@ -159,6 +159,9 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
         {
             TES3NPRecoveryQueue.Delete(record)
             record.Profile := profile
+            record.CharacterLabel := SubStr(profile.Name, 1, 100)
+            record.CharacterSpecies := NormalizeCharacterSpecies(profile.HasOwnProp("Species") ? profile.Species : "")
+            record.CharacterPortrait := NormalizeCustomPortraitFile(profile.HasOwnProp("PortraitFile") ? profile.PortraitFile : "")
             record.RecoveryCause := ""
         }
         else if IsObject(profile)
@@ -328,10 +331,13 @@ ReadTES3MPExitCode(handle)
     return -1
 }
 
-; A macro sees only the opaque lifetime of this record, never the saved profile.
+; The host owns the profile and resolves display-only identity for native controls.
+; A macro never receives the saved profile, credentials or portrait path.
 NewTrackedGameSession(profile)
 {
     return {Profile: profile.AutoReconnect ? profile : 0, CharacterLabel: SubStr(profile.Name, 1, 100),
+        CharacterSpecies: NormalizeCharacterSpecies(profile.HasOwnProp("Species") ? profile.Species : ""),
+        CharacterPortrait: NormalizeCustomPortraitFile(profile.HasOwnProp("PortraitFile") ? profile.PortraitFile : ""),
         Link: 0, State: "LoggingIn", PID: 0, HWND: 0, Handle: 0,
         Birth: 0, AllowRecovery: !!profile.AutoReconnect, RecoveryCause: "", Attempts: 0, Due: 0,
         ReadyAt: 0, NextProbe: 0, PreflightUntil: 0}
