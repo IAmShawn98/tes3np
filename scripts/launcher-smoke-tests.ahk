@@ -4791,6 +4791,13 @@ CheckNativeMacroCopyAlignment()
         stage := "read synthetic captions"
         if centered.Control.Text != "Centered copy" || ordinary.Control.Text != "Default copy"
             return WriteMacroCopyCheckFailure("synthetic captions did not match; compiled=" A_IsCompiled)
+        stage := "dynamic centered text"
+        dynamic := AddGoldPromptText(fixtureGui, "x8 y150 w184 BackgroundTrans +Wrap", "", true)
+        dynamic.Text := "Updated text"
+        dynamicStyle := DllCall("user32\GetWindowLongW", "Ptr", dynamic.Hwnd, "Int", -16, "UInt")
+        if (dynamicStyle & 0x1F) != 1 || dynamic.Text != "Updated text"
+            return WriteMacroCopyCheckFailure("dynamic style=" Format("0x{:08X}", dynamicStyle)
+                ", compiled=" A_IsCompiled)
         return true
     }
     catch Error as err

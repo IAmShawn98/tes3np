@@ -2465,6 +2465,9 @@ expect(
     and 'y += height + 11' in macro_menu_ui
     and 'centerType != 1 || (leftType != 0 && leftType != 12)' in launcher_smoke_tests
     and 'AddGoldPromptCopyControl(fixtureGui, 8, 8, 184, 20, "Centered copy", true)' in launcher_smoke_tests
+    and 'dynamic := AddGoldPromptText(fixtureGui' in launcher_smoke_tests
+    and 'control := AddGoldPromptText(panel,' in macro_menu_ui
+    and 'help := AddGoldPromptText(panel,' in macro_menu_ui
     and 'Get-Content -LiteralPath $macroCheckReceipt -Raw -Encoding UTF8' in windows_build
     and 'CheckNativeMacroCopyAlignment()' in launcher_smoke_tests
     and 'CheckMacroRegressionFixtures()' in launcher_smoke_tests

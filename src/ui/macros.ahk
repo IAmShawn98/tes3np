@@ -2358,7 +2358,6 @@ AddNativeMacroBodyField(panel, field, y, contentWidth, edits, pickers, centered 
     editX := 28 + columnWidth
     editWidth := contentWidth - columnWidth
     labelWidth := columnWidth - 12
-    alignment := centered ? " Center" : ""
     if field.Kind = "event-grid"
     {
         picker := AddNativeMacroEventGrid(panel, field, &y, contentWidth)
@@ -2367,7 +2366,7 @@ AddNativeMacroBodyField(panel, field, y, contentWidth, edits, pickers, centered 
         return y
     }
     SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-    label := panel.Add("Text", "x28 y" (y + 4) " w" labelWidth " BackgroundTrans +Wrap" alignment, field.Label)
+    label := AddGoldPromptText(panel, "x28 y" (y + 4) " w" labelWidth " BackgroundTrans +Wrap", field.Label, centered)
     label.GetPos(, , , &lh)
     height := Max(34, lh + 8, MeasureAccessibleSingleLineText(label, "Ag").Height + 10)
     edit := AddNativeMacroPanelEdit(panel, y, height, field.Kind = "ordered-choice", contentWidth)
@@ -2448,8 +2447,7 @@ AddNativeMacroBody(panel, spec, name, initialStatus, contentWidth, edits, picker
         if block.Binding = "status" || block.Binding = "message"
         {
             copy := block.Binding = "status" ? initialStatus : ""
-            alignment := block.Centered ? " Center" : ""
-            control := panel.Add("Text", "x28 y" y " w" contentWidth " BackgroundTrans +Wrap" alignment, copy)
+            control := AddGoldPromptText(panel, "x28 y" y " w" contentWidth " BackgroundTrans +Wrap", copy, block.Centered)
             height := NativeMacroStatusHeight(control, copy)
             control.Move(, , , height)
             if block.Binding = "status"
@@ -2759,13 +2757,13 @@ AddNativeMacroEventGrid(panel, field, &y, contentWidth := 624)
     edit := panel.Add("Edit", "x28 y" y " w1 h1 Hidden Limit80", "")
     edit.Enabled := false
     SetAccessibleTextFont(panel, "s11 Bold cC5A45C", LauncherThemeFont())
-    heading := panel.Add("Text", "x28 y" y " w" contentWidth " Center BackgroundTrans +Wrap", field.Label)
+    heading := AddGoldPromptText(panel, "x28 y" y " w" contentWidth " BackgroundTrans +Wrap", field.Label, true)
     hh := Max(MeasureAccessibleWrappedText(heading, field.Label, contentWidth),
         MeasureAccessibleWrappedText(heading, field.HeadingSample, contentWidth)) + 4
     heading.Move(, , , hh)
     y += hh + 6
     SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-    help := panel.Add("Text", "x28 y" y " w" contentWidth " Center BackgroundTrans +Wrap", "")
+    help := AddGoldPromptText(panel, "x28 y" y " w" contentWidth " BackgroundTrans +Wrap", "", true)
     sample := field.HelpSample
     if field.DetailSample != ""
         sample .= Chr(10) field.DetailSample

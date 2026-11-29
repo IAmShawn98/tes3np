@@ -73,15 +73,35 @@ AddGoldPromptCopy(panel, x, y, width, reservedHeight, text, centered := false)
 
 AddGoldPromptCopyControl(panel, x, y, width, reservedHeight, text, centered := false)
 {
-    ; Select the text alignment explicitly before measuring wrapped copy.
     options := "x" x " y" y " w" width " BackgroundTrans +Wrap"
-    label := centered ? panel.Add("Text", options " Center", text)
-        : panel.Add("Text", options " Left", text)
+    label := AddGoldPromptText(panel, options, text, centered)
     label.GetPos(, , , &measuredHeight)
     ; Leave a little room for independent font and control rounding when scaled.
     height := Max(reservedHeight, measuredHeight + 4)
     label.Move(, , , height)
     return {Control: label, ExtraHeight: height - reservedHeight}
+}
+
+AddGoldPromptText(panel, options, text, centered := false)
+{
+    label := panel.Add("Text", options (centered ? " Center" : ""), text)
+    if centered
+    {
+        ; Native static controls can lose the named alignment option in the
+        ; compiled runtime. Apply SS_CENTER to the HWND before measurement.
+        hwnd := label.Hwnd
+        style := DllCall("user32\GetWindowLongW", "Ptr", hwnd, "Int", -16, "UInt")
+        if (style & 0x1F) != 1
+        {
+            DllCall("user32\SetWindowLongW", "Ptr", hwnd, "Int", -16,
+                "UInt", (style & 0xFFFFFFE0) | 1, "Int")
+            DllCall("user32\SetWindowPos", "Ptr", hwnd, "Ptr", 0,
+                "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x237, "Int")
+        }
+        if (DllCall("user32\GetWindowLongW", "Ptr", hwnd, "Int", -16, "UInt") & 0x1F) != 1
+            throw Error("Native text alignment could not be applied.")
+    }
+    return label
 }
 
 GrowGoldNativePrompt(panel, extraHeight)
