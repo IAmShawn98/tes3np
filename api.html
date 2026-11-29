@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<title>tes3np | Extension API documentation (draft)</title>
+<link rel="icon" href="./favicon.ico" sizes="16x16 32x32 48x48">
+<style>
+:root{color-scheme:dark;--background:#171513;--surface:#2b2118;--border:#59452d;--text:#cfc3af;--gold:#e0bc7b;--ink:#eadfc9;font:16px/1.6 "Source Sans 3",system-ui,sans-serif}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;color:var(--text);background:radial-gradient(ellipse at top,#302317,transparent 34rem),var(--background)}
+a{color:var(--gold);text-underline-offset:.17em}a:hover{color:#f6d598}:focus-visible{outline:2px solid var(--gold);outline-offset:4px}
+.skip{position:absolute;top:-6rem;left:1rem;background:#15110e;padding:8px;z-index:4}.skip:focus{top:1rem}
+header{text-align:center;padding:42px 20px 32px;border-bottom:2px solid #9a7644;background:radial-gradient(ellipse at center,#231b11,#0d0a07 85%)}
+.brand{color:var(--gold);font:700 clamp(42px,7vw,72px)/.95 "Cormorant Garamond",Georgia,serif;letter-spacing:-.045em}.ornament{width:112px;height:1px;margin:18px auto;background:linear-gradient(90deg,transparent,#a7824a,transparent)}
+h1,h2,h3{color:var(--gold);font-family:"Cormorant Garamond",Georgia,serif;line-height:1.15}h1{font-size:clamp(30px,5vw,46px);margin:10px 0}h2{font-size:clamp(26px,3vw,34px);border-bottom:1px solid var(--border);padding-bottom:9px;margin:0 0 16px}h3{font-size:1.35rem;margin:24px 0 8px}p{margin:0 0 16px}header p{max-width:66ch;margin:0 auto 12px}.eyebrow{font-size:.79rem;letter-spacing:.09em;text-transform:uppercase;color:#bfae91}
+.shell{width:min(1200px,calc(100% - 32px));margin:24px auto;display:grid;grid-template-columns:230px minmax(0,1fr);gap:24px;align-items:start}nav,main{background:#15110e;border:1px solid #9a7644;box-shadow:0 6px 20px #0005}nav{position:sticky;top:16px;padding:18px;max-height:calc(100vh - 32px);overflow:auto}nav h2{font-size:1.35rem}nav ol{margin:0;padding-left:1.3em}nav a{font-size:.94rem}main{padding:clamp(17px,3vw,34px);min-width:0}section{scroll-margin-top:18px;margin:0 0 36px}section:last-child{margin-bottom:0}strong{color:var(--ink)}ul,ol{padding-left:1.4em}li+li{margin-top:.4em}li::marker{color:#b79560}
+.note{background:#251c14;border-left:3px solid #9a7644;margin:16px 0;padding:12px 16px}.note p:last-child{margin-bottom:0}.cols{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:18px 0}.cols>div{background:var(--surface);border:1px solid var(--border);padding:14px}.cols h3{margin-top:0}
+.table-scroll{overflow-x:auto;margin:12px 0 20px}table{border-collapse:collapse;width:100%;font-size:.92rem;text-align:left}th,td{vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--border)}thead th{color:var(--gold);background:var(--surface)}tbody th{color:var(--ink);min-width:110px;font-weight:600}code{background:#2c2117;color:#f0d5a3;padding:.08em .3em;font-size:.87em;overflow-wrap:anywhere}figure{margin:16px 0 22px;border:1px solid var(--border)}figcaption{background:var(--surface);color:var(--gold);font-weight:700;padding:7px 12px;font-size:.88rem}pre{margin:0;padding:14px;overflow:auto;line-height:1.5;tab-size:4;background:#100e0b}pre code{background:none;padding:0;overflow-wrap:normal;white-space:pre}details{border:1px solid var(--border);padding:12px 14px;margin:16px 0}summary{cursor:pointer;color:var(--gold);font-weight:700}details[open] summary{margin-bottom:12px}
+footer{text-align:center;margin:24px auto 40px;font-size:.875rem;color:#a99a85;padding:0 18px}
+@media(max-width:800px){.shell{grid-template-columns:minmax(0,1fr);gap:14px}nav{position:static;max-height:none}nav ol{columns:2}.cols{grid-template-columns:1fr}}@media(max-width:450px){nav ol{columns:1}.shell{width:calc(100% - 20px)}}
+</style>
+</head>
+<body>
+<a class="skip" href="#content">Skip to documentation</a>
+<header><div class="brand">tes3np</div><div class="ornament" aria-hidden="true"></div><p class="eyebrow">Developer documentation · Unlisted draft</p><h1>Macro &amp; Extension API</h1><p>Build native-looking tools with AutoHotkey, the TES3NP interface, and its character-session services.</p><p>v0.1.22-alpha development · Experimental protocol v1</p></header>
+<div class="shell">
+<nav aria-label="On this page"><h2>On this page</h2><ol><li><a href="#architecture">Architecture</a></li><li><a href="#quickstart">Quick start</a></li><li><a href="#manifest">Package manifest</a></li><li><a href="#sessions">Session API</a></li><li><a href="#native-ui">Native UI API</a></li><li><a href="#grid">Interactive grid</a></li><li><a href="#commands">Commands and state</a></li><li><a href="#example">Complete example</a></li><li><a href="#autofish">AutoFish</a></li><li><a href="#testing">Testing and troubleshooting</a></li></ol></nav>
+<main id="content">
+<section id="architecture"><h2>1. Architecture</h2>
+<p>TES3NP provides an integrated host environment for user-written extensions. A macro is an independently packaged AutoHotkey v2 script; the launcher renders its declared native interface while the script owns all feature-specific behavior. Dependencies flow from the extension to the host API, never from the launcher to a particular macro.</p>
+<div class="cols"><div><h3>TES3NP provides</h3><ul><li>Macro Manager and separate processes</li><li>Native window hosting and Mystic Cards typography</li><li>Themed text fields, choices and interactive grids</li><li>State and event communication</li><li>Character-session observation and shared Crash Assist</li></ul></div><div><h3>Extensions provide</h3><ul><li>Manifest and interface definitions</li><li>Feature-specific labels, instructions and controls</li><li>Event handling, settings and validation</li><li>Safe session-bound automation, if required</li></ul></div></div>
+<p>Integration is optional. Ordinary scripts and linked applications remain supported. The current API uses local file-based inter-process communication (IPC); it is not an HTTP service, DLL SDK, arbitrary GUI builder, or sandbox.</p>
+<div class="note"><p><strong>Unlisted development preview:</strong> The protocols and examples describe the v0.1.22-alpha development implementation. They are experimental and not a stable public SDK or a feature guarantee for the released launcher.</p></div>
+</section>
+<section id="quickstart"><h2>2. Quick start</h2><ol><li>Write an AutoHotkey v2 script and declare its entry point in a root <code>macro.ini</code>.</li><li>For a native panel, opt into both protocols and include a root <code>panel.ini</code>.</li><li>Verify the launcher-provided process identity and publish an initial view to the session directory.</li><li>ZIP the files themselves (not a containing folder). Choose Upload Macro in Manage Macros, import the complete archive and select Run.</li><li>Read incoming commands, handle them in the script and acknowledge each serial.</li><li>Close hides the panel; Open reopens it while the macro is running. Stop ends the process.</li></ol>
+<figure><figcaption>Package structure</figcaption><pre><code>PaletteDemo.zip
+  macro.ini
+  panel.ini
+  PaletteDemo.ahk</code></pre></figure>
+<p>Importing only the script omits the manifest and opt-in arguments. The importer creates a unique installation folder per ZIP, even when names match. Back up extension settings before replacing an installed package.</p><p>Archive limits: 25 MB compressed, 25 MB per extracted file, 50 MB total expanded, and 500 entries. Relative paths only; no symbolic links, duplicate paths, file/directory collisions, or reserved launcher metadata at the root.</p>
+</section>
+<section id="manifest"><h2>3. Package manifest</h2>
+<figure><figcaption>macro.ini</figcaption><pre><code>[Macro]
+Name=Palette Demo
+Description=Demonstrates native controls and events without game input.
+Entry=PaletteDemo.ahk
+SessionProtocol=1
+PanelProtocol=1</code></pre></figure>
+<div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">Key</th><th scope="col">Meaning</th></tr></thead><tbody><tr><th scope="row">Name</th><td>Display name; trimmed to 100 characters.</td></tr><tr><th scope="row">Description</th><td>Optional description, stored up to 500 characters.</td></tr><tr><th scope="row">Entry</th><td>Relative path to an existing .ahk file. No absolute paths or parent traversal. If omitted, the importer selects the sole script or prompts.</td></tr><tr><th scope="row">SessionProtocol=1</th><td>Opt into session observation.</td></tr><tr><th scope="row">PanelProtocol=1</th><td>With SessionProtocol=1 and a valid panel.ini, opt into the native panel.</td></tr></tbody></table></div>
+<p>The packaged AutoHotkey v2 runtime launches the entry script with its containing directory as the working directory. Use explicit paths for supporting files. Store durable extension data separately from temporary IPC files; do not modify launcher files.</p>
+</section>
+<section id="sessions"><h2>4. Character-session API</h2>
+<p>An opted-in macro initially waits for the next explicit saved-character Play. One waiting macro is attached per Play; the same assignment survives automatic recovery. Unrelated game sessions are not interchangeable.</p>
+<div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">Argument</th><th scope="col">Value</th></tr></thead><tbody><tr><th scope="row">1</th><td><code>--tes3np-session-v1</code></td></tr><tr><th scope="row">2</th><td>Launcher-created temporary session directory (absolute path).</td></tr><tr><th scope="row">3</th><td>Launcher PID (decimal).</td></tr><tr><th scope="row">4</th><td>Launcher process creation timestamp (decimal Windows FILETIME).</td></tr><tr><th scope="row">5 (optional)</th><td><code>--tes3np-panel-v1</code>, only with valid panel opt-in.</td></tr></tbody></table></div>
+<p>Open a handle to the exact launcher process, compare its creation timestamp using GetProcessTimes, and monitor its lifetime. Never trust a PID alone. Exit and release resources when the launcher ends.</p>
+<figure><figcaption>state.txt — versioned record</figcaption><pre><code>1|serial|state|gamePID|gameHWND|gameCreationTime</code></pre></figure>
+<p>The launcher atomically replaces this UTF-8 ASCII-compatible record. The initial serial is 1. Non-Ready states have zero game identifiers. Before every input, verify the expected serial, live launcher identity, exact game process creation time and window ownership.</p>
+<div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">State</th><th scope="col">Required interpretation</th></tr></thead><tbody><tr><th scope="row">Waiting</th><td>Waiting for an assigned character; no input.</td></tr><tr><th scope="row">LoggingIn</th><td>Login/load sequence; pause input.</td></tr><tr><th scope="row">Ready</th><td>Configured load delay completed. Verify the exact target; not proof of server authentication or in-world readiness.</td></tr><tr><th scope="row">Recovering</th><td>Shared Crash Assist is attempting recovery; pause.</td></tr><tr><th scope="row">Ended / Failed</th><td>Session ended or failed; stop input.</td></tr><tr><th scope="row">Stopped</th><td>Observer disarmed; stop input.</td></tr><tr><th scope="row">Stopping</th><td>Macro Manager requests graceful exit; release keys, stop timers and exit.</td></tr></tbody></table></div>
+<h3>Arm and disarm</h3><figure><figcaption>request.txt — separate requests</figcaption><pre><code>2|stop
+3|arm</code></pre></figure>
+<p>Write one request at a time through a same-directory temporary file and atomic replacement. Use strictly increasing positive serials of up to nine digits. Wait for the matching state serial. These commands detach or rearm the observer; they do not stop, start or restart the game.</p>
+<p>Crash Assist respects the character's existing setting and does not enable it automatically. Recognized crash exits and narrowly matched connection/crash dialogs may trigger recovery; normal exits and known permanent login/plugin errors do not. Automatic relaunch requires fresh accepted Online status; Offline, Unknown, Verifying and expired status heartbeats block recovery. Retry delays are capped at 5, 10, 20, 40 and 60 seconds.</p>
+<div class="note"><p>Fail closed: immediately pause on missing, invalid or mismatched state. Never switch to another game window or launch a different character. No credentials, profile name or executable path are exported through this protocol.</p></div>
+</section>
+<section id="native-ui"><h2>5. Native UI API</h2><p>The launcher owns the native prompt, typography, theme and control rendering. The extension declares fields in <code>panel.ini</code> and publishes their state in <code>panel-view.ini</code>.</p>
+<figure><figcaption>Minimal panel.ini</figcaption><pre><code>[Panel]
+Fields=1
+
+[Field1]
+Id=title
+Label=Display name
+Type=text
+
+[Intro]
+Heading=About this tool
+Paragraphs=1
+Paragraph1=Enter a display name and save your settings.</code></pre></figure>
+<div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">Section / key</th><th scope="col">Accepted values</th></tr></thead><tbody><tr><th scope="row">[Panel] Fields</th><td>1–6, in [Field1] through [FieldN].</td></tr><tr><th scope="row">[Panel] ExtraAction</th><td>Optional button caption, up to 22 characters.</td></tr><tr><th scope="row">[FieldN] Id</th><td>Unique lowercase ASCII identifier matching <code>^[a-z][a-z0-9_]{0,23}$</code>.</td></tr><tr><th scope="row">[FieldN] Label</th><td>Non-empty, up to 64 characters.</td></tr><tr><th scope="row">[FieldN] Type</th><td>text (default), ordered-choice, event-grid.</td></tr><tr><th scope="row">[Intro] Heading</th><td>Optional, up to 64 characters.</td></tr><tr><th scope="row">[Intro] Paragraphs</th><td>0–4; each Paragraph1…ParagraphN is non-empty, up to 280 characters.</td></tr></tbody></table></div>
+<h3>Control reference</h3>
+<div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">Type</th><th scope="col">Properties and behavior</th></tr></thead><tbody><tr><th scope="row">text</th><td>Single-line edit, up to 80 characters.</td></tr><tr><th scope="row">ordered-choice</th><td>Choices: 1–10 unique digits or uppercase ASCII letters, comma-separated without spaces. MaxSelections: 1–10, no more than choice count. Style: buttons (default) or square-grid. Host preserves selection order as a comma-separated value.</td></tr><tr><th scope="row">event-grid</th><td>Extension-driven square buttons, side and footer controls. See next section.</td></tr></tbody></table></div>
+<p>At most one interactive picker (ordered-choice or event-grid) is supported per panel. The host provides Save settings, optional extra action, Close, status and feedback. The layout is template-based. Manifest and view are each capped at 8192 bytes. Strings reject ASCII control characters, including tabs and line breaks.</p>
+<figure><figcaption>panel-view.ini — initial text-only view</figcaption><pre><code>[Panel]
+Ack=0
+Status=Ready
+Message=
+
+[Values]
+title=My extension</code></pre></figure>
+<p>Each declared field requires a [Values] entry, including empty values. Status and Message are limited to 120 characters each. Ack is 0 initially, then a positive serial of at most nine digits that must not exceed the host-issued serial. Publish a complete temporary INI file and replace the view atomically.</p>
+</section>
+<section id="grid"><h2>6. Interactive grid</h2><p>The grid is a general rendering and event component. The extension assigns meaning to each button and determines selection, navigation, captions and rules.</p>
+<figure><figcaption>Event-grid declaration</figcaption><pre><code>[Field2]
+Id=palette
+Label=Palette
+Type=event-grid
+Slots=3
+Columns=3
+HeadingSample=Choose a color
+HelpSample=Select a swatch, then save your settings.
+DetailSample=Selected color: Green
+SlotSample=Green
+FooterSample=Clear selection</code></pre></figure>
+<p>Slots: 1–20. Columns: 1–5, no more than Slots. Provide representative longest strings in the optional sizing hints to reserve room for the largest intended captions.</p>
+<div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">Sizing hint</th><th scope="col">Maximum characters</th></tr></thead><tbody><tr><th scope="row">HeadingSample</th><td>64</td></tr><tr><th scope="row">HelpSample</th><td>280</td></tr><tr><th scope="row">DetailSample</th><td>120</td></tr><tr><th scope="row">FooterSample</th><td>32</td></tr><tr><th scope="row">SlotSample / SideSample</th><td>12 each</td></tr></tbody></table></div>
+<p>In the view, include an empty [Values] entry for the grid, and a [Grid.&lt;field-id&gt;] section with Heading, Help and Detail (64, 280 and 120 characters). Every control requires its own section: slot1 through slotN, left, right, footer1 and footer2, even if hidden.</p>
+<figure><figcaption>Grid view excerpt — repeat the control section for every control</figcaption><pre><code>[Grid.palette]
+Heading=Choose a color
+Help=Select a swatch, then save your settings.
+Detail=Selected color: Green
+
+[Grid.palette.slot2]
+Caption=Green
+Detail=
+Selected=1
+Enabled=1
+Visible=1</code></pre></figure>
+<div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">Property</th><th scope="col">Meaning</th></tr></thead><tbody><tr><th scope="row">Caption</th><td>Single-line label, up to 12 characters on slots or 32 on other controls.</td></tr><tr><th scope="row">Detail</th><td>Optional second slot caption, up to 12 characters. Empty for side/footer controls.</td></tr><tr><th scope="row">Selected</th><td>0 or 1; selected visual state for square slots.</td></tr><tr><th scope="row">Enabled</th><td>0 or 1; permits interaction when no command is pending.</td></tr><tr><th scope="row">Visible</th><td>0 or 1; show/hide the control.</td></tr></tbody></table></div>
+<p>The former development-only quick-key-pages field is superseded. New extensions should use the generic event-grid and implement their own state transitions.</p>
+</section>
+<section id="commands"><h2>7. Commands and acknowledgements</h2><p>TES3NP atomically writes panel-command.ini. Apply each new command once, even if its view publication needs retrying. Panel serials are independent of character-session serials.</p>
+<figure><figcaption>Button event</figcaption><pre><code>[Command]
+Serial=1
+Action=event
+Field=palette
+Event=slot2</code></pre></figure>
+<figure><figcaption>Save command</figcaption><pre><code>[Command]
+Serial=2
+Action=save
+
+[Values]
+title=My palette
+palette=</code></pre></figure>
+<div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">Action</th><th scope="col">Extension responsibility</th></tr></thead><tbody><tr><th scope="row">event</th><td>Validate Field and Event against current enabled/visible controls. Update draft state and return a refreshed view. Unsaved host text edits remain intact.</td></tr><tr><th scope="row">save</th><td>Validate all declared values and apply settings. Return Message=Saved on success; return useful error text on rejection without discarding the draft.</td></tr><tr><th scope="row">extra</th><td>Handle the declared action; Message=Opened closes the panel after acknowledgement.</td></tr></tbody></table></div>
+<p>The launcher waits for the matching Ack and disables controls while a command is pending. It normally polls the view about every 400 ms. A successful save reloads saved values; status updates do not replace unsaved edits. Publish only complete snapshots. Closing the UI does not stop the macro process.</p>
+</section>
+<section id="example"><h2>8. Complete example: Palette Demo</h2><p>This sample displays a native text field and three color swatches, with no game input and no standalone window. It retains settings only for the current process. A production extension can save validated settings to its own file. The example is source-aligned but has not yet been run on Windows.</p>
+<figure><figcaption>macro.ini</figcaption><pre><code>[Macro]
+Name=Palette Demo
+Description=Demonstrates native controls and events without game input.
+Entry=PaletteDemo.ahk
+SessionProtocol=1
+PanelProtocol=1</code></pre></figure><figure><figcaption>panel.ini</figcaption><pre><code>[Panel]
+Fields=2
+
+[Intro]
+Heading=About this demo
+Paragraphs=1
+Paragraph1=Choose a color and display name. This example does not send input to the game.
+
+[Field1]
+Id=title
+Label=Display name
+Type=text
+
+[Field2]
+Id=palette
+Label=Palette
+Type=event-grid
+Slots=3
+Columns=3
+HeadingSample=Choose a color
+HelpSample=Select a swatch, then save your settings.
+DetailSample=Selected color: Green
+SlotSample=Green
+FooterSample=Clear selection</code></pre></figure>
+<details><summary>PaletteDemo.ahk — complete AutoHotkey v2 script</summary><figure><figcaption>PaletteDemo.ahk</figcaption><pre><code>#Requires AutoHotkey v2.0
+#SingleInstance Off
+
+; This example keeps its settings in memory and sends no game input.
+if A_Args.Length != 5 || A_Args[1] != "--tes3np-session-v1"
+    || A_Args[5] != "--tes3np-panel-v1"
+    ExitApp()
+if !RegExMatch(A_Args[3], "^[1-9][0-9]*\z")
+    || !RegExMatch(A_Args[4], "^[1-9][0-9]*\z")
+    ExitApp()
+sessionDir := A_Args[2]
+if !InStr(FileExist(sessionDir), "D")
+    ExitApp()
+
+; Bind the connection to the exact launcher process, not just its PID.
+launcherHandle := DllCall("OpenProcess", "UInt", 0x101000,
+    "Int", 0, "UInt", A_Args[3] + 0, "Ptr")
+if !launcherHandle
+    ExitApp()
+OnExit(CloseLauncherHandle)
+if CreationStamp(launcherHandle) != A_Args[4] + 0 || !LauncherAlive()
+    ExitApp()
+
+ack := 0
+message := ""
+savedTitle := "My palette"
+savedColor := ""
+draftColor := ""
+colors := ["Red", "Green", "Blue"]
+
+Persistent()
+Poll()
+SetTimer(Poll, 250)
+
+CreationStamp(handle)
+{
+    times := Buffer(32, 0)
+    if !DllCall("GetProcessTimes", "Ptr", handle, "Ptr", times.Ptr,
+        "Ptr", times.Ptr + 8, "Ptr", times.Ptr + 16, "Ptr", times.Ptr + 24)
+        return 0
+    return NumGet(times, 0, "Int64")
+}
+
+LauncherAlive()
+{
+    global launcherHandle
+    return launcherHandle &amp;&amp; DllCall("WaitForSingleObject",
+        "Ptr", launcherHandle, "UInt", 0, "UInt") = 258
+}
+
+CloseLauncherHandle(*)
+{
+    global launcherHandle
+    if launcherHandle
+        DllCall("CloseHandle", "Ptr", launcherHandle)
+}
+
+Poll(*)
+{
+    global sessionDir, ack, message, savedTitle, savedColor, draftColor, colors
+    static busy := false
+    if busy
+        return
+    if !LauncherAlive()
+        ExitApp()
+    busy := true
+    try
+    {
+        statePath := sessionDir "\state.txt"
+        if !FileExist(statePath) || FileGetSize(statePath) &gt; 256
+            return
+        state := FileRead(statePath, "UTF-8")
+        if !RegExMatch(state, "^1\|[1-9][0-9]{0,8}\|(Waiting|LoggingIn|Ready|Recovering|Ended|Failed|Stopped|Stopping)\|[0-9]+\|[0-9]+\|[0-9]+\z", &amp;match)
+            return
+        if match[1] = "Stopping"
+            ExitApp()
+        commandPath := sessionDir "\panel-command.ini"
+        if FileExist(commandPath) &amp;&amp; FileGetSize(commandPath) &lt;= 8192
+        {
+            serial := IniRead(commandPath, "Command", "Serial", "")
+            if RegExMatch(serial, "^[1-9][0-9]{0,8}$") &amp;&amp; serial + 0 &gt; ack
+            {
+                action := IniRead(commandPath, "Command", "Action", "")
+                message := "Unsupported action."
+                if action = "event"
+                {
+                    field := IniRead(commandPath, "Command", "Field", "")
+                    event := IniRead(commandPath, "Command", "Event", "")
+                    if field = "palette" &amp;&amp; RegExMatch(event, "^slot([1-3])\z", &amp;slot)
+                    {
+                        draftColor := colors[slot[1] + 0]
+                        message := "Selection updated."
+                    }
+                    else if field = "palette" &amp;&amp; event = "footer1" &amp;&amp; draftColor != ""
+                    {
+                        draftColor := ""
+                        message := "Selection cleared."
+                    }
+                }
+                else if action = "save"
+                {
+                    value := IniRead(commandPath, "Values", "title", Chr(1))
+                    if StrLen(value) &lt;= 80 &amp;&amp; !RegExMatch(value, "[\x00-\x1F\x7F]")
+                    {
+                        savedTitle := value
+                        savedColor := draftColor
+                        message := "Saved"
+                    }
+                    else
+                        message := "Enter a valid single-line display name."
+                }
+                ; Record the applied serial before attempting publication so
+                ; a transient file error cannot repeat an already applied action.
+                ack := serial + 0
+            }
+        }
+        Publish()
+    }
+    catch
+    {
+        ; Retry publication on the next poll.
+    }
+    finally busy := false
+}
+
+Publish()
+{
+    global sessionDir, ack, message, savedTitle, draftColor, colors
+    temp := sessionDir "\panel-view.tmp"
+    if FileExist(temp)
+        FileDelete(temp)
+    IniWrite(ack, temp, "Panel", "Ack")
+    IniWrite("Demo ready (no game input)", temp, "Panel", "Status")
+    IniWrite(message, temp, "Panel", "Message")
+    IniWrite(savedTitle, temp, "Values", "title")
+    IniWrite("", temp, "Values", "palette")
+    root := "Grid.palette"
+    IniWrite("Choose a color", temp, root, "Heading")
+    IniWrite("Select a swatch, then save your settings.", temp, root, "Help")
+    detail := draftColor = "" ? "No color selected" : "Selected color: " draftColor
+    IniWrite(detail, temp, root, "Detail")
+    for index, color in colors
+        WriteButton(temp, root ".slot" index, color, color = draftColor, true, true)
+    WriteButton(temp, root ".left", "", false, false, false)
+    WriteButton(temp, root ".right", "", false, false, false)
+    WriteButton(temp, root ".footer1", "Clear selection", false, draftColor != "", true)
+    WriteButton(temp, root ".footer2", "", false, false, false)
+    ; Publish the complete view in a single same-directory replacement.
+    if LauncherAlive()
+        FileMove(temp, sessionDir "\panel-view.ini", true)
+}
+
+WriteButton(path, section, caption, selected, enabled, visible)
+{
+    IniWrite(caption, path, section, "Caption")
+    IniWrite("", path, section, "Detail")
+    IniWrite(selected ? 1 : 0, path, section, "Selected")
+    IniWrite(enabled ? 1 : 0, path, section, "Enabled")
+    IniWrite(visible ? 1 : 0, path, section, "Visible")
+}</code></pre></figure></details>
+<p>Save the three files in one directory, then package them:</p>
+<figure><figcaption>PowerShell — run from the example directory</figcaption><pre><code>Compress-Archive -LiteralPath @('.\macro.ini', '.\panel.ini', '.\PaletteDemo.ahk') -DestinationPath '.\PaletteDemo.zip'</code></pre></figure>
+<p>Import the ZIP and Run. Select a color, enter a display name, save, close, reopen and stop. Do not select character Play merely to test the UI; the panel currently also opts into session observation.</p>
+</section>
+<section id="autofish"><h2>9. AutoFish in practice</h2><p>AutoFish uses the same host to declare a fishing key, a ten-slot grid with five columns, a fishing interval, a first-action delay and a quick-key gap. It supplies its own instructions and Advanced / logs action.</p><p>When a slot is clicked, AutoFish receives a generic event and updates its own page plan, prompts and selected controls. The macro owns Quick Keys assignments, page navigation, route validation and fishing/potion behavior. TES3NP only renders the view and communicates events. The macro also observes the assigned session to pause or resume input safely.</p><p>AutoFish-specific changes using existing API capabilities require only a macro package update. New general-purpose host tools may require a launcher/API update.</p>
+</section>
+<section id="testing"><h2>10. Testing and troubleshooting</h2><ol><li>Start with a no-input sample and the matching development build. Import the complete ZIP.</li><li>Verify native appearance, focus, text fit, accessibility scaling and Close/Open behavior.</li><li>Exercise all events, disabled and hidden controls, invalid values, save and reopen. Verify that each serial is applied once.</li><li>For game automation, first test session handling without sending keys. Validate exact process/window identity and pause/resume separately.</li><li>Stop the macro and close the launcher. Confirm all resources and timers are released.</li></ol>
+<div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">Symptom</th><th scope="col">Check</th></tr></thead><tbody><tr><th scope="row">No native panel / Open button</th><td>Complete ZIP? Both flags? Root panel.ini valid? Fifth argument present?</td></tr><tr><th scope="row">Waiting for macro status</th><td>Live launcher identity, complete initial view, all field/control entries, file size and text limits.</td></tr><tr><th scope="row">Controls remain disabled</th><td>Matching Ack? Valid view? Handled Action, Field and Event? Atomic replacement?</td></tr><tr><th scope="row">Saved values do not reload</th><td>Exact Message=Saved and refreshed [Values]? Report validation failure rather than silently replacing edits.</td></tr><tr><th scope="row">Unexpected game input</th><td>Stop immediately. Review session serial, live process birth, window ownership, readiness and launcher lifetime.</td></tr></tbody></table></div>
+<div class="note"><p><strong>Trust boundary:</strong> A macro executes local code with the user's permissions. Only run trusted packages. Import checks and IPC validation do not constitute a sandbox. The current API does not provide arbitrary layouts, direct recovery commands, stable SDK compatibility or public language bindings.</p></div>
+</section>
+</main></div>
+<footer>tes3np · Developer documentation · Experimental v1</footer>
+</body>
+</html>
