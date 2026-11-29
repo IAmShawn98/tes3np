@@ -1942,13 +1942,13 @@ UpdateNativeMacroPanelStatus(panel, caption)
     SyncDynamicButtonGeometry()
 }
 
-; Shared native extension input: use readable text independently of the
-; decorative label font and reserve room for the actual accessible font.
+; Shared native extension input: enlarge the theme font independently of
+; label size and reserve room for its actual accessible glyph height.
 AddNativeMacroPanelEdit(panel, y, minHeight, readOnly := false)
 {
     edit := AddThemedEdit(panel, "x340 y" y " w312 h" minHeight " Limit80 -Multi"
         (readOnly ? " +ReadOnly" : ""))
-    SetAccessibleTextFont(edit, "s14 Norm c382314", "Segoe UI")
+    SetAccessibleTextFont(edit, "s14 Norm c382314", LauncherThemeFont())
     height := Max(minHeight, MeasureAccessibleSingleLineText(edit, "Ag").Height + 10)
     edit.Move(, , , height)
     return edit

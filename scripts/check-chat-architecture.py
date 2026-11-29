@@ -2457,9 +2457,10 @@ expect(
     and 'UpdateNativeMacroPanelStatus(panel, view.Status)' in macro_menu_ui
     and 'CheckNativeMacroStatusSpacing()' in launcher_smoke_tests
     and 'AddNativeMacroPanelEdit(panel, y, height, field.Kind = "ordered-choice")' in macro_menu_ui
-    and 'SetAccessibleTextFont(edit, "s14 Norm c382314", "Segoe UI")' in macro_menu_ui
+    and 'SetAccessibleTextFont(edit, "s14 Norm c382314", LauncherThemeFont())' in macro_menu_ui
     and 'MeasureAccessibleSingleLineText(edit, "Ag").Height + 10' in macro_menu_ui
-    and 'CheckNativeMacroInputReadability()' in launcher_smoke_tests
+    and 'if !CheckNativeMacroInputReadability()' in launcher_smoke_tests
+    and 'SetAccessibleTextFont(fixtureGui, "s10 Norm", LauncherThemeFont())' in launcher_smoke_tests
     and 'NativeMacroSquareGridPlan(field.Choices.Length, Max(minWidth, buttonHeight))' in macro_menu_ui
     and 'ButtonFaces[button.Hwnd].SquareSlot := true' in macro_menu_ui
     and 'spec.Fields[2].Choices[10] != "0"' in launcher_smoke_tests
