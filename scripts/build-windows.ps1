@@ -432,6 +432,20 @@ try {
     # Check the COMPLETE launcher source before staging/embed compilation.
     # #Warn issues such as an undeclared AHK built-in can fail Ahk2Exe
     # without a useful error line in its compiler transcript.
+    $launcherCheckNames = @{
+        241 = 'Macro panel text validation'
+        242 = 'Native macro panel protocol'
+        243 = 'Native macro status and feedback spacing'
+        244 = 'Native macro event grid'
+        245 = 'Native macro custom actions'
+        246 = 'Installed macro source refresh'
+        247 = 'Native macro body composition'
+        248 = 'Crash exit classification'
+        249 = 'Game recovery status and backoff'
+        250 = 'Macro session command protocol'
+        251 = 'Disabled recovery session'
+        252 = 'Native macro copy alignment'
+    }
     Step 'Preflighting full AutoHotkey launcher source and warning diagnostics'
     $launcherSource = Join-Path $projectRoot 'tes3np.ahk'
     $launcherOutput = @(& $base /ErrorStdOut $launcherSource '--check' 2>&1)
@@ -442,6 +456,21 @@ try {
     }
     if ($launcherOutput -match '(?i)Warning:|This line will never execute|appears to never be assigned') {
         throw 'AutoHotkey launcher source warnings detected before packaging.'
+    }
+
+    # The compiled --check intentionally runs before resource extraction.
+    # Exercise the same macro fixtures without the source theme font first.
+    Step 'Checking resource-free native macro fixtures before compilation'
+    $macroOutput = @(& $base /ErrorStdOut $launcherSource '--check-macro-regressions' 2>&1)
+    $macroExit = $LASTEXITCODE
+    $macroOutput | ForEach-Object { Write-Host $_ }
+    if ($null -eq $macroExit -or $macroExit -ne 0) {
+        $detail = $launcherCheckNames[[int]$macroExit]
+        if (!$detail) { $detail = 'Unknown check' }
+        throw "Resource-free macro validation failed: $detail (exit $macroExit)."
+    }
+    if ($macroOutput -match '(?i)Warning:|This line will never execute|appears to never be assigned') {
+        throw 'Resource-free macro validation produced AutoHotkey warnings.'
     }
 
     $smokeSource = Join-Path $buildRoot 'compiler-smoke.ahk'; $smokeExe = Join-Path $buildRoot 'compiler-smoke.exe'
@@ -566,7 +595,11 @@ RunLauncherChecks(A_Args)
     $check = Start-Process $executable -ArgumentList '--check' -PassThru
     if (!$check.WaitForExit(30000)) { try { $check.Kill() } catch {}; throw 'Compiled launcher validation timed out after 30 seconds.' }
     Step "Compiled launcher --check exited with code $($check.ExitCode)"
-    if ($check.ExitCode -ne 0) { throw 'Compiled launcher validation failed.' }
+    if ($check.ExitCode -ne 0) {
+        $detail = $launcherCheckNames[[int]$check.ExitCode]
+        if (!$detail) { $detail = 'Unknown check' }
+        throw "Compiled launcher validation failed: $detail (exit $($check.ExitCode))."
+    }
     # The --check smoke test exits before FileInstall runs. Exercise extraction
     # separately to ensure runtime workers/artwork exist and no patch payload is embedded.
     Step 'Validating standalone runtime resource extraction'

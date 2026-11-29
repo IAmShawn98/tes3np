@@ -2463,7 +2463,10 @@ expect(
     and 'CheckNativeMacroBody()' in launcher_smoke_tests
     and 'if field.DetailSample != ""' in macro_menu_ui
     and 'y += height + 11' in macro_menu_ui
-    and 'if !centeredFound || !defaultFound' in launcher_smoke_tests
+    and 'return centeredFound && defaultFound' in launcher_smoke_tests
+    and 'CheckNativeMacroCopyAlignment()' in launcher_smoke_tests
+    and 'CheckMacroRegressionFixtures()' in launcher_smoke_tests
+    and "'--check-macro-regressions'" in windows_build
     and 'feedbackHeight := NativeMacroStatusHeight(feedback, "")' in macro_menu_ui
     and 'UpdateNativeMacroPanelFeedback(panel, caption)' in macro_menu_ui
     and 'view.Message = "Saved" ? "Settings saved"' in macro_menu_ui

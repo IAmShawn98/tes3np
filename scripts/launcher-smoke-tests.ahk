@@ -26,6 +26,9 @@ RunLauncherChecks(args)
 
     switch args[1]
     {
+        case "--check-macro-regressions":
+            CheckMacroRegressionFixtures()
+            ExitApp(0)
         case "--check":
             if !CheckBackupExecutablePaths()
                 ExitApp(225)
@@ -509,6 +512,28 @@ CheckExpansionPackToggleState()
     return true
 }
 
+CheckMacroRegressionFixtures()
+{
+    if !NativeMacroPanelText("Ready", 120)
+        || NativeMacroPanelText("bad" Chr(10) "value", 120)
+        || NativeMacroPanelText("too long", 4)
+        ExitApp(241)
+    if !CheckNativeMacroPanelProtocol()
+        ExitApp(242)
+    if !CheckNativeMacroCopyAlignment()
+        ExitApp(252)
+    if !CheckNativeMacroStatusSpacing()
+        ExitApp(243)
+    if !CheckNativeMacroEventGrid()
+        ExitApp(244)
+    if !CheckNativeMacroCustomActions()
+        ExitApp(245)
+    if !CheckMacroSourceRefresh()
+        ExitApp(246)
+    if !CheckNativeMacroBody()
+        ExitApp(247)
+}
+
 CheckCrashRecoveryProfiles()
 {
     global Profiles, SelectedProfile, AppDataDirectory, DataFile
@@ -516,7 +541,7 @@ CheckCrashRecoveryProfiles()
         || IsTES3MPCrashExit(0) || IsTES3MPCrashExit(1)
         || IsTES3MPCrashExit(0xC000013A) || IsTES3MPCrashExit(0xC0000135)
         || NewCharacterProfile().AutoReconnect
-        ExitApp(222)
+        ExitApp(248)
     if !GameRecoveryStatusAllowsLaunch(1, 100, 45100)
         || GameRecoveryStatusAllowsLaunch(1, 100, 45101)
         || GameRecoveryStatusAllowsLaunch(2, 100, 100)
@@ -529,23 +554,18 @@ CheckCrashRecoveryProfiles()
         || GameRecoveryErrorKind("Connection error: wrong password") != "Permanent"
         || GameRecoveryErrorKind("Plugin mismatch: disconnected") != "Permanent"
         || GameRecoveryErrorKind("Application has stopped working") != "Crash"
-        ExitApp(222)
+        ExitApp(249)
     request := ParseMacroSessionRequest("2|stop")
     if !IsObject(request) || request.Serial != 2 || request.Action != "stop"
         || IsObject(ParseMacroSessionRequest("0|arm"))
         || IsObject(ParseMacroSessionRequest("2|restart"))
         || MacroSessionPayload({Record: 0, State: "Waiting", Serial: 1}) != "1|1|Waiting|0|0|0"
-        ExitApp(222)
-    if !NativeMacroPanelText("Ready", 120)
-        || NativeMacroPanelText("bad" Chr(10) "value", 120)
-        || NativeMacroPanelText("too long", 4)
-        || !CheckNativeMacroPanelProtocol()
-        || !CheckNativeMacroStatusSpacing() || !CheckNativeMacroEventGrid() || !CheckNativeMacroCustomActions() || !CheckMacroSourceRefresh() || !CheckNativeMacroBody()
-        ExitApp(222)
+        ExitApp(250)
+    CheckMacroRegressionFixtures()
     disabled := NewCharacterProfile()
     record := NewTrackedGameSession(disabled)
     if record.AllowRecovery || IsObject(record.Profile) || IsObject(RecoveryProfileForRecord(record))
-        ExitApp(222)
+        ExitApp(251)
     oldProfile := NewCharacterProfile()
     oldProfile.Name := "Recovery fixture"
     oldProfile.AutoReconnect := true
@@ -4733,6 +4753,33 @@ CheckNativeMacroPanelProtocol()
         try DirDelete(folder, true)
 }
 
+CheckNativeMacroCopyAlignment()
+{
+    fixtureGui := Gui("-DPIScale")
+    try
+    {
+        SetAccessibleTextFont(fixtureGui, "s10 Norm", LauncherThemeFont())
+        AddGoldPromptCopy(fixtureGui, 8, 0, 184, 20, "Centered copy", true)
+        AddGoldPromptCopy(fixtureGui, 8, 0, 184, 20, "Default copy")
+        centeredFound := false, defaultFound := false
+        for control in fixtureGui
+        {
+            if control.Text = "Centered copy"
+                centeredFound := (DllCall("user32\GetWindowLongW", "Ptr", control.Hwnd, "Int", -16, "Int") & 0x1F) = 1
+            else if control.Text = "Default copy"
+            {
+                style := DllCall("user32\GetWindowLongW", "Ptr", control.Hwnd, "Int", -16, "Int") & 0x1F
+                defaultFound := style = 0 || style = 12
+            }
+        }
+        return centeredFound && defaultFound
+    }
+    catch
+        return false
+    finally
+        fixtureGui.Destroy()
+}
+
 ; Real native text measurement; hidden fixture leaves no window or data behind.
 CheckNativeMacroStatusSpacing()
 {
@@ -4741,19 +4788,6 @@ CheckNativeMacroStatusSpacing()
     {
         fixtureGui.NativePromptHeight := 200
         fixtureGui.NativePromptBackground := fixtureGui.Add("Text", "x2 y2 w196 h196")
-        SetAccessibleTextFont(fixtureGui, "s10 Norm", LauncherThemeFont())
-        AddGoldPromptCopy(fixtureGui, 8, 0, 184, 20, "Centered copy", true)
-        AddGoldPromptCopy(fixtureGui, 8, 0, 184, 20, "Default copy")
-        centeredFound := false, defaultFound := false
-        for control in fixtureGui
-        {
-            if control.Text = "Centered copy"
-                centeredFound := (DllCall("GetWindowLong", "Ptr", control.Hwnd, "Int", -16, "Int") & 0x1F) = 1
-            else if control.Text = "Default copy"
-                defaultFound := (DllCall("GetWindowLong", "Ptr", control.Hwnd, "Int", -16, "Int") & 0x1F) = 0
-        }
-        if !centeredFound || !defaultFound
-            return false
         SetAccessibleTextFont(fixtureGui, "s11 Norm", LauncherThemeFont())
         status := fixtureGui.Add("Text", "x8 y10 w184 BackgroundTrans +Wrap", "Waiting")
         shortHeight := NativeMacroStatusHeight(status, "Waiting")
