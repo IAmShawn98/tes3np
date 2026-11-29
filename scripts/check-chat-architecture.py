@@ -2427,6 +2427,48 @@ expect(
     and 'StopTrackedMacroProcess(macro.ProcessHandle)' in macro_menu_ui,
 )
 
+expect(
+    "Optional native macro panels retain ordinary Run and isolated session protocol",
+    'ReadNativeMacroPanelSpec(macro.Folder)' in macro_menu_ui
+    and 'PanelProtocol", "") != "1"' in macro_menu_ui
+    and 'panelArg := IsObject(panelSpec) ? " --tes3np-panel-v1" : ""' in macro_menu_ui
+    and 'CreateGoldNativePrompt(owner, "tes3np - Macro"' in macro_menu_ui
+    and 'AddThemedEdit(panel,' in macro_menu_ui
+    and 'runCaption := IsObject(panelLink) ? "Open" : "Run"' in macro_menu_ui
+    and 'CloseNativeMacroPanelForLink(link)' in macro_menu_ui
+    and 'view.Ack < panel.Waiting' in macro_menu_ui
+    and 'FileMove(path, link.Folder "\\panel-command.ini", true)' in macro_menu_ui
+    and 'NativeMacroPanelText("bad" Chr(10) "value", 120)' in launcher_smoke_tests
+    and 'CheckNativeMacroPanelProtocol()' in launcher_smoke_tests
+    and 'MoveStyledButton(button, bx, by, stackButtons ? 624 : 196, buttonHeight)' in macro_menu_ui
+    and 'field.Kind = "ordered-choice"' in macro_menu_ui
+    and 'ParseNativeMacroChoices(field, value)' in macro_menu_ui
+    and 'ToggleNativeMacroChoiceValue(field, value, choice)' in macro_menu_ui
+    and 'SetNativeMacroPanelFieldsEnabled(panel, false)' in macro_menu_ui
+    and 'ToggleNativeMacroChoiceValue(field, value, "9") != value' in launcher_smoke_tests
+    and 'NativeMacroChoiceGridPlan(field.Choices.Length, minWidth, buttonHeight)' in macro_menu_ui
+    and 'NativeMacroChoiceGridPlan(9, minWidth, 34)' in launcher_smoke_tests
+    and 'intro := ReadNativeMacroPanelIntro(path)' in macro_menu_ui
+    and 'y := AddNativeMacroPanelIntro(panel, link.PanelSpec.Intro, y)' in macro_menu_ui
+    and 'AddGoldPromptCopy(panel, 28, y, 624, 20, copy)' in macro_menu_ui
+    and 'spec.Intro.Paragraphs.Length != 2' in launcher_smoke_tests
+    and 'statusHeight := NativeMacroStatusHeight(status, initialStatus)' in macro_menu_ui
+    and 'y += statusHeight + 12' in macro_menu_ui
+    and 'UpdateNativeMacroPanelStatus(panel, view.Status)' in macro_menu_ui
+    and 'CheckNativeMacroStatusSpacing()' in launcher_smoke_tests
+    and 'NativeMacroQuickKeyGridPlan(Max(minWidth, buttonHeight))' in macro_menu_ui
+    and 'ButtonFaces[button.Hwnd].QuickKeySlot := true' in macro_menu_ui
+    and 'spec.Fields[2].Choices[10] != "0"' in launcher_smoke_tests
+    and 'ToggleNativeMacroChoiceValue(field, "", "0")' in launcher_smoke_tests
+    and 'AddNativeMacroPages(panel, field, &y)' in macro_menu_ui
+    and 'ParseMacroQuickKeyPlan(value)' in macro_menu_ui
+    and 'CheckMacroQuickKeyPages()' in launcher_smoke_tests
+    and 'target := NativeMacroPageArrowTarget(plan, picker.Page, direction)' in macro_menu_ui
+    and 'picker.Page := target' in macro_menu_ui
+    and 'CancelNativeMacroPageDirection' in macro_menu_ui
+    and 'CheckNativeMacroPagePrompts()' in launcher_smoke_tests,
+)
+
 login_progress = (ROOT / "src" / "ui" / "login-progress.ahk").read_text(encoding="utf-8-sig")
 login_cleanup = section_between(login_progress, "UpdateGameLoginProgress(*)", "\n}")
 session_stop = section_between(session, "StopClient(*)", "\nFindGameWindow(")
