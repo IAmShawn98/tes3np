@@ -2456,17 +2456,21 @@ expect(
     and 'y += statusHeight + 12' in macro_menu_ui
     and 'UpdateNativeMacroPanelStatus(panel, view.Status)' in macro_menu_ui
     and 'CheckNativeMacroStatusSpacing()' in launcher_smoke_tests
-    and 'NativeMacroQuickKeyGridPlan(Max(minWidth, buttonHeight))' in macro_menu_ui
-    and 'ButtonFaces[button.Hwnd].QuickKeySlot := true' in macro_menu_ui
+    and 'NativeMacroSquareGridPlan(field.Choices.Length, Max(minWidth, buttonHeight))' in macro_menu_ui
+    and 'ButtonFaces[button.Hwnd].SquareSlot := true' in macro_menu_ui
     and 'spec.Fields[2].Choices[10] != "0"' in launcher_smoke_tests
     and 'ToggleNativeMacroChoiceValue(field, "", "0")' in launcher_smoke_tests
-    and 'AddNativeMacroPages(panel, field, &y)' in macro_menu_ui
-    and 'ParseMacroQuickKeyPlan(value)' in macro_menu_ui
-    and 'CheckMacroQuickKeyPages()' in launcher_smoke_tests
-    and 'target := NativeMacroPageArrowTarget(plan, picker.Page, direction)' in macro_menu_ui
-    and 'picker.Page := target' in macro_menu_ui
-    and 'CancelNativeMacroPageDirection' in macro_menu_ui
-    and 'CheckNativeMacroPagePrompts()' in launcher_smoke_tests,
+    and 'AddNativeMacroEventGrid(panel, field, &y)' in macro_menu_ui
+    and 'ReadNativeMacroGridSpec(path, section, field)' in macro_menu_ui
+    and 'ReadNativeMacroGridView(path, field)' in macro_menu_ui
+    and 'SendNativeMacroPanelCommand.Bind("event", field.Id, id)' in macro_menu_ui
+    and 'IniWrite(fieldId, path, "Command", "Field")' in macro_menu_ui
+    and 'IniWrite(eventId, path, "Command", "Event")' in macro_menu_ui
+    and 'panel.Pickers[id].State := gridState' in macro_menu_ui
+    and 'CheckNativeMacroEventGrid()' in launcher_smoke_tests
+    and 'MacroQuickKeyRoute' not in macro_menu_ui
+    and 'EditMacroQuickKeyPlan' not in macro_menu_ui
+    and 'auto-potting' not in macro_menu_ui,
 )
 
 login_progress = (ROOT / "src" / "ui" / "login-progress.ahk").read_text(encoding="utf-8-sig")

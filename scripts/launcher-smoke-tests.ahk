@@ -536,11 +536,11 @@ CheckCrashRecoveryProfiles()
         || IsObject(ParseMacroSessionRequest("2|restart"))
         || MacroSessionPayload({Record: 0, State: "Waiting", Serial: 1}) != "1|1|Waiting|0|0|0"
         ExitApp(222)
-    if !NativeMacroPanelText("Fishing", 120)
+    if !NativeMacroPanelText("Ready", 120)
         || NativeMacroPanelText("bad" Chr(10) "value", 120)
         || NativeMacroPanelText("too long", 4)
         || !CheckNativeMacroPanelProtocol()
-        || !CheckNativeMacroStatusSpacing() || !CheckMacroQuickKeyPages()
+        || !CheckNativeMacroStatusSpacing() || !CheckNativeMacroEventGrid()
         ExitApp(222)
     disabled := NewCharacterProfile()
     record := NewTrackedGameSession(disabled)
@@ -4591,7 +4591,7 @@ CheckNativeMacroPanelProtocol()
         IniWrite("2", folder "\panel.ini", "Panel", "Fields")
         IniWrite("Advanced", folder "\panel.ini", "Panel", "ExtraAction")
         IniWrite("key", folder "\panel.ini", "Field1", "Id")
-        IniWrite("Fishing key", folder "\panel.ini", "Field1", "Label")
+        IniWrite("Input key", folder "\panel.ini", "Field1", "Label")
         IniWrite("slots", folder "\panel.ini", "Field2", "Id")
         IniWrite("Slots", folder "\panel.ini", "Field2", "Label")
         spec := ReadNativeMacroPanelSpec(folder)
@@ -4672,16 +4672,14 @@ CheckNativeMacroPanelProtocol()
         ; Older manifests retain their button appearance and allowed choices.
         if field.Style != "buttons"
             return false
-        IniWrite("quick-keys", folder "\panel.ini", "Field2", "Style")
-        if IsObject(ReadNativeMacroPanelSpec(folder))
-            return false
+        IniWrite("square-grid", folder "\panel.ini", "Field2", "Style")
         IniWrite("1,2,3,4,5,6,7,8,9,0", folder "\panel.ini", "Field2", "Choices")
         spec := ReadNativeMacroPanelSpec(folder)
-        if !IsObject(spec) || spec.Fields[2].Style != "quick-keys"
+        if !IsObject(spec) || spec.Fields[2].Style != "square-grid"
             || spec.Fields[2].Choices.Length != 10 || spec.Fields[2].Choices[10] != "0"
             return false
         field := spec.Fields[2]
-        grid := NativeMacroQuickKeyGridPlan(40)
+        grid := NativeMacroSquareGridPlan(10, 40)
         if grid.Columns != 5 || grid.Width != grid.CellHeight
             || grid.Columns * grid.Width + 24 > 312 || grid.Height != 2 * (grid.Width + 6) + 4
             return false
@@ -4760,83 +4758,70 @@ CheckNativeMacroStatusSpacing()
         fixtureGui.Destroy()
 }
 
-CheckMacroQuickKeyPages()
+CheckNativeMacroEventGrid()
 {
-    plan := ParseMacroQuickKeyPlan("1|-,-,-")
-    if !IsObject(plan)
-        return false
-    for digit in StrSplit("1234567890")
-        if EditMacroQuickKeyPlan(plan, 1, digit) != 1
+    folder := A_Temp "\tes3np-grid-check-" NewLauncherFileId()
+    try
+    {
+        DirCreate(folder)
+        IniWrite("1", folder "\macro.ini", "Macro", "PanelProtocol")
+        specPath := folder "\panel.ini"
+        IniWrite("1", specPath, "Panel", "Fields")
+        IniWrite("colors", specPath, "Field1", "Id")
+        IniWrite("Palette", specPath, "Field1", "Label")
+        IniWrite("event-grid", specPath, "Field1", "Type")
+        IniWrite("3", specPath, "Field1", "Slots")
+        IniWrite("3", specPath, "Field1", "Columns")
+        IniWrite("Select a color", specPath, "Field1", "HeadingSample")
+        IniWrite("Confirm selection", specPath, "Field1", "FooterSample")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || spec.Fields[1].Slots != 3 || spec.Fields[1].Columns != 3
             return false
-    if plan.Pages[1].Keys != "1234567890" || EditMacroQuickKeyPlan(plan, 1, "5", 1) != 2
-        || plan.Pages[1].Keys != "123467890" || plan.Pages[2].Keys != "-"
+        grid := NativeMacroEventGridPlan(3, 3, 48, 44)
+        if grid.Columns != 3 || grid.Size < 48 || grid.Height != grid.Size
+            return false
+        grid := NativeMacroEventGridPlan(10, 5, 48, 44)
+        if grid.Columns != 5 || grid.Size < 48 || grid.Height != 2 * grid.Size + 6
+            return false
+        path := folder "\panel-view.ini"
+        IniWrite("0", path, "Panel", "Ack")
+        IniWrite("Ready", path, "Panel", "Status")
+        IniWrite("", path, "Panel", "Message")
+        IniWrite("", path, "Values", "colors")
+        IniWrite("Choose a color", path, "Grid.colors", "Heading")
+        IniWrite("Choose a swatch.", path, "Grid.colors", "Help")
+        IniWrite("", path, "Grid.colors", "Detail")
+        for id in ["slot1", "slot2", "slot3", "left", "right", "footer1", "footer2"]
+        {
+            section := "Grid.colors." id
+            IniWrite(id = "slot1" ? "Blue" : "Other", path, section, "Caption")
+            IniWrite(id = "slot1" ? "A" : "", path, section, "Detail")
+            IniWrite(id = "slot1" ? "1" : "0", path, section, "Selected")
+            IniWrite("1", path, section, "Enabled")
+            IniWrite(id = "footer2" ? "0" : "1", path, section, "Visible")
+        }
+        link := {Folder: folder, PanelSpec: spec, PanelSerial: 1}
+        view := ReadNativeMacroPanelView(link)
+        if !IsObject(view) || view.Grids["colors"].Heading != "Choose a color"
+            || !view.Grids["colors"].Buttons["slot1"].Selected
+            || view.Grids["colors"].Buttons["slot1"].Caption != "Blue"
+            || view.Grids["colors"].Buttons["footer2"].Visible
+            return false
+        IniWrite("2", path, "Grid.colors.slot1", "Enabled")
+        if IsObject(ReadNativeMacroPanelView(link))
+            return false
+        IniWrite("1", path, "Grid.colors.slot1", "Enabled")
+        IniDelete(path, "Grid.colors.slot2", "Caption")
+        if IsObject(ReadNativeMacroPanelView(link))
+            return false
+        IniWrite("21", specPath, "Field1", "Slots")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("2", specPath, "Field1", "Slots")
+        return !IsObject(ReadNativeMacroPanelSpec(folder))
+    }
+    catch
         return false
-    if EditMacroQuickKeyPlan(plan, 2, "0") != 2 || EditMacroQuickKeyPlan(plan, 2, "6", -1) != 1
-        || plan.Pages[1].Next != "5" || plan.Pages[2].Prev != "6"
-        return false
-    plan := ParseMacroQuickKeyPlan(FormatMacroQuickKeyPlan(plan))
-    route := MacroQuickKeyRoute(plan)
-    if !IsObject(route) || route.Steps.Length != 12 || route.End != 1
-        || route.Steps[10].Key != "5" || !route.Steps[10].Navigation
-        || route.Steps[11].Key != "0" || route.Steps[11].Page != 2
-        || route.Steps[12].Key != "6" || !route.Steps[12].Navigation
-        return false
-    if EditMacroQuickKeyPlan(plan, 1, "2", -1) != 1 || plan.Start != 2
-        || plan.Pages[1].Keys != "-" || EditMacroQuickKeyPlan(plan, 1, "0") != 1
-        return false
-    if !IsObject(MacroQuickKeyRoute(plan))
-        return false
-    if IsObject(ParseMacroQuickKeyPlan("1|-,-,00")) || IsObject(ParseMacroQuickKeyPlan("1|-,0,0|-, -,-"))
-        || IsObject(MacroQuickKeyRoute(ParseMacroQuickKeyPlan("1|-,-,-|-,-,0")))
-        return false
-    grid := NativeMacroPagedGridPlan(48, 44)
-    if grid.Columns != 5 || grid.Size < 48 || grid.Height != 2 * grid.Size + 6
-        return false
-    return CheckNativeMacroPagePrompts()
-}
-
-CheckNativeMacroPagePrompts()
-{
-    plan := ParseMacroQuickKeyPlan("1|-,0,23|1,-,0")
-    if !IsObject(plan)
-        return false
-    before := FormatMacroQuickKeyPlan(plan)
-    if NativeMacroPageArrowTarget(plan, 1, 1) != 2
-        || NativeMacroPageArrowTarget(plan, 2, -1) != 1
-        || NativeMacroPageArrowTarget(plan, 2, 1)
-        || NativeMacroPageArrowTarget(plan, 1, -1)
-        return false
-    if FormatMacroQuickKeyPlan(plan) != before
-        return false
-    prompt := NativeMacroPagePrompt(plan, 2, 1, "Quick Keys")
-    if prompt.Heading != "Choose NEXT page key" || !InStr(prompt.Help, "Page 3 in-game from Page 2")
-        || !InStr(prompt.Help, "Click that number below. It switches pages instead of performing an action.")
-        return false
-    prompt := NativeMacroPagePrompt(plan, 2, -1, "Quick Keys")
-    if prompt.Heading != "Choose PREVIOUS page key" || !InStr(prompt.Help, "keep key 1")
-        return false
-    prompt := NativeMacroPagePrompt(plan, 1, 0, "Quick Keys")
-    if !InStr(prompt.Heading, "login page") || !InStr(prompt.Help, "browse pages")
-        return false
-    state := NativeMacroPageSlotState(plan.Pages[1], "2", 0)
-    if !state.Selected || state.Label != "2" Chr(10) "#1" || !state.Allowed
-        return false
-    state := NativeMacroPageSlotState(plan.Pages[1], "2", 1)
-    if state.Selected || state.Label != "2" || !state.Allowed
-        return false
-    state := NativeMacroPageSlotState(plan.Pages[2], "1", 1)
-    if state.Allowed || state.Selected
-        return false
-    state := NativeMacroPageSlotState(plan.Pages[2], "1", 0)
-    if !state.Allowed || !state.Selected || state.Label != "1" Chr(10) "<"
-        return false
-    plan := ParseMacroQuickKeyPlan("1|-,0,23|-,-,0")
-    prompt := NativeMacroPagePrompt(plan, 2, 0, "Quick Keys")
-    if prompt.Heading != "Quick Keys - Page 2" || !InStr(prompt.Help, "Use Assign previous/next page key")
-        return false
-    if NativeMacroPageArrowTarget(plan, 2, -1) != 1 || EditMacroQuickKeyPlan(plan, 2, "1", -1) != 1
-        || NativeMacroPageArrowTarget(plan, 2, -1) != 1 || plan.Pages[2].Keys != "0"
-        || plan.Pages[1].Keys != "23"
-        return false
-    return NativeMacroPageArrowTarget(plan, 1, 1) = 2
+    finally
+        try DirDelete(folder, true)
 }
