@@ -103,9 +103,27 @@ Action=save
 [Button3]
 Id=done
 Caption=Done
-Action=close</code></pre><p>Preview publishes <code>Action=button</code> and <code>Event=preview</code> with current draft values. The extension validates and performs the preview; Apply uses the existing save contract and Done is handled locally by the host. Custom actions cannot invoke arbitrary launcher internals.</p><h3>Control reference</h3>
+Action=close</code></pre><p>Preview publishes <code>Action=button</code> and <code>Event=preview</code> with current draft values. The extension validates and performs the preview; Apply uses the existing save contract and Done is handled locally by the host. Custom actions cannot invoke arbitrary launcher internals.</p><h3>Optional body composition</h3><p>Extensions can supply a root <code>body.ini</code> to compose the body instead of using the legacy layout. Declare 1–24 controls in the order they should appear. Text blocks may use literal copy or bind to the name, status or message. Each declared field must be referenced once. Standard text styling and spacing are defined on each control, not as a panel-wide alignment rule.</p><pre><code>[Body]
+Controls=3
+
+[Control1]
+Type=text
+Style=heading
+Text=Choose your color
+Options=Center
+Gap=8
+
+[Control2]
+Type=field
+Field=color
+Gap=8
+
+[Control3]
+Type=text
+Bind=message
+Gap=8</code></pre><p>Text supports up to 280 characters; Style accepts title, heading, body or status. Options is empty or Center; Gap is 0–32 logical units (default 8). Use a literal Text or Bind=name, status or message, each binding at most once. Fields reference existing field IDs. Status and feedback do not require predefined positions. The body file is bounded to 16 KB. The host retains native theming, measurement, accessibility and the existing footer and event protocol. Omit body.ini to retain the original layout.</p><h3>Control reference</h3>
 <div class="table-scroll" tabindex="0"><table><thead><tr><th scope="col">Type</th><th scope="col">Properties and behavior</th></tr></thead><tbody><tr><th scope="row">text</th><td>Single-line edit, up to 80 characters.</td></tr><tr><th scope="row">ordered-choice</th><td>Choices: 1–10 unique digits or uppercase ASCII letters, comma-separated without spaces. MaxSelections: 1–10, no more than choice count. Style: buttons (default) or square-grid. Host preserves selection order as a comma-separated value.</td></tr><tr><th scope="row">event-grid</th><td>Extension-driven square buttons, side and footer controls. See next section.</td></tr></tbody></table></div>
-<p>At most one interactive picker (ordered-choice or event-grid) is supported per panel. The host provides Save settings, optional extra action, Close, status and feedback. The layout is template-based. Manifest and view are each capped at 8192 bytes. Strings reject ASCII control characters, including tabs and line breaks.</p>
+<p>At most one interactive picker (ordered-choice or event-grid) is supported per panel. The legacy body and footer remain available; extensions can define their own body order and footer actions. Manifest and view are each capped at 8192 bytes. Strings reject ASCII control characters, including tabs and line breaks.</p>
 <figure><figcaption>panel-view.ini — initial text-only view</figcaption><pre><code>[Panel]
 Ack=0
 Status=Ready
