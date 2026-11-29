@@ -4810,6 +4810,7 @@ CheckNativeMacroPagePrompts()
         return false
     prompt := NativeMacroPagePrompt(plan, 2, 1, "Quick Keys")
     if prompt.Heading != "Choose NEXT page key" || !InStr(prompt.Help, "Page 3 in-game from Page 2")
+        || !InStr(prompt.Help, "Click that number below. It switches pages instead of performing an action.")
         return false
     prompt := NativeMacroPagePrompt(plan, 2, -1, "Quick Keys")
     if prompt.Heading != "Choose PREVIOUS page key" || !InStr(prompt.Help, "keep key 1")
@@ -4830,6 +4831,9 @@ CheckNativeMacroPagePrompts()
     if !state.Allowed || !state.Selected || state.Label != "1" Chr(10) "<"
         return false
     plan := ParseMacroQuickKeyPlan("1|-,0,23|-,-,0")
+    prompt := NativeMacroPagePrompt(plan, 2, 0, "Quick Keys")
+    if prompt.Heading != "Quick Keys - Page 2" || !InStr(prompt.Help, "Use Assign previous/next page key")
+        return false
     if NativeMacroPageArrowTarget(plan, 2, -1) != 1 || EditMacroQuickKeyPlan(plan, 2, "1", -1) != 1
         || NativeMacroPageArrowTarget(plan, 2, -1) != 1 || plan.Pages[2].Keys != "0"
         || plan.Pages[1].Keys != "23"

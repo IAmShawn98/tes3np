@@ -2510,17 +2510,25 @@ NativeMacroPagePrompt(plan, index, direction, label)
     current := index - plan.Start + 1
     if !direction
     {
-        detail := (index > 1 && page.Prev = "-") || (index < plan.Pages.Length && page.Next = "-")
-            ? "Use Assign previous/next page key to set a missing in-game direction."
-            : "Click a marked < or > slot to change its page-switch key."
-        return {Heading: label " - Page " current (index = plan.Start ? " (login page)" : ""),
-            Help: "Click quick keys to select actions such as auto-potting, mounting, or other in-game actions. Use the arrows to browse pages; assign the in-game page-switch key when prompted." Chr(10) detail}
+        detail := "Click a marked < or > slot to change its page-switch key."
+        if (index > 1 && page.Prev = "-") || (index < plan.Pages.Length && page.Next = "-")
+            detail := "Use Assign previous/next page key to set a missing in-game direction."
+        heading := label " - Page " current
+        if index = plan.Start
+            heading .= " (login page)"
+        help := "Click quick keys to select actions such as auto-potting, mounting, or other in-game actions. Use the arrows to browse pages; assign the in-game page-switch key when prompted."
+        help .= Chr(10) detail
+        return {Heading: heading, Help: help}
     }
     key := direction < 0 ? page.Prev : page.Next
-    return {Heading: "Choose " (direction < 0 ? "PREVIOUS" : "NEXT") " page key",
-        Help: "Which number opens Page " (current + direction) " in-game from Page " current "?" Chr(10)
-            (key = "-" ? "Click that number below. It switches pages instead of performing an action."
-                : "Choose a replacement, or cancel to keep key " key ".")}
+    heading := direction < 0 ? "Choose PREVIOUS page key" : "Choose NEXT page key"
+    help := "Which number opens Page " (current + direction) " in-game from Page " current "?"
+    if key = "-"
+        detail := "Click that number below. It switches pages instead of performing an action."
+    else
+        detail := "Choose a replacement, or cancel to keep key " key "."
+    help .= Chr(10) detail
+    return {Heading: heading, Help: help}
 }
 
 NativeMacroPageArrowTarget(plan, index, direction)
