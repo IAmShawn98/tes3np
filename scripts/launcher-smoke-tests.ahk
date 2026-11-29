@@ -540,7 +540,7 @@ CheckCrashRecoveryProfiles()
         || NativeMacroPanelText("bad" Chr(10) "value", 120)
         || NativeMacroPanelText("too long", 4)
         || !CheckNativeMacroPanelProtocol()
-        || !CheckNativeMacroStatusSpacing()
+        || !CheckNativeMacroStatusSpacing() || !CheckMacroQuickKeyPages()
         ExitApp(222)
     disabled := NewCharacterProfile()
     record := NewTrackedGameSession(disabled)
@@ -4758,4 +4758,37 @@ CheckNativeMacroStatusSpacing()
         return false
     finally
         fixtureGui.Destroy()
+}
+
+CheckMacroQuickKeyPages()
+{
+    plan := ParseMacroQuickKeyPlan("1|-,-,-")
+    if !IsObject(plan)
+        return false
+    for digit in StrSplit("1234567890")
+        if EditMacroQuickKeyPlan(plan, 1, digit) != 1
+            return false
+    if plan.Pages[1].Keys != "1234567890" || EditMacroQuickKeyPlan(plan, 1, "5", 1) != 2
+        || plan.Pages[1].Keys != "123467890" || plan.Pages[2].Keys != "-"
+        return false
+    if EditMacroQuickKeyPlan(plan, 2, "0") != 2 || EditMacroQuickKeyPlan(plan, 2, "6", -1) != 1
+        || plan.Pages[1].Next != "5" || plan.Pages[2].Prev != "6"
+        return false
+    plan := ParseMacroQuickKeyPlan(FormatMacroQuickKeyPlan(plan))
+    route := MacroQuickKeyRoute(plan)
+    if !IsObject(route) || route.Steps.Length != 12 || route.End != 1
+        || route.Steps[10].Key != "5" || !route.Steps[10].Navigation
+        || route.Steps[11].Key != "0" || route.Steps[11].Page != 2
+        || route.Steps[12].Key != "6" || !route.Steps[12].Navigation
+        return false
+    if EditMacroQuickKeyPlan(plan, 1, "2", -1) != 1 || plan.Start != 2
+        || plan.Pages[1].Keys != "-" || EditMacroQuickKeyPlan(plan, 1, "0") != 1
+        return false
+    if !IsObject(MacroQuickKeyRoute(plan))
+        return false
+    if IsObject(ParseMacroQuickKeyPlan("1|-,-,00")) || IsObject(ParseMacroQuickKeyPlan("1|-,0,0|-, -,-"))
+        || IsObject(MacroQuickKeyRoute(ParseMacroQuickKeyPlan("1|-,-,-|-,-,0")))
+        return false
+    grid := NativeMacroPagedGridPlan(48, 44)
+    return grid.Columns = 5 && grid.Size >= 48 && grid.Height = 2 * grid.Size + 6
 }

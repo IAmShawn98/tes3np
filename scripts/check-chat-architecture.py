@@ -2459,7 +2459,10 @@ expect(
     and 'NativeMacroQuickKeyGridPlan(Max(minWidth, buttonHeight))' in macro_menu_ui
     and 'ButtonFaces[button.Hwnd].QuickKeySlot := true' in macro_menu_ui
     and 'spec.Fields[2].Choices[10] != "0"' in launcher_smoke_tests
-    and 'ToggleNativeMacroChoiceValue(field, "", "0")' in launcher_smoke_tests,
+    and 'ToggleNativeMacroChoiceValue(field, "", "0")' in launcher_smoke_tests
+    and 'AddNativeMacroPages(panel, field, &y)' in macro_menu_ui
+    and 'ParseMacroQuickKeyPlan(value)' in macro_menu_ui
+    and 'CheckMacroQuickKeyPages()' in launcher_smoke_tests,
 )
 
 login_progress = (ROOT / "src" / "ui" / "login-progress.ahk").read_text(encoding="utf-8-sig")

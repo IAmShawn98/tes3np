@@ -1650,6 +1650,12 @@ ReadNativeMacroPanelSpec(folder)
                 if field.Limit > field.Choices.Length
                     return 0
             }
+            else if kind = "quick-key-pages"
+            {
+                orderedCount += 1
+                if orderedCount > 1
+                    return 0
+            }
             else if kind != "text"
                 return 0
             fields.Push(field)
@@ -1732,7 +1738,12 @@ ReadNativeMacroPanelView(link)
         for field in link.PanelSpec.Fields
         {
             value := IniRead(path, "Values", field.Id, Chr(1))
-            if !NativeMacroPanelText(value, 80)
+            if field.Kind = "quick-key-pages"
+            {
+                if !IsObject(ParseMacroQuickKeyPlan(value))
+                    return 0
+            }
+            else if !NativeMacroPanelText(value, 80)
                 return 0
             if field.Kind = "ordered-choice" && !IsObject(ParseNativeMacroChoices(field, value))
                 return 0
@@ -1873,7 +1884,10 @@ SetNativeMacroPanelFieldsEnabled(panel, enabled)
         if edit.Enabled != enabled
             edit.Enabled := enabled
     for id, picker in panel.Pickers
-        RefreshNativeMacroPicker(picker, enabled)
+        if picker.Field.Kind = "quick-key-pages"
+            RefreshNativeMacroPages(picker, enabled)
+        else
+            RefreshNativeMacroPicker(picker, enabled)
 }
 
 NativeMacroStatusHeight(control, caption)
@@ -1952,6 +1966,13 @@ OpenNativeMacroPanel(item, link)
         edits := Map(), pickers := Map()
         for field in link.PanelSpec.Fields
         {
+            if field.Kind = "quick-key-pages"
+            {
+                picker := AddNativeMacroPages(panel, field, &y)
+                edits[field.Id] := picker.Edit
+                pickers[field.Id] := picker
+                continue
+            }
             SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
             label := panel.Add("Text", "x28 y" (y + 4) " w300 BackgroundTrans +Wrap", field.Label)
             label.GetPos(, , , &lh)
@@ -2113,7 +2134,17 @@ RefreshNativeMacroPanel(*)
         ; merely because live status changed.
         if !panel.Loaded || (panel.PendingAction = "save" && view.Message = "Saved")
             for id, edit in panel.Edits
+            {
                 edit.Value := view.Values[id]
+                if panel.Pickers.Has(id) && panel.Pickers[id].Field.Kind = "quick-key-pages"
+                {
+                    picker := panel.Pickers[id]
+                    plan := ParseMacroQuickKeyPlan(edit.Value)
+                    if !panel.Loaded || picker.Page < 1 || picker.Page > plan.Pages.Length
+                        picker.Page := plan.Start
+                    picker.Direction := 0
+                }
+            }
         panel.Loaded := true
         action := panel.PendingAction
         panel.PendingAction := ""
@@ -2144,12 +2175,24 @@ SendNativeMacroPanelCommand(action, *)
     if link.PanelSerial >= 999999999
         return
     if action = "save"
-        for id, edit in panel.Edits
-            if !NativeMacroPanelText(edit.Value, 80)
+        for field in link.PanelSpec.Fields
+        {
+            value := panel.Edits[field.Id].Value
+            if field.Kind = "quick-key-pages"
+            {
+                plan := ParseMacroQuickKeyPlan(value)
+                if !IsObject(plan) || !IsObject(MacroQuickKeyRoute(plan))
+                {
+                    panel.Feedback.Text := "Connect every selected page using its navigation keys before saving."
+                    return
+                }
+            }
+            else if !NativeMacroPanelText(value, 80)
             {
                 panel.Feedback.Text := "Use single-line values (up to 80 characters)."
                 return
             }
+        }
     try
     {
         path := link.Folder "\panel-command.tmp"
@@ -2176,4 +2219,345 @@ SendNativeMacroPanelCommand(action, *)
     }
     catch
         panel.Feedback.Text := "Could not send the request. Try again."
+}
+
+; Page plan wire format: start index|prev,next,ordered digits|...
+; '-' represents an unassigned navigation key or empty selection.
+MacroQuickKeyEmptyPage()
+{
+    return {Prev: "-", Next: "-", Keys: "-"}
+}
+
+ParseMacroQuickKeyPlan(value)
+{
+    if StrLen(value) > 2000 || !RegExMatch(value, "^[1-9][0-9]*\|[-0-9,|]+$")
+        return 0
+    parts := StrSplit(value, "|")
+    start := parts.RemoveAt(1) + 0
+    if start < 1 || start > parts.Length
+        return 0
+    pages := []
+    for index, part in parts
+    {
+        bits := StrSplit(part, ",")
+        if bits.Length != 3
+            return 0
+        prevKey := bits[1], nextKey := bits[2], keys := bits[3]
+        if !RegExMatch(prevKey, "^[-0-9]$") || !RegExMatch(nextKey, "^[-0-9]$")
+            || !RegExMatch(keys, "^(-|[0-9]{1,10})$")
+            || (prevKey != "-" && prevKey == nextKey)
+            || (index = 1 && prevKey != "-") || (index = parts.Length && nextKey != "-")
+            return 0
+        if keys != "-"
+        {
+            seen := Map()
+            for digit in StrSplit(keys)
+            {
+                if seen.Has(digit) || digit == prevKey || digit == nextKey
+                    return 0
+                seen[digit] := true
+            }
+        }
+        pages.Push({Prev: prevKey, Next: nextKey, Keys: keys})
+    }
+    return {Start: start, Pages: pages}
+}
+
+FormatMacroQuickKeyPlan(plan)
+{
+    value := String(plan.Start)
+    for page in plan.Pages
+        value .= "|" page.Prev "," page.Next "," page.Keys
+    return value
+}
+
+MacroQuickKeyPageLabel(plan, pageIndex)
+{
+    number := pageIndex - plan.Start + 1
+    return "Page " number (pageIndex = plan.Start ? " (start)" : "")
+}
+
+; Toggle action digits or assign a direction, creating an adjacent page only
+; when the user supplies its navigation key. A digit cannot play two roles.
+EditMacroQuickKeyPlan(plan, index, digit, direction := 0)
+{
+    if !RegExMatch(digit, "^[0-9]$") || index < 1 || index > plan.Pages.Length
+        return 0
+    page := plan.Pages[index]
+    if !direction
+    {
+        if digit == page.Prev || digit == page.Next
+            return 0
+        keys := page.Keys = "-" ? "" : page.Keys
+        keys := InStr(keys, digit, true) ? StrReplace(keys, digit, "", true) : keys digit
+        page.Keys := keys == "" ? "-" : keys
+        return index
+    }
+    if direction != -1 && direction != 1
+        return 0
+    if digit == (direction < 0 ? page.Next : page.Prev)
+        return 0
+    if page.Keys != "-"
+    {
+        keys := StrReplace(page.Keys, digit, "", true)
+        page.Keys := keys == "" ? "-" : keys
+    }
+    if direction < 0
+    {
+        page.Prev := digit
+        if index = 1
+        {
+            plan.Pages.InsertAt(1, MacroQuickKeyEmptyPage())
+            plan.Start += 1
+            return 1
+        }
+        return index - 1
+    }
+    page.Next := digit
+    if index = plan.Pages.Length
+        plan.Pages.Push(MacroQuickKeyEmptyPage())
+    return index + 1
+}
+
+; Construct a complete, deterministic traversal before sending any input.
+; Begin at the start page, visit each selected page once, and return to start
+; when the configured reverse links permit it. Try either direction first.
+MacroQuickKeyRoute(plan)
+{
+    low := plan.Start, high := plan.Start
+    for index, page in plan.Pages
+        if page.Keys != "-"
+            low := Min(low, index), high := Max(high, index)
+    for targets in [low = plan.Start ? [high] : high = plan.Start ? [low] : [high, low],
+        low = plan.Start ? [high] : high = plan.Start ? [low] : [low, high]]
+    {
+        steps := [], visited := Map(), current := plan.Start, valid := true
+        AppendMacroQuickKeyActions(plan, current, steps, visited)
+        for target in targets
+        {
+            while current != target
+            {
+                direction := target > current ? 1 : -1
+                key := direction > 0 ? plan.Pages[current].Next : plan.Pages[current].Prev
+                if key = "-"
+                {
+                    valid := false
+                    break
+                }
+                steps.Push({Page: current, Key: key, Navigation: true})
+                current += direction
+                AppendMacroQuickKeyActions(plan, current, steps, visited)
+            }
+            if !valid
+                break
+        }
+        if !valid
+            continue
+        ; Only append a return leg if the whole return is available.
+        returnSteps := [], finalPage := current
+        while current != plan.Start
+        {
+            direction := current < plan.Start ? 1 : -1
+            key := direction > 0 ? plan.Pages[current].Next : plan.Pages[current].Prev
+            if key = "-"
+                break
+            returnSteps.Push({Page: current, Key: key, Navigation: true})
+            current += direction
+        }
+        if current = plan.Start
+            for step in returnSteps
+                steps.Push(step)
+        return {Steps: steps, End: current = plan.Start ? current : finalPage}
+    }
+    return 0
+}
+
+AppendMacroQuickKeyActions(plan, index, steps, visited)
+{
+    if visited.Has(index)
+        return
+    visited[index] := true
+    keys := plan.Pages[index].Keys
+    if keys != "-"
+        for digit in StrSplit(keys)
+            steps.Push({Page: index, Key: digit, Navigation: false})
+}
+
+
+; The paged picker is generic: its hidden edit is only the existing IPC
+; backing value. No redundant text field is presented to the player.
+AddNativeMacroPages(panel, field, &y)
+{
+    global ButtonFaces
+    edit := panel.Add("Edit", "x28 y" y " w1 h1 Hidden Limit2000", "1|-,-,-")
+    edit.Enabled := false
+    SetAccessibleTextFont(panel, "s11 Bold cC5A45C", LauncherThemeFont())
+    heading := panel.Add("Text", "x28 y" y " w624 Center BackgroundTrans", field.Label " - Page 1 (start)")
+    heading.GetPos(, , , &hh)
+    y += hh + 6
+    SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+    help := panel.Add("Text", "x28 y" y " w624 Center BackgroundTrans +Wrap",
+        "Choose a slot, or click an arrow and assign its key.")
+    height := Max(MeasureAccessibleWrappedText(help, "Choose a slot, or click an arrow and assign its key.", 624),
+        MeasureAccessibleWrappedText(help, "Choose the next page key. Click the arrow again to cancel.", 624)) + 8
+    help.Move(, , , height)
+    y += height + 6
+    buttons := Map(), minSize := 48
+    for digit in StrSplit("1234567890")
+    {
+        button := AddStyledButton(panel, 28, y, 60, 60, digit, ClickNativeMacroPageSlot.Bind(field.Id, digit))
+        face := ButtonFaces[button.Hwnd]
+        face.QuickKeySlot := true
+        face.QuickKeySelected := false
+        face.NoAccessibleDownfit := true
+        face.AccessibleWrappedButton := true
+        extent := MeasureAccessibleSingleLineText(button, "#10")
+        minSize := Max(minSize, extent.Width + 12, extent.Height * 2 + 12)
+        button.Enabled := false
+        buttons[digit] := button
+    }
+    previous := AddStyledButton(panel, 28, y, 56, 44, "<", ChooseNativeMacroPageDirection.Bind(field.Id, -1))
+    nextButton := AddStyledButton(panel, 596, y, 56, 44, ">", ChooseNativeMacroPageDirection.Bind(field.Id, 1))
+    arrowExtent := MeasureAccessibleSingleLineText(previous, "<")
+    arrowWidth := Max(44, arrowExtent.Width + 16)
+    arrowHeight := Max(44, arrowExtent.Height + 12)
+    grid := NativeMacroPagedGridPlan(minSize, arrowWidth)
+    startX := 28 + (624 - (grid.Columns * grid.Size + (grid.Columns - 1) * 6)) // 2
+    for index, digit in StrSplit("1234567890")
+        MoveStyledButton(buttons[digit], startX + Mod(index - 1, grid.Columns) * (grid.Size + 6),
+            y + ((index - 1) // grid.Columns) * (grid.Size + 6), grid.Size, grid.Size)
+    arrowY := y + (grid.Height - arrowHeight) // 2
+    MoveStyledButton(previous, 28, arrowY, arrowWidth, arrowHeight)
+    MoveStyledButton(nextButton, 652 - arrowWidth, arrowY, arrowWidth, arrowHeight)
+    y += grid.Height + 8
+    home := AddStyledButton(panel, 28, y, 300, 36, "Start page", BrowseNativeMacroStart.Bind(field.Id))
+    clear := AddStyledButton(panel, 352, y, 300, 36, "Clear selected link", ClearNativeMacroPageLink.Bind(field.Id))
+    footerHeight := Max(36, MeasureAccessibleSingleLineText(clear, clear.Text).Height + 12)
+    MoveStyledButton(home, 28, y, 300, footerHeight)
+    MoveStyledButton(clear, 352, y, 300, footerHeight)
+    y += footerHeight + 12
+    return {Field: field, Edit: edit, Buttons: buttons, Heading: heading, Help: help,
+        Previous: previous, Next: nextButton, Home: home, Clear: clear, Page: 1, Direction: 0}
+}
+
+NativeMacroPagedGridPlan(minSize, arrowWidth)
+{
+    available := 624 - 2 * (arrowWidth + 10)
+    columns := Max(1, Min(5, Floor((available + 6) / (minSize + 6))))
+    size := Floor((available - (columns - 1) * 6) / columns)
+    return {Columns: columns, Size: size, Height: Ceil(10 / columns) * (size + 6) - 6}
+}
+
+GetNativeMacroPages(id)
+{
+    global NativeMacroPanel
+    if !IsObject(NativeMacroPanel) || !NativeMacroPanel.Loaded
+        || NativeMacroPanel.PendingAction != "" || !NativeMacroPanel.Pickers.Has(id)
+        return 0
+    picker := NativeMacroPanel.Pickers[id]
+    return picker.Field.Kind = "quick-key-pages" && picker.Edit.Enabled ? picker : 0
+}
+
+RefreshNativeMacroPages(picker, enabled)
+{
+    global ButtonFaces
+    plan := ParseMacroQuickKeyPlan(picker.Edit.Value)
+    if !IsObject(plan)
+        return
+    if picker.Page < 1 || picker.Page > plan.Pages.Length
+        picker.Page := plan.Start
+    page := plan.Pages[picker.Page]
+    caption := picker.Field.Label " - " MacroQuickKeyPageLabel(plan, picker.Page)
+    if picker.Heading.Text != caption
+        picker.Heading.Text := caption
+    caption := picker.Direction ? "Choose the " (picker.Direction < 0 ? "previous" : "next")
+        . " page key. Click the arrow again to cancel." : "Choose a slot, or click an arrow and assign its key."
+    if picker.Help.Text != caption
+        picker.Help.Text := caption
+    for digit, button in picker.Buttons
+    {
+        position := page.Keys = "-" ? 0 : InStr(page.Keys, digit, true)
+        direction := digit == page.Prev ? -1 : digit == page.Next ? 1 : 0
+        label := digit (direction ? Chr(10) (direction < 0 ? "<" : ">") : position ? Chr(10) "#" position : "")
+        face := ButtonFaces[button.Hwnd]
+        highlighted := !!(position || direction)
+        allowed := enabled && (picker.Direction ? direction != -picker.Direction : !direction)
+        changed := button.Text != label || face.QuickKeySelected != highlighted || button.Enabled != !!allowed
+        if changed
+        {
+            button.Text := label
+            face.QuickKeySelected := highlighted
+            button.Enabled := !!allowed
+            DllCall("InvalidateRect", "Ptr", button.Hwnd, "Ptr", 0, "Int", 0)
+        }
+    }
+    picker.Previous.Enabled := enabled
+    picker.Next.Enabled := enabled
+    picker.Home.Enabled := enabled && picker.Page != plan.Start
+    picker.Clear.Enabled := enabled && picker.Direction
+        && (picker.Direction < 0 ? page.Prev : page.Next) != "-"
+}
+
+ChooseNativeMacroPageDirection(id, direction, *)
+{
+    picker := GetNativeMacroPages(id)
+    if !IsObject(picker)
+        return
+    picker.Direction := picker.Direction = direction ? 0 : direction
+    RefreshNativeMacroPages(picker, true)
+}
+
+ClickNativeMacroPageSlot(id, digit, *)
+{
+    global NativeMacroPanel
+    picker := GetNativeMacroPages(id)
+    if !IsObject(picker)
+        return
+    plan := ParseMacroQuickKeyPlan(picker.Edit.Value)
+    if !IsObject(plan)
+        return
+    target := EditMacroQuickKeyPlan(plan, picker.Page, digit, picker.Direction)
+    if !target
+        return
+    value := FormatMacroQuickKeyPlan(plan)
+    if !IsObject(ParseMacroQuickKeyPlan(value))
+    {
+        NativeMacroPanel.Feedback.Text := "Quick-key configuration is too large."
+        return
+    }
+    picker.Edit.Value := value
+    picker.Page := target
+    picker.Direction := 0
+    RefreshNativeMacroPages(picker, true)
+}
+
+BrowseNativeMacroStart(id, *)
+{
+    picker := GetNativeMacroPages(id)
+    if !IsObject(picker)
+        return
+    plan := ParseMacroQuickKeyPlan(picker.Edit.Value)
+    if !IsObject(plan)
+        return
+    picker.Page := plan.Start
+    picker.Direction := 0
+    RefreshNativeMacroPages(picker, true)
+}
+
+ClearNativeMacroPageLink(id, *)
+{
+    picker := GetNativeMacroPages(id)
+    if !IsObject(picker) || !picker.Direction
+        return
+    plan := ParseMacroQuickKeyPlan(picker.Edit.Value)
+    if !IsObject(plan)
+        return
+    page := plan.Pages[picker.Page]
+    if picker.Direction < 0
+        page.Prev := "-"
+    else
+        page.Next := "-"
+    picker.Edit.Value := FormatMacroQuickKeyPlan(plan)
+    picker.Direction := 0
+    RefreshNativeMacroPages(picker, true)
 }
