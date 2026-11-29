@@ -541,6 +541,7 @@ CheckCrashRecoveryProfiles()
         || NativeMacroPanelText("too long", 4)
         || !CheckNativeMacroPanelProtocol()
         || !CheckNativeMacroStatusSpacing() || !CheckNativeMacroEventGrid()
+        || !CheckNativeMacroInputReadability()
         ExitApp(222)
     disabled := NewCharacterProfile()
     record := NewTrackedGameSession(disabled)
@@ -4824,4 +4825,52 @@ CheckNativeMacroEventGrid()
         return false
     finally
         try DirDelete(folder, true)
+}
+
+; Verify the shared extension edit font, size, and measured geometry rather
+; than assuming the native label font is also suitable for input values.
+CheckNativeMacroInputReadability()
+{
+    global AccessibilityTextSize
+    oldMode := AccessibilityTextSize
+    fixtureGui := 0
+    try
+    {
+        for mode in ["Normal", "Large", "Extra Large"]
+        {
+            AccessibilityTextSize := mode
+            fixtureGui := Gui("-DPIScale")
+            SetAccessibleTextFont(fixtureGui, "s10 Norm", "Segoe UI")
+            reference := fixtureGui.Add("Edit", "x10 y10 w312 h50", "3000")
+            edit := AddNativeMacroPanelEdit(fixtureGui, 70, 34)
+            edit.Value := "3000"
+            readOnly := AddNativeMacroPanelEdit(fixtureGui, 150, 34, true)
+            readOnly.Value := "A, B"
+            for scale in [1.0, 0.7, 0.5]
+            {
+                ScaleOwnedMenuContent(fixtureGui, scale)
+                oldExtent := MeasureAccessibleSingleLineText(reference, "3000")
+                newExtent := MeasureAccessibleSingleLineText(edit, "3000")
+                glyph := MeasureAccessibleSingleLineText(edit, "Ag")
+                edit.GetPos(, , , &height)
+                readOnly.GetPos(, , , &readHeight)
+                readGlyph := MeasureAccessibleSingleLineText(readOnly, "Ag")
+                if newExtent.Height <= oldExtent.Height || newExtent.Width <= oldExtent.Width
+                    || height < glyph.Height + 2 || readHeight < readGlyph.Height + 2
+                    || edit.Value != "3000" || readOnly.Value != "A, B"
+                    return false
+            }
+            DestroyScaledMenu(fixtureGui)
+            fixtureGui := 0
+        }
+        return true
+    }
+    catch
+        return false
+    finally
+    {
+        AccessibilityTextSize := oldMode
+        if IsObject(fixtureGui)
+            try DestroyScaledMenu(fixtureGui)
+    }
 }

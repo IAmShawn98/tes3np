@@ -1942,6 +1942,18 @@ UpdateNativeMacroPanelStatus(panel, caption)
     SyncDynamicButtonGeometry()
 }
 
+; Shared native extension input: use readable text independently of the
+; decorative label font and reserve room for the actual accessible font.
+AddNativeMacroPanelEdit(panel, y, minHeight, readOnly := false)
+{
+    edit := AddThemedEdit(panel, "x340 y" y " w312 h" minHeight " Limit80 -Multi"
+        (readOnly ? " +ReadOnly" : ""))
+    SetAccessibleTextFont(edit, "s14 Norm c382314", "Segoe UI")
+    height := Max(minHeight, MeasureAccessibleSingleLineText(edit, "Ag").Height + 10)
+    edit.Move(, , , height)
+    return edit
+}
+
 OpenNativeMacroPanel(item, link)
 {
     global NativeMacroPanel, CharacterPage, LauncherGui, ButtonFaces
@@ -1978,10 +1990,10 @@ OpenNativeMacroPanel(item, link)
             label := panel.Add("Text", "x28 y" (y + 4) " w300 BackgroundTrans +Wrap", field.Label)
             label.GetPos(, , , &lh)
             height := Max(34, lh + 8, MeasureAccessibleSingleLineText(label, "Ag").Height + 10)
-            edit := AddThemedEdit(panel, "x340 y" y " w312 h" height " Limit80 -Multi"
-                (field.Kind = "ordered-choice" ? " +ReadOnly" : ""))
+            edit := AddNativeMacroPanelEdit(panel, y, height, field.Kind = "ordered-choice")
             edit.Enabled := false
             edits[field.Id] := edit
+            edit.GetPos(, , , &height)
             y += height + 10
             if field.Kind = "ordered-choice"
             {
