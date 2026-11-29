@@ -540,7 +540,7 @@ CheckCrashRecoveryProfiles()
         || NativeMacroPanelText("bad" Chr(10) "value", 120)
         || NativeMacroPanelText("too long", 4)
         || !CheckNativeMacroPanelProtocol()
-        || !CheckNativeMacroStatusSpacing() || !CheckNativeMacroEventGrid() || !CheckNativeMacroCustomActions() || !CheckMacroSourceRefresh()
+        || !CheckNativeMacroStatusSpacing() || !CheckNativeMacroEventGrid() || !CheckNativeMacroCustomActions() || !CheckMacroSourceRefresh() || !CheckNativeMacroBody()
         ExitApp(222)
     disabled := NewCharacterProfile()
     record := NewTrackedGameSession(disabled)
@@ -4797,6 +4797,49 @@ CheckNativeMacroStatusSpacing()
         return false
     finally
         fixtureGui.Destroy()
+}
+
+CheckNativeMacroBody()
+{
+    folder := A_Temp "\tes3np-body-check-" NewLauncherFileId()
+    try
+    {
+        DirCreate(folder)
+        fields := [{Id: "value"}]
+        spec := ReadNativeMacroBody(folder, fields)
+        if !IsObject(spec) || spec.Custom
+            return false
+        path := folder "\body.ini"
+        IniWrite("3", path, "Body", "Controls")
+        IniWrite("text", path, "Control1", "Type")
+        IniWrite("Before", path, "Control1", "Text")
+        IniWrite("Center", path, "Control1", "Options")
+        IniWrite("field", path, "Control2", "Type")
+        IniWrite("value", path, "Control2", "Field")
+        IniWrite("text", path, "Control3", "Type")
+        IniWrite("status", path, "Control3", "Bind")
+        spec := ReadNativeMacroBody(folder, fields)
+        if !IsObject(spec) || !spec.Custom || spec.Controls.Length != 3
+            || !spec.Controls[1].Centered || spec.Controls[2].Field.Id != "value"
+            || spec.Controls[3].Binding != "status" || spec.Controls[3].Centered
+            return false
+        IniWrite("Invalid", path, "Control1", "Options")
+        if IsObject(ReadNativeMacroBody(folder, fields))
+            return false
+        IniWrite("Center", path, "Control1", "Options")
+        IniWrite("missing", path, "Control2", "Field")
+        if IsObject(ReadNativeMacroBody(folder, fields))
+            return false
+        IniWrite("value", path, "Control2", "Field")
+        IniWrite("4", path, "Body", "Controls")
+        IniWrite("field", path, "Control4", "Type")
+        IniWrite("value", path, "Control4", "Field")
+        return !IsObject(ReadNativeMacroBody(folder, fields))
+    }
+    catch
+        return false
+    finally
+        try DirDelete(folder, true)
 }
 
 CheckMacroSourceRefresh()

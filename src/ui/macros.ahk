@@ -1896,15 +1896,74 @@ ReadNativeMacroPanelSpec(folder)
         if windowTitle = "" || !NativeMacroPanelText(windowTitle, 64) || !NativeMacroPanelText(windowHeading, 100)
             || !RegExMatch(windowWidth, "^[0-9]{3}$") || windowWidth + 0 < 600 || windowWidth + 0 > 900
             return 0
+        bodySpec := ReadNativeMacroBody(folder, fields)
+        if !IsObject(bodySpec)
+            return 0
         actionSpec := ReadNativeMacroPanelActions(path, extra)
         if !IsObject(actionSpec)
             return 0
         return {Fields: fields, ExtraAction: extra, Intro: intro, FieldsHeading: fieldsHeading,
             WindowTitle: windowTitle, WindowHeading: windowHeading, WindowWidth: windowWidth + 0,
-            Actions: actionSpec.Items, LegacyActions: actionSpec.Legacy}
+            Actions: actionSpec.Items, LegacyActions: actionSpec.Legacy, BodySpec: bodySpec}
     }
     catch
         return 0
+}
+
+ReadNativeMacroBody(folder, fields)
+{
+    path := folder "\body.ini"
+    if !FileExist(path)
+        return {Custom: false, Controls: []}
+    if InStr(FileExist(path), "L") || FileGetSize(path) > 16384
+        return 0
+    count := IniRead(path, "Body", "Controls", "")
+    if !RegExMatch(count, "^([1-9]|1[0-9]|2[0-4])$")
+        return 0
+    controls := [], fieldMap := Map(), seen := Map(), bindings := Map()
+    for field in fields
+        fieldMap[field.Id] := field
+    Loop count + 0
+    {
+        section := "Control" A_Index
+        kind := IniRead(path, section, "Type", "")
+        options := IniRead(path, section, "Options", "")
+        if options != "" && options != "Center"
+            return 0
+        gap := IniRead(path, section, "Gap", "8")
+        if !RegExMatch(gap, "^([0-9]|[12][0-9]|3[0-2])$")
+            return 0
+        block := {Kind: kind, Centered: options = "Center", Gap: gap + 0}
+        if kind = "field"
+        {
+            id := IniRead(path, section, "Field", "")
+            if !fieldMap.Has(id) || seen.Has(id)
+                return 0
+            seen[id] := true
+            block.Field := fieldMap[id]
+        }
+        else if kind = "text"
+        {
+            style := IniRead(path, section, "Style", "body")
+            binding := IniRead(path, section, "Bind", "")
+            copy := IniRead(path, section, "Text", "")
+            if (style != "title" && style != "heading" && style != "body" && style != "status")
+                || !NativeMacroPanelText(copy, 280)
+                || (binding != "" && binding != "name" && binding != "status" && binding != "message")
+                || (binding = "" && copy = "") || (binding != "" && copy != "")
+                || (binding != "" && bindings.Has(binding))
+                return 0
+            if binding != ""
+                bindings[binding] := true
+            block.Style := style, block.Binding := binding, block.Copy := copy
+        }
+        else
+            return 0
+        controls.Push(block)
+    }
+    if seen.Count != fields.Length
+        return 0
+    return {Custom: true, Controls: controls}
 }
 
 ReadNativeMacroPanelActions(path, extra)
@@ -1964,11 +2023,11 @@ AddNativeMacroPanelIntro(panel, intro, y, contentWidth := 624)
     if intro.Heading != ""
     {
         SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
-        y += 24 + AddGoldPromptCopy(panel, 28, y, contentWidth, 24, intro.Heading, true) + 4
+        y += 24 + AddGoldPromptCopy(panel, 28, y, contentWidth, 24, intro.Heading) + 4
     }
     SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
     for copy in intro.Paragraphs
-        y += 20 + AddGoldPromptCopy(panel, 28, y, contentWidth, 20, copy, true) + 5
+        y += 20 + AddGoldPromptCopy(panel, 28, y, contentWidth, 20, copy) + 5
     return y + 8
 }
 
@@ -2169,7 +2228,7 @@ NativeMacroStatusHeight(control, caption)
 UpdateNativeMacroPanelStatus(panel, caption)
 {
     status := panel.Status
-    if status.Text = caption
+    if !IsObject(status) || status.Text = caption
         return
     gui := panel.Gui
     status.GetPos(, , , &oldHeight)
@@ -2292,6 +2351,122 @@ DispatchNativeMacroPanelAction(id, *)
         SendNativeMacroPanelCommand(action)
 }
 
+AddNativeMacroBodyField(panel, field, y, contentWidth, edits, pickers, centered := false)
+{
+    global ButtonFaces
+    columnWidth := contentWidth // 2
+    editX := 28 + columnWidth
+    editWidth := contentWidth - columnWidth
+    labelWidth := columnWidth - 12
+    alignment := centered ? " Center" : ""
+    if field.Kind = "event-grid"
+    {
+        picker := AddNativeMacroEventGrid(panel, field, &y, contentWidth)
+        edits[field.Id] := picker.Edit
+        pickers[field.Id] := picker
+        return y
+    }
+    SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+    label := panel.Add("Text", "x28 y" (y + 4) " w" labelWidth " BackgroundTrans +Wrap" alignment, field.Label)
+    label.GetPos(, , , &lh)
+    height := Max(34, lh + 8, MeasureAccessibleSingleLineText(label, "Ag").Height + 10)
+    edit := AddNativeMacroPanelEdit(panel, y, height, field.Kind = "ordered-choice", contentWidth)
+    edit.Enabled := false
+    edits[field.Id] := edit
+    edit.GetPos(, , , &height)
+    y += height + 10
+    if field.Kind = "ordered-choice"
+    {
+        quick := field.Style = "square-grid"
+        buttons := Map(), buttonHeight := 34, minWidth := quick ? 40 : 72
+        for choice in field.Choices
+        {
+            button := AddStyledButton(panel, editX, y, 100, 34, choice,
+                ToggleNativeMacroChoice.Bind(field.Id, choice))
+            if quick
+            {
+                ButtonFaces[button.Hwnd].SquareSlot := true
+                ButtonFaces[button.Hwnd].SquareSelected := false
+                ButtonFaces[button.Hwnd].NoAccessibleDownfit := true
+            }
+            extent := MeasureAccessibleSingleLineText(button, quick ? choice : choice " (" field.Limit ")")
+            minWidth := Max(minWidth, extent.Width + (quick ? 12 : 20))
+            buttonHeight := Max(buttonHeight, extent.Height + 12)
+            button.Enabled := false
+            buttons[choice] := button
+        }
+        if quick
+        {
+            grid := NativeMacroSquareGridPlan(field.Choices.Length, Max(minWidth, buttonHeight), editWidth)
+            buttonHeight := grid.CellHeight
+        }
+        else
+            grid := NativeMacroChoiceGridPlan(field.Choices.Length, minWidth, buttonHeight, editWidth)
+        for index, choice in field.Choices
+            MoveStyledButton(buttons[choice], editX + Mod(index - 1, grid.Columns) * (grid.Width + 6),
+                y + ((index - 1) // grid.Columns) * (buttonHeight + 6), grid.Width, buttonHeight)
+        y += grid.Height
+        pickers[field.Id] := {Field: field, Edit: edit, Buttons: buttons}
+    }
+    return y
+}
+
+NativeMacroFollowingControls(panel, anchor)
+{
+    following := []
+    if !IsObject(anchor)
+        return following
+    anchor.GetPos(, &anchorY)
+    for control in panel
+    {
+        control.GetPos(, &controlY)
+        if controlY > anchorY
+            following.Push(control)
+    }
+    return following
+}
+
+AddNativeMacroBody(panel, spec, name, initialStatus, contentWidth, edits, pickers)
+{
+    y := 22, status := 0, feedback := 0
+    for block in spec.Controls
+    {
+        if block.Kind = "field"
+        {
+            y := AddNativeMacroBodyField(panel, block.Field, y, contentWidth, edits, pickers, block.Centered)
+            y += block.Gap
+            continue
+        }
+        font := "s10 Norm cEDE1C9", reserve := 20
+        if block.Style = "title"
+            font := "s17 Bold cC5A45C", reserve := 34
+        else if block.Style = "heading"
+            font := "s12 Bold cC5A45C", reserve := 24
+        else if block.Style = "status"
+            font := "s11 Norm cEDE1C9"
+        SetAccessibleTextFont(panel, font, LauncherThemeFont())
+        if block.Binding = "status" || block.Binding = "message"
+        {
+            copy := block.Binding = "status" ? initialStatus : ""
+            alignment := block.Centered ? " Center" : ""
+            control := panel.Add("Text", "x28 y" y " w" contentWidth " BackgroundTrans +Wrap" alignment, copy)
+            height := NativeMacroStatusHeight(control, copy)
+            control.Move(, , , height)
+            if block.Binding = "status"
+                status := control
+            else
+                feedback := control
+            y += height + block.Gap
+        }
+        else
+        {
+            copy := block.Binding = "name" ? SubStr(name, 1, 100) : block.Copy
+            y += reserve + AddGoldPromptCopy(panel, 28, y, contentWidth, reserve, copy, block.Centered) + block.Gap
+        }
+    }
+    return {Y: y, Status: status, Feedback: feedback}
+}
+
 OpenNativeMacroPanel(item, link)
 {
     global NativeMacroPanel, CharacterPage, LauncherGui, ButtonFaces
@@ -2305,99 +2480,49 @@ OpenNativeMacroPanel(item, link)
             ? CharacterPage.Hwnd : LauncherGui.Hwnd
         spec := link.PanelSpec
         contentWidth := spec.WindowWidth - 56
-        columnWidth := contentWidth // 2
-        editX := 28 + columnWidth
-        editWidth := contentWidth - columnWidth
-        labelWidth := columnWidth - 12
         panel := CreateGoldNativePrompt(owner, "tes3np - " spec.WindowTitle, spec.WindowWidth, 620)
-        SetAccessibleTextFont(panel, "s17 Bold cC5A45C", LauncherThemeFont())
-        windowHeading := spec.WindowHeading = "" ? SubStr(item.Name, 1, 100) : spec.WindowHeading
-        y := 22 + 42 + AddGoldPromptCopy(panel, 28, 22, contentWidth, 34, windowHeading, true)
-        SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
         initialView := ReadNativeMacroPanelView(link)
         initialStatus := IsObject(initialView) ? initialView.Status : "Waiting for macro status..."
-        status := panel.Add("Text", "x28 y" y " w" contentWidth " Center BackgroundTrans +Wrap", initialStatus)
-        statusHeight := NativeMacroStatusHeight(status, initialStatus)
-        status.Move(, , , statusHeight)
-        y += statusHeight + 12
-        y := AddNativeMacroPanelIntro(panel, link.PanelSpec.Intro, y, contentWidth)
-        if link.PanelSpec.FieldsHeading != ""
-        {
-            SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
-            y += 24 + AddGoldPromptCopy(panel, 28, y, contentWidth, 24, link.PanelSpec.FieldsHeading, true) + 4
-        }
         edits := Map(), pickers := Map()
-        for field in link.PanelSpec.Fields
+        if spec.BodySpec.Custom
         {
-            if field.Kind = "event-grid"
-            {
-                picker := AddNativeMacroEventGrid(panel, field, &y, contentWidth)
-                edits[field.Id] := picker.Edit
-                pickers[field.Id] := picker
-                continue
-            }
-            SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-            label := panel.Add("Text", "x28 y" (y + 4) " w" labelWidth " Center BackgroundTrans +Wrap", field.Label)
-            label.GetPos(, , , &lh)
-            height := Max(34, lh + 8, MeasureAccessibleSingleLineText(label, "Ag").Height + 10)
-            edit := AddNativeMacroPanelEdit(panel, y, height, field.Kind = "ordered-choice", contentWidth)
-            edit.Enabled := false
-            edits[field.Id] := edit
-            edit.GetPos(, , , &height)
-            y += height + 10
-            if field.Kind = "ordered-choice"
-            {
-                quick := field.Style = "square-grid"
-                buttons := Map(), buttonHeight := 34, minWidth := quick ? 40 : 72
-                for choice in field.Choices
-                {
-                    button := AddStyledButton(panel, editX, y, 100, 34, choice,
-                        ToggleNativeMacroChoice.Bind(field.Id, choice))
-                    if quick
-                    {
-                        ButtonFaces[button.Hwnd].SquareSlot := true
-                        ButtonFaces[button.Hwnd].SquareSelected := false
-                        ButtonFaces[button.Hwnd].NoAccessibleDownfit := true
-                    }
-                    extent := MeasureAccessibleSingleLineText(button, quick ? choice : choice " (" field.Limit ")")
-                    minWidth := Max(minWidth, extent.Width + (quick ? 12 : 20))
-                    buttonHeight := Max(buttonHeight, extent.Height + 12)
-                    button.Enabled := false
-                    buttons[choice] := button
-                }
-                if quick
-                {
-                    grid := NativeMacroSquareGridPlan(field.Choices.Length, Max(minWidth, buttonHeight), editWidth)
-                    buttonHeight := grid.CellHeight
-                }
-                else
-                    grid := NativeMacroChoiceGridPlan(field.Choices.Length, minWidth, buttonHeight, editWidth)
-                for index, choice in field.Choices
-                    MoveStyledButton(buttons[choice], editX + Mod(index - 1, grid.Columns) * (grid.Width + 6),
-                        y + ((index - 1) // grid.Columns) * (buttonHeight + 6), grid.Width, buttonHeight)
-                y += grid.Height
-                pickers[field.Id] := {Field: field, Edit: edit, Buttons: buttons}
-            }
+            heading := spec.WindowHeading = "" ? item.Name : spec.WindowHeading
+            custom := AddNativeMacroBody(panel, spec.BodySpec, heading, initialStatus, contentWidth, edits, pickers)
+            y := custom.Y, status := custom.Status, feedback := custom.Feedback
         }
-        SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-        feedback := panel.Add("Text", "x28 y" y " w" contentWidth " Center BackgroundTrans +Wrap", "")
-        feedbackHeight := NativeMacroStatusHeight(feedback, "")
-        feedback.Move(, , , feedbackHeight)
-        y += feedbackHeight + 10
+        else
+        {
+            SetAccessibleTextFont(panel, "s17 Bold cC5A45C", LauncherThemeFont())
+            windowHeading := spec.WindowHeading = "" ? SubStr(item.Name, 1, 100) : spec.WindowHeading
+            y := 22 + 42 + AddGoldPromptCopy(panel, 28, 22, contentWidth, 34, windowHeading)
+            SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
+            status := panel.Add("Text", "x28 y" y " w" contentWidth " BackgroundTrans +Wrap", initialStatus)
+            statusHeight := NativeMacroStatusHeight(status, initialStatus)
+            status.Move(, , , statusHeight)
+            y += statusHeight + 12
+            y := AddNativeMacroPanelIntro(panel, link.PanelSpec.Intro, y, contentWidth)
+            if link.PanelSpec.FieldsHeading != ""
+            {
+                SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
+                y += 24 + AddGoldPromptCopy(panel, 28, y, contentWidth, 24, link.PanelSpec.FieldsHeading) + 4
+            }
+            for field in link.PanelSpec.Fields
+                y := AddNativeMacroBodyField(panel, field, y, contentWidth, edits, pickers)
+            SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+            feedback := panel.Add("Text", "x28 y" y " w" contentWidth " BackgroundTrans +Wrap", "")
+            feedbackHeight := NativeMacroStatusHeight(feedback, "")
+            feedback.Move(, , , feedbackHeight)
+            y += feedbackHeight + 10
+        }
         footer := AddNativeMacroPanelActions(panel, spec, y, contentWidth)
         required := y + footer.Height + 24
         panel.NativePromptHeight := required
         panel.NativePromptBackground.Move(, , , required - 4)
-        body := []
-        status.GetPos(, &statusY)
-        for control in panel
-        {
-            control.GetPos(, &controlY)
-            if controlY > statusY
-                body.Push(control)
-        }
+        body := NativeMacroFollowingControls(panel, status)
+        feedbackBody := NativeMacroFollowingControls(panel, feedback)
         NativeMacroPanel := {Gui: panel, Link: link, Status: status, Feedback: feedback,
-            Body: body, Actions: footer.Controls, ActionButtons: footer.ById, Edits: edits, Pickers: pickers,
+            Body: body, FeedbackBody: feedbackBody, Actions: footer.Controls, ActionButtons: footer.ById,
+            Edits: edits, Pickers: pickers,
             Loaded: false, Waiting: link.PanelSerial,
             PendingAction: "", PendingSince: A_TickCount}
         panel.OnEvent("Escape", CloseNativeMacroPanel)
@@ -2439,7 +2564,8 @@ CloseNativeMacroPanelForLink(link)
 
 UpdateNativeMacroPanelFeedback(panel, caption)
 {
-    UpdateNativeMacroPanelStatus({Gui: panel.Gui, Status: panel.Feedback, Body: panel.Actions}, caption)
+    following := panel.HasOwnProp("FeedbackBody") ? panel.FeedbackBody : panel.Actions
+    UpdateNativeMacroPanelStatus({Gui: panel.Gui, Status: panel.Feedback, Body: following}, caption)
 }
 
 RefreshNativeMacroPanel(*)
