@@ -540,6 +540,7 @@ CheckCrashRecoveryProfiles()
         || NativeMacroPanelText("bad" Chr(10) "value", 120)
         || NativeMacroPanelText("too long", 4)
         || !CheckNativeMacroPanelProtocol()
+        || !CheckNativeMacroStatusSpacing()
         ExitApp(222)
     disabled := NewCharacterProfile()
     record := NewTrackedGameSession(disabled)
@@ -4670,4 +4671,41 @@ CheckNativeMacroPanelProtocol()
         return false
     finally
         try DirDelete(folder, true)
+}
+
+; Real native text measurement; hidden fixture leaves no window or data behind.
+CheckNativeMacroStatusSpacing()
+{
+    gui := Gui("-DPIScale")
+    try
+    {
+        gui.NativePromptHeight := 200
+        gui.NativePromptBackground := gui.Add("Text", "x2 y2 w196 h196")
+        SetAccessibleTextFont(gui, "s11 Norm", LauncherThemeFont())
+        status := gui.Add("Text", "x8 y10 w184 BackgroundTrans +Wrap", "Waiting")
+        shortHeight := NativeMacroStatusHeight(status, "Waiting")
+        status.Move(, , , shortHeight)
+        body := gui.Add("Edit", "x8 y" (10 + shortHeight + 12) " w184 h26", "unsaved")
+        body.GetPos(, &startY)
+        panel := {Gui: gui, Status: status, Body: [body]}
+        longStatus := "Waiting for the assigned character session to recover after the server restarts."
+        longHeight := NativeMacroStatusHeight(status, longStatus)
+        if longHeight <= shortHeight
+            return false
+        UpdateNativeMacroPanelStatus(panel, longStatus)
+        body.GetPos(, &expandedY)
+        if expandedY != startY + longHeight - shortHeight || body.Value != "unsaved"
+            || gui.NativePromptHeight != 200 + longHeight - shortHeight
+            return false
+        UpdateNativeMacroPanelStatus(panel, "Waiting")
+        body.GetPos(, &restoredY)
+        status.GetPos(, , , &restoredHeight)
+        gui.NativePromptBackground.GetPos(, , , &backgroundHeight)
+        return restoredY = startY && restoredHeight = shortHeight
+            && backgroundHeight = 196 && gui.NativePromptHeight = 200 && body.Value = "unsaved"
+    }
+    catch
+        return false
+    finally
+        gui.Destroy()
 }

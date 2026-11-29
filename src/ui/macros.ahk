@@ -1845,6 +1845,57 @@ SetNativeMacroPanelFieldsEnabled(panel, enabled)
         RefreshNativeMacroPicker(picker, enabled)
 }
 
+NativeMacroStatusHeight(control, caption)
+{
+    control.GetPos(, , &width)
+    scale := control.Gui.HasOwnProp("OwnedContentScale") ? control.Gui.OwnedContentScale : 1.0
+    lineHeight := MeasureAccessibleSingleLineText(control, "Ag").Height
+    return Max(lineHeight, MeasureAccessibleWrappedText(control, caption, width)) + Max(4, Round(6 * scale))
+}
+
+UpdateNativeMacroPanelStatus(panel, caption)
+{
+    status := panel.Status
+    if status.Text = caption
+        return
+    gui := panel.Gui
+    status.GetPos(, , , &oldHeight)
+    height := NativeMacroStatusHeight(status, caption)
+    status.Text := caption
+    delta := height - oldHeight
+    if !delta
+        return
+    ; Move only controls after the status. The title, settings values,
+    ; selection state, pending actions and focus remain untouched.
+    status.Move(, , , height)
+    for control in panel.Body
+    {
+        control.GetPos(, &cy)
+        control.Move(, cy + delta)
+    }
+    scale := gui.HasOwnProp("OwnedContentScale") ? gui.OwnedContentScale : 1.0
+    gui.NativePromptHeight += delta / scale
+    gui.NativePromptBackground.GetPos(, , , &backgroundHeight)
+    gui.NativePromptBackground.Move(, , , backgroundHeight + delta)
+    if !DllCall("IsWindowVisible", "Ptr", gui.Hwnd)
+        return
+    ; Keep the current display scale unless the longer message needs more
+    ; room than the monitor provides. Resize without reopening or activating.
+    fit := Min(scale, GetOwnedMenuFitScale(gui.NativePromptBackdrop,
+        gui.NativePromptWidth, gui.NativePromptHeight))
+    if fit < scale - 0.001
+        ScaleOwnedMenuContent(gui, fit)
+    scale := gui.HasOwnProp("OwnedContentScale") ? gui.OwnedContentScale : 1.0
+    width := Round(gui.NativePromptWidth * scale)
+    height := Round(gui.NativePromptHeight * scale)
+    WinGetPos(&x, &y, &oldWidth, &oldHeight, "ahk_id " gui.Hwnd)
+    monitor := MonitorFromPoint(x + oldWidth // 2, y + oldHeight // 2)
+    MonitorGetWorkArea(monitor, &left, &top, &right, &bottom)
+    WinMove(Max(left, Min(right - width, x)), Max(top, Min(bottom - height, y)),
+        width, height, "ahk_id " gui.Hwnd)
+    SyncDynamicButtonGeometry()
+}
+
 OpenNativeMacroPanel(item, link)
 {
     global NativeMacroPanel, CharacterPage, LauncherGui
@@ -1860,8 +1911,12 @@ OpenNativeMacroPanel(item, link)
         SetAccessibleTextFont(panel, "s17 Bold cC5A45C", LauncherThemeFont())
         y := 22 + 42 + AddGoldPromptCopy(panel, 28, 22, 624, 34, SubStr(item.Name, 1, 100))
         SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
-        status := panel.Add("Text", "x28 y" y " w624 h82 BackgroundTrans +Wrap", "Waiting for macro status...")
-        y += 90
+        initialView := ReadNativeMacroPanelView(link)
+        initialStatus := IsObject(initialView) ? initialView.Status : "Waiting for macro status..."
+        status := panel.Add("Text", "x28 y" y " w624 BackgroundTrans +Wrap", initialStatus)
+        statusHeight := NativeMacroStatusHeight(status, initialStatus)
+        status.Move(, , , statusHeight)
+        y += statusHeight + 12
         y := AddNativeMacroPanelIntro(panel, link.PanelSpec.Intro, y)
         edits := Map(), pickers := Map()
         for field in link.PanelSpec.Fields
@@ -1929,8 +1984,16 @@ OpenNativeMacroPanel(item, link)
         required := y + (stackButtons ? buttons.Length * (buttonHeight + 8) - 8 : buttonHeight) + 24
         panel.NativePromptHeight := required
         panel.NativePromptBackground.Move(, , , required - 4)
+        body := []
+        status.GetPos(, &statusY)
+        for control in panel
+        {
+            control.GetPos(, &controlY)
+            if controlY > statusY
+                body.Push(control)
+        }
         NativeMacroPanel := {Gui: panel, Link: link, Status: status, Feedback: feedback,
-            Edits: edits, Pickers: pickers, Save: save, Extra: extra, Loaded: false, Waiting: link.PanelSerial,
+            Body: body, Edits: edits, Pickers: pickers, Save: save, Extra: extra, Loaded: false, Waiting: link.PanelSerial,
             PendingAction: "", PendingSince: A_TickCount}
         panel.OnEvent("Escape", CloseNativeMacroPanel)
         panel.OnEvent("Close", CloseNativeMacroPanel)
@@ -1993,8 +2056,7 @@ RefreshNativeMacroPanel(*)
     }
     if NativeMacroPanel != panel
         return
-    if panel.Status.Text != view.Status
-        panel.Status.Text := view.Status
+    UpdateNativeMacroPanelStatus(panel, view.Status)
     if view.Ack < panel.Waiting
     {
         if A_TickCount - panel.PendingSince > 10000

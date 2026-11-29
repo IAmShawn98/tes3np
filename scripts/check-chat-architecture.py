@@ -2451,7 +2451,11 @@ expect(
     and 'intro := ReadNativeMacroPanelIntro(path)' in macro_menu_ui
     and 'y := AddNativeMacroPanelIntro(panel, link.PanelSpec.Intro, y)' in macro_menu_ui
     and 'AddGoldPromptCopy(panel, 28, y, 624, 20, copy)' in macro_menu_ui
-    and 'spec.Intro.Paragraphs.Length != 2' in launcher_smoke_tests,
+    and 'spec.Intro.Paragraphs.Length != 2' in launcher_smoke_tests
+    and 'statusHeight := NativeMacroStatusHeight(status, initialStatus)' in macro_menu_ui
+    and 'y += statusHeight + 12' in macro_menu_ui
+    and 'UpdateNativeMacroPanelStatus(panel, view.Status)' in macro_menu_ui
+    and 'CheckNativeMacroStatusSpacing()' in launcher_smoke_tests,
 )
 
 login_progress = (ROOT / "src" / "ui" / "login-progress.ahk").read_text(encoding="utf-8-sig")
