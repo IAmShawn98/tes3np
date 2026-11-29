@@ -2432,7 +2432,7 @@ expect(
     'ReadNativeMacroPanelSpec(macro.Folder)' in macro_menu_ui
     and 'PanelProtocol", "") != "1"' in macro_menu_ui
     and 'panelArg := IsObject(panelSpec) ? " --tes3np-panel-v1" : ""' in macro_menu_ui
-    and 'CreateGoldNativePrompt(owner, "tes3np - Macro"' in macro_menu_ui
+    and 'CreateGoldNativePrompt(owner, "tes3np - " spec.WindowTitle, spec.WindowWidth' in macro_menu_ui
     and 'AddThemedEdit(panel,' in macro_menu_ui
     and 'runCaption := IsObject(panelLink) ? "Open" : "Run"' in macro_menu_ui
     and 'CloseNativeMacroPanelForLink(link)' in macro_menu_ui
@@ -2440,17 +2440,17 @@ expect(
     and 'FileMove(path, link.Folder "\\panel-command.ini", true)' in macro_menu_ui
     and 'NativeMacroPanelText("bad" Chr(10) "value", 120)' in launcher_smoke_tests
     and 'CheckNativeMacroPanelProtocol()' in launcher_smoke_tests
-    and 'MoveStyledButton(button, bx, by, stackButtons ? 624 : 196, buttonHeight)' in macro_menu_ui
+    and 'MoveStyledButton(button, position.X, y + position.Y, position.Width, position.Height)' in macro_menu_ui
     and 'field.Kind = "ordered-choice"' in macro_menu_ui
     and 'ParseNativeMacroChoices(field, value)' in macro_menu_ui
     and 'ToggleNativeMacroChoiceValue(field, value, choice)' in macro_menu_ui
     and 'SetNativeMacroPanelFieldsEnabled(panel, false)' in macro_menu_ui
     and 'ToggleNativeMacroChoiceValue(field, value, "9") != value' in launcher_smoke_tests
-    and 'NativeMacroChoiceGridPlan(field.Choices.Length, minWidth, buttonHeight)' in macro_menu_ui
+    and 'NativeMacroChoiceGridPlan(field.Choices.Length, minWidth, buttonHeight, editWidth)' in macro_menu_ui
     and 'NativeMacroChoiceGridPlan(9, minWidth, 34)' in launcher_smoke_tests
     and 'intro := ReadNativeMacroPanelIntro(path)' in macro_menu_ui
-    and 'y := AddNativeMacroPanelIntro(panel, link.PanelSpec.Intro, y)' in macro_menu_ui
-    and 'AddGoldPromptCopy(panel, 28, y, 624, 20, copy)' in macro_menu_ui
+    and 'y := AddNativeMacroPanelIntro(panel, link.PanelSpec.Intro, y, contentWidth)' in macro_menu_ui
+    and 'AddGoldPromptCopy(panel, 28, y, contentWidth, 20, copy)' in macro_menu_ui
     and 'spec.Intro.Paragraphs.Length != 2' in launcher_smoke_tests
     and 'statusHeight := NativeMacroStatusHeight(status, initialStatus)' in macro_menu_ui
     and 'y += statusHeight + 12' in macro_menu_ui
@@ -2464,16 +2464,16 @@ expect(
     and 'if button.Visible != !!spec.Visible' in macro_menu_ui
     and 'spec.Intro.Paragraphs.Length != 5' in launcher_smoke_tests
     and 'spec.FieldsHeading != "Settings"' in launcher_smoke_tests
-    and 'AddNativeMacroPanelEdit(panel, y, height, field.Kind = "ordered-choice")' in macro_menu_ui
+    and 'AddNativeMacroPanelEdit(panel, y, height, field.Kind = "ordered-choice", contentWidth)' in macro_menu_ui
     and 'SetAccessibleTextFont(edit, "s14 Norm c382314", LauncherThemeFont())' in macro_menu_ui
     and 'MeasureAccessibleSingleLineText(edit, "Ag").Height + 10' in macro_menu_ui
     and 'if !CheckNativeMacroInputReadability()' in launcher_smoke_tests
     and 'SetAccessibleTextFont(fixtureGui, "s10 Norm", LauncherThemeFont())' in launcher_smoke_tests
-    and 'NativeMacroSquareGridPlan(field.Choices.Length, Max(minWidth, buttonHeight))' in macro_menu_ui
+    and 'NativeMacroSquareGridPlan(field.Choices.Length, Max(minWidth, buttonHeight), editWidth)' in macro_menu_ui
     and 'ButtonFaces[button.Hwnd].SquareSlot := true' in macro_menu_ui
     and 'spec.Fields[2].Choices[10] != "0"' in launcher_smoke_tests
     and 'ToggleNativeMacroChoiceValue(field, "", "0")' in launcher_smoke_tests
-    and 'AddNativeMacroEventGrid(panel, field, &y)' in macro_menu_ui
+    and 'AddNativeMacroEventGrid(panel, field, &y, contentWidth)' in macro_menu_ui
     and 'ReadNativeMacroGridSpec(path, section, field)' in macro_menu_ui
     and 'ReadNativeMacroGridView(path, field)' in macro_menu_ui
     and 'SendNativeMacroPanelCommand.Bind("event", field.Id, id)' in macro_menu_ui
@@ -2481,6 +2481,14 @@ expect(
     and 'IniWrite(eventId, path, "Command", "Event")' in macro_menu_ui
     and 'panel.Pickers[id].State := gridState' in macro_menu_ui
     and 'CheckNativeMacroEventGrid()' in launcher_smoke_tests
+    and 'ReadNativeMacroPanelActions(path, extra)' in macro_menu_ui
+    and 'NativeMacroPanelActionPlan(controls.Length, contentWidth, minWidth, buttonHeight, spec.LegacyActions)' in macro_menu_ui
+    and 'DispatchNativeMacroPanelAction.Bind(actionSpec.Id)' in macro_menu_ui
+    and 'SendNativeMacroPanelCommand("button", "", id)' in macro_menu_ui
+    and 'panel.ActionButtons[eventId].Spec.Action != "command"' in macro_menu_ui
+    and 'if action = "save" || action = "button"' in macro_menu_ui
+    and 'CheckNativeMacroCustomActions()' in launcher_smoke_tests
+    and 'spec.WindowWidth != 800' in launcher_smoke_tests
     and 'MacroQuickKeyRoute' not in macro_menu_ui
     and 'EditMacroQuickKeyPlan' not in macro_menu_ui
     and 'auto-potting' not in macro_menu_ui,

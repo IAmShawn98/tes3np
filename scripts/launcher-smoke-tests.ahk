@@ -540,7 +540,7 @@ CheckCrashRecoveryProfiles()
         || NativeMacroPanelText("bad" Chr(10) "value", 120)
         || NativeMacroPanelText("too long", 4)
         || !CheckNativeMacroPanelProtocol()
-        || !CheckNativeMacroStatusSpacing() || !CheckNativeMacroEventGrid()
+        || !CheckNativeMacroStatusSpacing() || !CheckNativeMacroEventGrid() || !CheckNativeMacroCustomActions()
         ExitApp(222)
     disabled := NewCharacterProfile()
     record := NewTrackedGameSession(disabled)
@@ -4599,7 +4599,8 @@ CheckNativeMacroPanelProtocol()
         IniWrite("Slots", folder "\panel.ini", "Field2", "Label")
         spec := ReadNativeMacroPanelSpec(folder)
         if !IsObject(spec) || spec.Fields.Length != 2 || spec.Fields[1].Id != "key"
-            || spec.ExtraAction != "Advanced"
+            || spec.ExtraAction != "Advanced" || spec.WindowTitle != "Macro" || spec.WindowWidth != 680
+            || !spec.LegacyActions || spec.Actions.Length != 3 || spec.Actions[2].Caption != "Advanced"
             return false
         if spec.Intro.Heading != "" || spec.Intro.Paragraphs.Length
             return false
@@ -4783,6 +4784,83 @@ CheckNativeMacroStatusSpacing()
         return false
     finally
         fixtureGui.Destroy()
+}
+
+CheckNativeMacroCustomActions()
+{
+    folder := A_Temp "\tes3np-actions-check-" NewLauncherFileId()
+    try
+    {
+        DirCreate(folder)
+        IniWrite("1", folder "\macro.ini", "Macro", "PanelProtocol")
+        path := folder "\panel.ini"
+        IniWrite("1", path, "Panel", "Fields")
+        IniWrite("value", path, "Field1", "Id")
+        IniWrite("Value", path, "Field1", "Label")
+        IniWrite("800", path, "Panel", "WindowWidth")
+        IniWrite("Palette tools", path, "Panel", "WindowTitle")
+        IniWrite("Choose a color", path, "Panel", "WindowHeading")
+        IniWrite("4", path, "Panel", "Buttons")
+        for index, entry in [{Id: "preview", Caption: "Preview", Action: "command"},
+            {Id: "apply", Caption: "Apply", Action: "save"}, {Id: "clear", Caption: "Clear", Action: "command"},
+            {Id: "done", Caption: "Done", Action: "close"}]
+        {
+            section := "Button" index
+            IniWrite(entry.Id, path, section, "Id")
+            IniWrite(entry.Caption, path, section, "Caption")
+            IniWrite(entry.Action, path, section, "Action")
+        }
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || spec.LegacyActions || spec.WindowWidth != 800
+            || spec.WindowTitle != "Palette tools" || spec.WindowHeading != "Choose a color"
+            || spec.Actions.Length != 4 || spec.Actions[1].Id != "preview" || spec.Actions[4].Action != "close"
+            return false
+        for width in [544, 624, 744, 844]
+            for count in [1, 2, 3, 4, 5, 6]
+                for minWidth in [80, 240, 450]
+                {
+                    plan := NativeMacroPanelActionPlan(count, width, minWidth, 44)
+                    if plan.Positions.Length != count
+                        return false
+                    for index, position in plan.Positions
+                    {
+                        if position.X < 28 || position.X + position.Width > 28 + width
+                            || position.Y < 0 || position.Y + position.Height > plan.Height
+                            || position.Width < Min(width, minWidth)
+                            return false
+                        for otherIndex, other in plan.Positions
+                            if otherIndex < index && position.X < other.X + other.Width
+                                && position.X + position.Width > other.X && position.Y < other.Y + other.Height
+                                && position.Y + position.Height > other.Y
+                                return false
+                    }
+                }
+        legacy := NativeMacroPanelActionPlan(2, 624, 80, 44, true)
+        if legacy.Positions[1].X != 28 || legacy.Positions[2].X != 456 || legacy.Height != 44
+            return false
+        IniWrite("599", path, "Panel", "WindowWidth")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("800", path, "Panel", "WindowWidth")
+        IniWrite("preview", path, "Button2", "Id")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("apply", path, "Button2", "Id")
+        IniWrite("launch", path, "Button2", "Action")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("save", path, "Button2", "Action")
+        IniWrite("Old action", path, "Panel", "ExtraAction")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniDelete(path, "Panel", "ExtraAction")
+        IniWrite("7", path, "Panel", "Buttons")
+        return !IsObject(ReadNativeMacroPanelSpec(folder))
+    }
+    catch
+        return false
+    finally
+        try DirDelete(folder, true)
 }
 
 CheckNativeMacroEventGrid()
