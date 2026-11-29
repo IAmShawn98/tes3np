@@ -68,13 +68,20 @@ CreateGoldNativePrompt(owner, title, width, height)
 
 AddGoldPromptCopy(panel, x, y, width, reservedHeight, text, centered := false)
 {
-    alignment := centered ? " Center" : ""
-    label := panel.Add("Text", "x" x " y" y " w" width " BackgroundTrans +Wrap" alignment, text)
+    return AddGoldPromptCopyControl(panel, x, y, width, reservedHeight, text, centered).ExtraHeight
+}
+
+AddGoldPromptCopyControl(panel, x, y, width, reservedHeight, text, centered := false)
+{
+    ; Select the text alignment explicitly before measuring wrapped copy.
+    options := "x" x " y" y " w" width " BackgroundTrans +Wrap"
+    label := centered ? panel.Add("Text", options " Center", text)
+        : panel.Add("Text", options " Left", text)
     label.GetPos(, , , &measuredHeight)
     ; Leave a little room for independent font and control rounding when scaled.
     height := Max(reservedHeight, measuredHeight + 4)
     label.Move(, , , height)
-    return height - reservedHeight
+    return {Control: label, ExtraHeight: height - reservedHeight}
 }
 
 GrowGoldNativePrompt(panel, extraHeight)

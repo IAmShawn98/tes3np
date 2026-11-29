@@ -2463,7 +2463,9 @@ expect(
     and 'CheckNativeMacroBody()' in launcher_smoke_tests
     and 'if field.DetailSample != ""' in macro_menu_ui
     and 'y += height + 11' in macro_menu_ui
-    and 'return centeredFound && defaultFound' in launcher_smoke_tests
+    and 'centerType != 1 || (leftType != 0 && leftType != 12)' in launcher_smoke_tests
+    and 'AddGoldPromptCopyControl(fixtureGui, 8, 8, 184, 20, "Centered copy", true)' in launcher_smoke_tests
+    and 'Get-Content -LiteralPath $macroCheckReceipt -Raw -Encoding UTF8' in windows_build
     and 'CheckNativeMacroCopyAlignment()' in launcher_smoke_tests
     and 'CheckMacroRegressionFixtures()' in launcher_smoke_tests
     and "'--check-macro-regressions'" in windows_build

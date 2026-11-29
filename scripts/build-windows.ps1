@@ -592,10 +592,15 @@ RunLauncherChecks(A_Args)
     $compileCode = Invoke-BuildProcess $compiler $arguments 'Current branch tes3np compilation' 120000
     if ($compileCode -ne 0 -or !(Test-Path $executable)) { throw 'Launcher compilation failed.' }
     Step 'Starting compiled launcher --check (30 second timeout)'
-    $check = Start-Process $executable -ArgumentList '--check' -PassThru
+    $macroCheckReceipt = Join-Path $buildRoot 'compiled-macro-check.txt'
+    $checkArguments = '--check "' + $macroCheckReceipt + '"'
+    $check = Start-Process $executable -ArgumentList $checkArguments -PassThru
     if (!$check.WaitForExit(30000)) { try { $check.Kill() } catch {}; throw 'Compiled launcher validation timed out after 30 seconds.' }
     Step "Compiled launcher --check exited with code $($check.ExitCode)"
     if ($check.ExitCode -ne 0) {
+        if (Test-Path -LiteralPath $macroCheckReceipt -PathType Leaf) {
+            Write-Host (Get-Content -LiteralPath $macroCheckReceipt -Raw -Encoding UTF8)
+        }
         $detail = $launcherCheckNames[[int]$check.ExitCode]
         if (!$detail) { $detail = 'Unknown check' }
         throw "Compiled launcher validation failed: $detail (exit $($check.ExitCode))."

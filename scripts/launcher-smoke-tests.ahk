@@ -4753,29 +4753,48 @@ CheckNativeMacroPanelProtocol()
         try DirDelete(folder, true)
 }
 
+WriteMacroCopyCheckFailure(detail)
+{
+    detail := "Native macro copy alignment: " detail Chr(10)
+    try FileAppend(detail, "**")
+    if A_Args.Length >= 2 && (A_Args[1] = "--check" || A_Args[1] = "--check-macro-regressions")
+        try FileAppend(detail, A_Args[2], "UTF-8-RAW")
+    return false
+}
+
 CheckNativeMacroCopyAlignment()
 {
     fixtureGui := Gui("-DPIScale")
+    stage := "font"
     try
     {
         SetAccessibleTextFont(fixtureGui, "s10 Norm", LauncherThemeFont())
-        AddGoldPromptCopy(fixtureGui, 8, 0, 184, 20, "Centered copy", true)
-        AddGoldPromptCopy(fixtureGui, 8, 0, 184, 20, "Default copy")
-        centeredFound := false, defaultFound := false
-        for control in fixtureGui
-        {
-            if control.Text = "Centered copy"
-                centeredFound := (DllCall("user32\GetWindowLongW", "Ptr", control.Hwnd, "Int", -16, "Int") & 0x1F) = 1
-            else if control.Text = "Default copy"
-            {
-                style := DllCall("user32\GetWindowLongW", "Ptr", control.Hwnd, "Int", -16, "Int") & 0x1F
-                defaultFound := style = 0 || style = 12
-            }
-        }
-        return centeredFound && defaultFound
+        stage := "create centered copy"
+        centered := AddGoldPromptCopyControl(fixtureGui, 8, 8, 184, 20, "Centered copy", true)
+        stage := "create default copy"
+        ordinary := AddGoldPromptCopyControl(fixtureGui, 8, 80, 184, 20, "Default copy")
+        stage := "read native styles"
+        centerStyle := DllCall("user32\GetWindowLongW", "Ptr", centered.Control.Hwnd, "Int", -16, "UInt")
+        leftStyle := DllCall("user32\GetWindowLongW", "Ptr", ordinary.Control.Hwnd, "Int", -16, "UInt")
+        centerType := centerStyle & 0x1F
+        leftType := leftStyle & 0x1F
+        stage := "measure actual controls"
+        centered.Control.GetPos(, , , &centerHeight)
+        ordinary.Control.GetPos(, , , &leftHeight)
+        if centerType != 1 || (leftType != 0 && leftType != 12)
+            || centerHeight != 20 + centered.ExtraHeight || leftHeight != 20 + ordinary.ExtraHeight
+            return WriteMacroCopyCheckFailure("center style=" Format("0x{:08X}", centerStyle)
+                ", default style=" Format("0x{:08X}", leftStyle)
+                ", centered height=" centerHeight ", default height=" leftHeight
+                ", centered extra=" centered.ExtraHeight ", default extra=" ordinary.ExtraHeight
+                ", compiled=" A_IsCompiled)
+        stage := "read synthetic captions"
+        if centered.Control.Text != "Centered copy" || ordinary.Control.Text != "Default copy"
+            return WriteMacroCopyCheckFailure("synthetic captions did not match; compiled=" A_IsCompiled)
+        return true
     }
-    catch
-        return false
+    catch Error as err
+        return WriteMacroCopyCheckFailure("stage=" stage ", error type=" Type(err) ", compiled=" A_IsCompiled)
     finally
         fixtureGui.Destroy()
 }
