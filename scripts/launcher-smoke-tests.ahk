@@ -2806,9 +2806,12 @@ CheckExtremeDisplayFrameCoverage()
         right := Max(testcase.X + testcase.Width, testcase.Target.X + testcase.Target.Width)
         bottom := Max(testcase.Y + testcase.Height, testcase.Target.Y + testcase.Target.Height)
         width := right - left, height := bottom - top
-        backdrop := Gui("-Caption -Border -DPIScale +ToolWindow")
+        ; These disposable fixtures must be unobstructed for a real desktop
+        ; BitBlt test. Keep their z-order isolated from other desktop windows
+        ; without activating either fixture or modifying production windows.
+        backdrop := Gui("-Caption -Border -DPIScale +ToolWindow +AlwaysOnTop +E0x08000000")
         backdrop.BackColor := "426B93" ; distinct nonblack real-screen area
-        source := Gui("-Caption -Border -DPIScale +ToolWindow")
+        source := Gui("-Caption -Border -DPIScale +ToolWindow +AlwaysOnTop +E0x08000000 +Owner" backdrop.Hwnd)
         source.BackColor := "946734"
         frame := 0
         memoryDC := 0, sourceDC := 0, oldBitmap := 0
@@ -2823,20 +2826,30 @@ CheckExtremeDisplayFrameCoverage()
             ; while the desktop compositor still presents its prior pixels.
             ; Wait briefly in this TEST ONLY until the fixture itself appears
             ; in the screen DC, then let the desktop composition settle.
-            readyPixel := 0xFFFFFFFF
-            Loop 20
+            readyPixel := 0xFFFFFFFF, backdropPixel := 0xFFFFFFFF
+            Loop 80
             {
                 probeDC := DllCall("GetDC", "Ptr", 0, "Ptr")
-                readyPixel := DllCall("GetPixel", "Ptr", probeDC,
-                    "Int", testcase.X + 15, "Int", testcase.Y + 15, "UInt")
-                DllCall("ReleaseDC", "Ptr", 0, "Ptr", probeDC)
-                if readyPixel = 0x346794
+                if !probeDC
+                    throw OSError()
+                try
+                {
+                    readyPixel := DllCall("GetPixel", "Ptr", probeDC,
+                        "Int", testcase.X + 15, "Int", testcase.Y + 15, "UInt")
+                    if testcase.Expanded
+                        backdropPixel := DllCall("GetPixel", "Ptr", probeDC,
+                            "Int", left + 15, "Int", top + 15, "UInt")
+                }
+                finally DllCall("ReleaseDC", "Ptr", 0, "Ptr", probeDC)
+                if readyPixel = 0x346794 && (!testcase.Expanded || backdropPixel = 0x936B42)
                     break
                 Sleep(25)
             }
-            if readyPixel != 0x346794
-                throw Error("Synthetic source never appeared in desktop pixels ("
-                    Format("0x{:06X}", readyPixel) ").")
+            if readyPixel != 0x346794 || (testcase.Expanded && backdropPixel != 0x936B42)
+                throw Error("Synthetic desktop fixture not visible. Source="
+                    Format("0x{:06X}", readyPixel)
+                    (testcase.Expanded ? " backdrop=" Format("0x{:06X}", backdropPixel) : "")
+                    ". Keep the desktop unlocked and unobstructed.")
             Sleep(80) ; compositor readiness of synthetic fixture only
             frame := CaptureInterfaceFrame(source, false, testcase.Target)
             if !IsObject(frame) || !IsObject(frame.Gui) || !frame.Bitmap
