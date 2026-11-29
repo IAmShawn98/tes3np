@@ -4676,18 +4676,18 @@ CheckNativeMacroPanelProtocol()
 ; Real native text measurement; hidden fixture leaves no window or data behind.
 CheckNativeMacroStatusSpacing()
 {
-    gui := Gui("-DPIScale")
+    fixtureGui := Gui("-DPIScale")
     try
     {
-        gui.NativePromptHeight := 200
-        gui.NativePromptBackground := gui.Add("Text", "x2 y2 w196 h196")
-        SetAccessibleTextFont(gui, "s11 Norm", LauncherThemeFont())
-        status := gui.Add("Text", "x8 y10 w184 BackgroundTrans +Wrap", "Waiting")
+        fixtureGui.NativePromptHeight := 200
+        fixtureGui.NativePromptBackground := fixtureGui.Add("Text", "x2 y2 w196 h196")
+        SetAccessibleTextFont(fixtureGui, "s11 Norm", LauncherThemeFont())
+        status := fixtureGui.Add("Text", "x8 y10 w184 BackgroundTrans +Wrap", "Waiting")
         shortHeight := NativeMacroStatusHeight(status, "Waiting")
         status.Move(, , , shortHeight)
-        body := gui.Add("Edit", "x8 y" (10 + shortHeight + 12) " w184 h26", "unsaved")
+        body := fixtureGui.Add("Edit", "x8 y" (10 + shortHeight + 12) " w184 h26", "unsaved")
         body.GetPos(, &startY)
-        panel := {Gui: gui, Status: status, Body: [body]}
+        panel := {Gui: fixtureGui, Status: status, Body: [body]}
         longStatus := "Waiting for the assigned character session to recover after the server restarts."
         longHeight := NativeMacroStatusHeight(status, longStatus)
         if longHeight <= shortHeight
@@ -4695,17 +4695,17 @@ CheckNativeMacroStatusSpacing()
         UpdateNativeMacroPanelStatus(panel, longStatus)
         body.GetPos(, &expandedY)
         if expandedY != startY + longHeight - shortHeight || body.Value != "unsaved"
-            || gui.NativePromptHeight != 200 + longHeight - shortHeight
+            || fixtureGui.NativePromptHeight != 200 + longHeight - shortHeight
             return false
         UpdateNativeMacroPanelStatus(panel, "Waiting")
         body.GetPos(, &restoredY)
         status.GetPos(, , , &restoredHeight)
-        gui.NativePromptBackground.GetPos(, , , &backgroundHeight)
+        fixtureGui.NativePromptBackground.GetPos(, , , &backgroundHeight)
         return restoredY = startY && restoredHeight = shortHeight
-            && backgroundHeight = 196 && gui.NativePromptHeight = 200 && body.Value = "unsaved"
+            && backgroundHeight = 196 && fixtureGui.NativePromptHeight = 200 && body.Value = "unsaved"
     }
     catch
         return false
     finally
-        gui.Destroy()
+        fixtureGui.Destroy()
 }
