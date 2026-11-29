@@ -1632,8 +1632,12 @@ ReadNativeMacroPanelSpec(folder)
                     return 0
                 choices := IniRead(path, section, "Choices", "")
                 limit := IniRead(path, section, "MaxSelections", "")
-                if !RegExMatch(choices, "^[1-9A-Z](,[1-9A-Z]){0,8}$") || !RegExMatch(limit, "^[1-3]$")
+                if !RegExMatch(choices, "^[0-9A-Z](,[0-9A-Z]){0,9}$") || !RegExMatch(limit, "^[1-3]$")
                     return 0
+                style := IniRead(path, section, "Style", "buttons")
+                if style != "buttons" && (style != "quick-keys" || choices != "1,2,3,4,5,6,7,8,9,0")
+                    return 0
+                field.Style := style
                 field.Choices := StrSplit(choices, ",")
                 field.Limit := limit + 0
                 unique := Map()
@@ -1743,7 +1747,7 @@ ReadNativeMacroPanelView(link)
 ParseNativeMacroChoices(field, value)
 {
     selected := []
-    if value = ""
+    if value == ""
         return selected
     seen := Map()
     for token in StrSplit(value, ",")
@@ -1765,7 +1769,7 @@ NativeMacroChoicesText(selected)
 {
     value := ""
     for choice in selected
-        value .= (value = "" ? "" : ", ") choice
+        value .= (value == "" ? "" : ", ") choice
     return value
 }
 
@@ -1798,8 +1802,19 @@ NativeMacroChoiceGridPlan(count, minWidth, buttonHeight)
     return {Columns: columns, Width: width, Height: Ceil(count / columns) * (buttonHeight + 6) + 4}
 }
 
+NativeMacroQuickKeyGridPlan(minSize)
+{
+    ; The ten digit keys use the in-game 1–5 / 6–0 ordering.
+    ; The right column is 312 pixels wide; keep a measured square hit target.
+    columns := Max(1, Min(5, Floor(318 / (minSize + 6))))
+    size := Floor((312 - (columns - 1) * 6) / columns)
+    return {Columns: columns, Width: size, CellHeight: size,
+        Height: Ceil(10 / columns) * (size + 6) + 4}
+}
+
 RefreshNativeMacroPicker(picker, enabled)
 {
+    global ButtonFaces
     selected := ParseNativeMacroChoices(picker.Field, picker.Edit.Value)
     if !IsObject(selected)
         selected := []
@@ -1809,15 +1824,31 @@ RefreshNativeMacroPicker(picker, enabled)
         for index, option in selected
             if option == choice
                 position := index
-        caption := choice (position ? " (" position ")" : "")
+        quick := picker.Field.Style = "quick-keys"
+        caption := quick ? choice : choice (position ? " (" position ")" : "")
+        changed := false
         if button.Text != caption
         {
             button.Text := caption
-            DllCall("InvalidateRect", "Ptr", button.Hwnd, "Ptr", 0, "Int", 0)
+            changed := true
+        }
+        if quick && ButtonFaces.Has(button.Hwnd)
+        {
+            face := ButtonFaces[button.Hwnd]
+            if face.QuickKeySelected != !!position
+            {
+                face.QuickKeySelected := !!position
+                changed := true
+            }
         }
         allowed := enabled && (position || selected.Length < picker.Field.Limit)
         if button.Enabled != !!allowed
+        {
             button.Enabled := !!allowed
+            changed := true
+        }
+        if changed
+            DllCall("InvalidateRect", "Ptr", button.Hwnd, "Ptr", 0, "Int", 0)
     }
 }
 
@@ -1898,7 +1929,7 @@ UpdateNativeMacroPanelStatus(panel, caption)
 
 OpenNativeMacroPanel(item, link)
 {
-    global NativeMacroPanel, CharacterPage, LauncherGui
+    global NativeMacroPanel, CharacterPage, LauncherGui, ButtonFaces
     if !MacroSessionLinkAlive(link)
         return
     CloseNativeMacroPanel()
@@ -1932,18 +1963,31 @@ OpenNativeMacroPanel(item, link)
             y += height + 10
             if field.Kind = "ordered-choice"
             {
-                buttons := Map(), buttonHeight := 34, minWidth := 72
+                quick := field.Style = "quick-keys"
+                buttons := Map(), buttonHeight := 34, minWidth := quick ? 40 : 72
                 for choice in field.Choices
                 {
                     button := AddStyledButton(panel, 340, y, 100, 34, choice,
                         ToggleNativeMacroChoice.Bind(field.Id, choice))
-                    extent := MeasureAccessibleSingleLineText(button, choice " (" field.Limit ")")
-                    minWidth := Max(minWidth, extent.Width + 20)
+                    if quick
+                    {
+                        ButtonFaces[button.Hwnd].QuickKeySlot := true
+                        ButtonFaces[button.Hwnd].QuickKeySelected := false
+                        ButtonFaces[button.Hwnd].NoAccessibleDownfit := true
+                    }
+                    extent := MeasureAccessibleSingleLineText(button, quick ? choice : choice " (" field.Limit ")")
+                    minWidth := Max(minWidth, extent.Width + (quick ? 12 : 20))
                     buttonHeight := Max(buttonHeight, extent.Height + 12)
                     button.Enabled := false
                     buttons[choice] := button
                 }
-                grid := NativeMacroChoiceGridPlan(field.Choices.Length, minWidth, buttonHeight)
+                if quick
+                {
+                    grid := NativeMacroQuickKeyGridPlan(Max(minWidth, buttonHeight))
+                    buttonHeight := grid.CellHeight
+                }
+                else
+                    grid := NativeMacroChoiceGridPlan(field.Choices.Length, minWidth, buttonHeight)
                 for index, choice in field.Choices
                     MoveStyledButton(buttons[choice], 340 + Mod(index - 1, grid.Columns) * (grid.Width + 6),
                         y + ((index - 1) // grid.Columns) * (buttonHeight + 6), grid.Width, buttonHeight)

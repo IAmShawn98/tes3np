@@ -4669,6 +4669,43 @@ CheckNativeMacroPanelProtocol()
         IniWrite("3, 3", path, "Values", "slots")
         if IsObject(ReadNativeMacroPanelView(link))
             return false
+        ; Older manifests retain their button appearance and allowed choices.
+        if field.Style != "buttons"
+            return false
+        IniWrite("quick-keys", folder "\panel.ini", "Field2", "Style")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("1,2,3,4,5,6,7,8,9,0", folder "\panel.ini", "Field2", "Choices")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || spec.Fields[2].Style != "quick-keys"
+            || spec.Fields[2].Choices.Length != 10 || spec.Fields[2].Choices[10] != "0"
+            return false
+        field := spec.Fields[2]
+        grid := NativeMacroQuickKeyGridPlan(40)
+        if grid.Columns != 5 || grid.Width != grid.CellHeight
+            || grid.Columns * grid.Width + 24 > 312 || grid.Height != 2 * (grid.Width + 6) + 4
+            return false
+        value := ToggleNativeMacroChoiceValue(field, "", "0")
+        if value != "0" || ToggleNativeMacroChoiceValue(field, value, "0") != ""
+            return false
+        value := ToggleNativeMacroChoiceValue(field, value, "3")
+        value := ToggleNativeMacroChoiceValue(field, value, "7")
+        if value != "0, 3, 7" || ToggleNativeMacroChoiceValue(field, value, "9") != value
+            || ToggleNativeMacroChoiceValue(field, value, "3") != "0, 7"
+            || IsObject(ParseNativeMacroChoices(field, "0, 0"))
+            return false
+        link.PanelSpec := spec
+        IniWrite("0", path, "Values", "slots")
+        view := ReadNativeMacroPanelView(link)
+        if !IsObject(view) || view.Values["slots"] != "0"
+            return false
+        IniWrite("3, 0, 7", path, "Values", "slots")
+        if !IsObject(ReadNativeMacroPanelView(link))
+            return false
+        IniWrite("3, 7, 0", path, "Values", "slots")
+        if !IsObject(ReadNativeMacroPanelView(link))
+            return false
+        IniDelete(folder "\panel.ini", "Field2", "Style")
         IniWrite("1,1", folder "\panel.ini", "Field2", "Choices")
         if IsObject(ReadNativeMacroPanelSpec(folder))
             return false

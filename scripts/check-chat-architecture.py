@@ -2455,7 +2455,11 @@ expect(
     and 'statusHeight := NativeMacroStatusHeight(status, initialStatus)' in macro_menu_ui
     and 'y += statusHeight + 12' in macro_menu_ui
     and 'UpdateNativeMacroPanelStatus(panel, view.Status)' in macro_menu_ui
-    and 'CheckNativeMacroStatusSpacing()' in launcher_smoke_tests,
+    and 'CheckNativeMacroStatusSpacing()' in launcher_smoke_tests
+    and 'NativeMacroQuickKeyGridPlan(Max(minWidth, buttonHeight))' in macro_menu_ui
+    and 'ButtonFaces[button.Hwnd].QuickKeySlot := true' in macro_menu_ui
+    and 'spec.Fields[2].Choices[10] != "0"' in launcher_smoke_tests
+    and 'ToggleNativeMacroChoiceValue(field, "", "0")' in launcher_smoke_tests,
 )
 
 login_progress = (ROOT / "src" / "ui" / "login-progress.ahk").read_text(encoding="utf-8-sig")
