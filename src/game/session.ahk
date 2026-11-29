@@ -169,11 +169,10 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
                     superseded.Push(pending)
             for pending in superseded
                 CancelQueuedGameRecovery(pending)
-            if profile.AutoReconnect || IsObject(macroClaim)
-            {
-                record := NewTrackedGameSession(profile)
-                AttachWaitingMacroSession(record, macroClaim)
-            }
+            ; Retain a lifetime record for every saved-character launch.
+            ; Recovery credentials remain restricted to enabled profiles.
+            record := NewTrackedGameSession(profile)
+            AttachWaitingMacroSession(record, macroClaim)
         }
         if IsObject(record)
             SetTrackedGameState(record, "LoggingIn")
@@ -332,7 +331,8 @@ ReadTES3MPExitCode(handle)
 ; A macro sees only the opaque lifetime of this record, never the saved profile.
 NewTrackedGameSession(profile)
 {
-    return {Profile: profile.AutoReconnect ? profile : 0, Link: 0, State: "LoggingIn", PID: 0, HWND: 0, Handle: 0,
+    return {Profile: profile.AutoReconnect ? profile : 0, CharacterLabel: SubStr(profile.Name, 1, 100),
+        Link: 0, State: "LoggingIn", PID: 0, HWND: 0, Handle: 0,
         Birth: 0, AllowRecovery: !!profile.AutoReconnect, RecoveryCause: "", Attempts: 0, Due: 0,
         ReadyAt: 0, NextProbe: 0, PreflightUntil: 0}
 }

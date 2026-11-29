@@ -532,6 +532,8 @@ CheckMacroRegressionFixtures()
         ExitApp(246)
     if !CheckNativeMacroBody()
         ExitApp(247)
+    if !CheckNativeMacroExistingChoices()
+        ExitApp(253)
 }
 
 CheckCrashRecoveryProfiles()
@@ -5139,4 +5141,68 @@ CheckNativeMacroInputReadability()
         if IsObject(fixtureGui)
             try DestroyScaledMenu(fixtureGui)
     }
+}
+
+
+CheckNativeMacroExistingChoices()
+{
+    folder := A_Temp "\tes3np-existing-choice-check-" NewLauncherFileId()
+    try
+    {
+        DirCreate(folder)
+        manifest := folder "\macro.ini"
+        path := folder "\panel.ini"
+        spec := ReadNativeMacroExistingSpec(folder)
+        if !IsObject(spec) || spec.Enabled
+            return false
+        IniWrite("1", manifest, "Macro", "PanelProtocol")
+        IniWrite("1", manifest, "Macro", "ExistingSessionProtocol")
+        IniWrite("Select an existing session action.", path, "ExistingSession", "Heading")
+        IniWrite("2", path, "ExistingSession", "Choices")
+        IniWrite("begin", path, "ExistingChoice1", "Id")
+        IniWrite("Begin", path, "ExistingChoice1", "Caption")
+        IniWrite("Use this session.", path, "ExistingChoice1", "Description")
+        IniWrite("attach", path, "ExistingChoice1", "Action")
+        IniWrite("defer", path, "ExistingChoice2", "Id")
+        IniWrite("Defer", path, "ExistingChoice2", "Caption")
+        IniWrite("idle", path, "ExistingChoice2", "Action")
+        spec := ReadNativeMacroExistingSpec(folder)
+        if !IsObject(spec) || !spec.Enabled || spec.Choices.Length != 2
+            || spec.Choices[1].Id != "begin" || spec.Choices[2].Action != "idle"
+            return false
+        IniWrite("begin", path, "ExistingChoice2", "Id")
+        if IsObject(ReadNativeMacroExistingSpec(folder))
+            return false
+        IniWrite("defer", path, "ExistingChoice2", "Id")
+        IniWrite("launch", path, "ExistingChoice2", "Action")
+        if IsObject(ReadNativeMacroExistingSpec(folder))
+            return false
+        IniWrite("idle", path, "ExistingChoice2", "Action")
+        IniWrite("idle", path, "ExistingChoice1", "Action")
+        if IsObject(ReadNativeMacroExistingSpec(folder))
+            return false
+        profile := NewCharacterProfile()
+        record := NewTrackedGameSession(profile)
+        record.State := "Ready", record.Handle := 100, record.PID := 200, record.HWND := 300, record.Birth := 400
+        claim := {Record: record, Handle: 100, PID: 200, HWND: 300, Birth: 400}
+        if !MacroExistingClaimMatches(record, claim) || record.AllowRecovery || IsObject(record.Profile)
+            return false
+        record.Birth := 401
+        if MacroExistingClaimMatches(record, claim)
+            return false
+        record.Birth := 400, record.Link := {}
+        if MacroExistingClaimMatches(record, claim)
+            return false
+        record.Link := 0, record.State := "Recovering"
+        if MacroExistingClaimMatches(record, claim)
+            return false
+        record.State := "Ready", record.HWND := 301
+        if MacroExistingClaimMatches(record, claim)
+            return false
+        return MacroSessionPayload({Record: 0, State: "Stopped", Serial: 1}) = "1|1|Stopped|0|0|0"
+    }
+    catch
+        return false
+    finally
+        try DirDelete(folder, true)
 }

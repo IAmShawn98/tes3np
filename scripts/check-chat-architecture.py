@@ -2515,6 +2515,23 @@ expect(
     and 'auto-potting' not in macro_menu_ui,
 )
 
+expect(
+    "Existing-session macro choices are extension-declared and lifetime-bound",
+    'ReadNativeMacroExistingSpec(macro.Folder)' in macro_menu_ui
+    and 'ExistingSessionProtocol' in macro_menu_ui
+    and 'MacroExistingClaimAvailable(choice.Claim)' in macro_menu_ui
+    and 'record.Birth = claim.Birth' in macro_menu_ui
+    and 'ProcessCreationStamp(claim.Handle) = claim.Birth' in macro_menu_ui
+    and 'FindGameWindow(claim.PID) = claim.HWND' in macro_menu_ui
+    and 'record.Link := link' in macro_menu_ui
+    and 'link.IdleOnly := true' in macro_menu_ui
+    and 'request.Action = "arm" && !idleOnly' in macro_menu_ui
+    and '--tes3np-existing-v1' in macro_menu_ui
+    and 'CheckNativeMacroExistingChoices()' in launcher_smoke_tests
+    and 'CharacterLabel: SubStr(profile.Name, 1, 100)' in session
+    and 'if profile.AutoReconnect || IsObject(macroClaim)' not in session,
+)
+
 login_progress = (ROOT / "src" / "ui" / "login-progress.ahk").read_text(encoding="utf-8-sig")
 login_cleanup = section_between(login_progress, "UpdateGameLoginProgress(*)", "\n}")
 session_stop = section_between(session, "StopClient(*)", "\nFindGameWindow(")

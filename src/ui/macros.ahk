@@ -1372,6 +1372,9 @@ AcceptMacroScript(chooser, list, scripts, result, *)
 RunSelectedMacro(*)
 {
     global MacroItems, MacroList, MacroImport
+    static launching := false
+    if launching
+        return
     row := MacroList.GetNext()
     if !row || row > MacroItems.Length || IsObject(MacroImport)
         return
@@ -1399,6 +1402,7 @@ RunSelectedMacro(*)
     if MsgBox("Run " macro.Name "? This tool executes code on your computer. Only run files you trust.", "Run macro / app", 0x124) != "Yes"
         return
     sessionAware := false
+    launching := true
     try
     {
         if macro.Kind = "App"
@@ -1421,7 +1425,11 @@ RunSelectedMacro(*)
             if IniRead(macro.Folder "\macro.ini", "Macro", "SessionProtocol", "") = "1"
             {
                 sessionAware := true
-                StartSessionAwareMacro(interpreter, entry, directory, &pid, ReadNativeMacroPanelSpec(macro.Folder))
+                existingSpec := ReadNativeMacroExistingSpec(macro.Folder)
+                if !IsObject(existingSpec)
+                    throw Error("Invalid existing-session manifest")
+                if !StartSessionAwareMacro(interpreter, entry, directory, &pid, ReadNativeMacroPanelSpec(macro.Folder), existingSpec, macro)
+                    return
             }
             else
                 Run('"' interpreter '" "' entry '"', directory, , &pid)
@@ -1462,6 +1470,7 @@ RunSelectedMacro(*)
             : "Could not run this tool. Check its installation.",
             "Run macro / app", "Icon!")
     }
+    finally launching := false
 }
 
 
@@ -1591,18 +1600,56 @@ ImportMacroScript(source)
 
 
 ; Generic optional session protocol. Ordinary macros receive no extra arguments.
-StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0)
+StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, existingSpec := 0, item := 0)
 {
-    global MacroSessionLinks
+    global MacroSessionLinks, MacroItems, MacroList
     PollMacroSessionLinks()
-    folder := A_Temp "\tes3np-macro-session-" NewLauncherFileId()
-    if FileExist(folder)
-        throw Error("Macro session directory already exists")
-    DirCreate(folder)
-    link := {Folder: folder, Handle: 0, Serial: 1, State: "Waiting", Record: 0, LastPayload: "",
-        PanelSpec: panelSpec, PanelSerial: 0}
+    choice := {Action: "waiting", Id: "", Claim: 0}
+    if IsObject(existingSpec) && existingSpec.Enabled
+    {
+        if !IsObject(panelSpec) || !IsObject(item)
+            throw Error("Existing-session choices require a valid native panel")
+        choice := ChooseExistingMacroSession(item, panelSpec, existingSpec)
+        if !IsObject(choice)
+            return false
+    }
+    ; Revalidate the selected package and exact process after the prompt.
+    previousCritical := Critical("On")
+    link := 0
     try
     {
+        if IsObject(item)
+        {
+            selected := MacroList.GetNext()
+            if !selected || selected > MacroItems.Length || MacroItems[selected] != item
+                return false
+            RefreshMacroSourceChange(item)
+            if item.SourceChanged || MacroProcessRunning(item) || !ValidMacroEntry(item.Folder, item.Entry)
+                return false
+        }
+        if choice.Action = "attach" && !MacroExistingClaimAvailable(choice.Claim)
+            return false
+        folder := A_Temp "\tes3np-macro-session-" NewLauncherFileId()
+        if FileExist(folder)
+            throw Error("Macro session directory already exists")
+        DirCreate(folder)
+        link := {Folder: folder, Handle: 0, Serial: 1, State: "Waiting", Record: 0, LastPayload: "",
+            PanelSpec: panelSpec, PanelSerial: 0, IdleOnly: false}
+        existingArg := ""
+        if choice.Action = "attach"
+        {
+            record := choice.Claim.Record
+            link.Record := record
+            record.Link := link
+            link.State := "Ready"
+            existingArg := " --tes3np-existing-v1 " choice.Id " " choice.Claim.Birth
+        }
+        else if choice.Action = "idle"
+        {
+            link.State := "Stopped"
+            link.IdleOnly := true
+            existingArg := " --tes3np-existing-v1 " choice.Id " 0"
+        }
         PublishMacroSessionLink(link)
         if link.LastPayload = ""
             throw Error("Macro session state could not be initialized")
@@ -1611,18 +1658,178 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0)
         if !birth
             throw Error("Launcher process identity unavailable")
         panelArg := IsObject(panelSpec) ? " --tes3np-panel-v1" : ""
-        Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg, directory, , &pid)
+        Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg existingArg, directory, , &pid)
         link.Handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", pid, "Ptr")
         if !link.Handle
             throw Error("Macro session process tracking unavailable")
         MacroSessionLinks[pid] := link
         SetTimer(PollMacroSessionLinks, 250)
+        return true
     }
     catch
     {
-        DisposeMacroSessionLink(link)
+        if IsObject(link)
+            DisposeMacroSessionLink(link)
         throw
     }
+    finally Critical(previousCritical)
+}
+
+; Optional existing-session choices are extension-defined.
+ReadNativeMacroExistingSpec(folder)
+{
+    try
+    {
+        version := IniRead(folder "\macro.ini", "Macro", "ExistingSessionProtocol", "")
+        if version = ""
+            return {Enabled: false}
+        if version != "1" || IniRead(folder "\macro.ini", "Macro", "PanelProtocol", "") != "1"
+            return 0
+        path := folder "\panel.ini"
+        if !FileExist(path) || FileGetSize(path) > 8192
+            return 0
+        heading := IniRead(path, "ExistingSession", "Heading", "")
+        count := IniRead(path, "ExistingSession", "Choices", "")
+        if heading = "" || !NativeMacroPanelText(heading, 280) || !RegExMatch(count, "^[1-6]\z")
+            return 0
+        choices := [], seen := Map(), attaches := 0
+        seen.CaseSense := "Off"
+        Loop count + 0
+        {
+            section := "ExistingChoice" A_Index
+            id := IniRead(path, section, "Id", "")
+            caption := IniRead(path, section, "Caption", "")
+            description := IniRead(path, section, "Description", "")
+            action := IniRead(path, section, "Action", "")
+            if !RegExMatch(id, "^[a-z][a-z0-9_]{0,23}\z") || seen.Has(id)
+                || caption = "" || !NativeMacroPanelText(caption, 32)
+                || !NativeMacroPanelText(description, 280) || (action != "attach" && action != "idle")
+                return 0
+            seen[id] := true
+            if action = "attach"
+                attaches += 1
+            choices.Push({Id: id, Caption: caption, Description: description, Action: action})
+        }
+        return attaches ? {Enabled: true, Heading: heading, Choices: choices} : 0
+    }
+    catch
+        return 0
+}
+
+MacroExistingClaimMatches(record, claim)
+{
+    return IsObject(record) && IsObject(claim) && record == claim.Record
+        && record.State = "Ready" && record.RecoveryCause = "" && !IsObject(record.Link)
+        && record.Handle && record.Handle = claim.Handle && record.PID && record.PID = claim.PID
+        && record.HWND && record.HWND = claim.HWND && record.Birth && record.Birth = claim.Birth
+}
+
+MacroExistingClaimAvailable(claim)
+{
+    global TES3NPCrashRecovery
+    if !IsObject(claim) || !MacroExistingClaimMatches(claim.Record, claim)
+        return false
+    record := claim.Record
+    return TES3NPCrashRecovery.Has(claim.Handle) && TES3NPCrashRecovery[claim.Handle] == record
+        && DllCall("WaitForSingleObject", "Ptr", claim.Handle, "UInt", 0, "UInt") = 258
+        && ProcessCreationStamp(claim.Handle) = claim.Birth
+        && DllCall("GetProcessId", "Ptr", claim.Handle, "UInt") = claim.PID
+        && FindGameWindow(claim.PID) = claim.HWND
+        && !DllCall("IsHungAppWindow", "Ptr", claim.HWND)
+}
+
+ChooseExistingMacroSession(item, panelSpec, spec)
+{
+    global TES3NPCrashRecovery
+    candidates := []
+    for handle, record in TES3NPCrashRecovery
+    {
+        claim := {Record: record, Handle: handle, PID: record.PID, HWND: record.HWND, Birth: record.Birth}
+        if MacroExistingClaimAvailable(claim)
+            candidates.Push(claim)
+    }
+    if !candidates.Length
+        return {Action: "waiting", Id: "", Claim: 0}
+    heading := panelSpec.WindowHeading = "" ? SubStr(item.Name, 1, 100) : panelSpec.WindowHeading
+    claim := candidates[1]
+    if candidates.Length > 1
+    {
+        targets := []
+        for candidate in candidates
+        {
+            name := SubStr(RegExReplace(candidate.Record.CharacterLabel, "[\x00-\x1F\x7F]", " "), 1, 32)
+            targets.Push({Caption: name = "" ? "Game session" : name,
+                Description: "Process " candidate.PID, Claim: candidate})
+        }
+        targets.Push({Caption: "Cancel", Description: "", Claim: 0})
+        target := ShowNativeMacroLaunchChoices(heading, "Select the game session to use.", targets, panelSpec.WindowWidth)
+        if !IsObject(target) || !IsObject(target.Claim)
+            return 0
+        claim := target.Claim
+    }
+    if !MacroExistingClaimAvailable(claim)
+        return 0
+    picked := ShowNativeMacroLaunchChoices(heading, spec.Heading, spec.Choices, panelSpec.WindowWidth)
+    if !IsObject(picked)
+        return 0
+    return {Action: picked.Action, Id: picked.Id, Claim: picked.Action = "attach" ? claim : 0}
+}
+
+ShowNativeMacroLaunchChoices(heading, message, choices, width)
+{
+    global CharacterPage, LauncherGui, ButtonFaces
+    panel := 0
+    result := {Value: 0, Closed: false}
+    try
+    {
+        owner := IsObject(CharacterPage) && DllCall("IsWindowVisible", "Ptr", CharacterPage.Hwnd)
+            ? CharacterPage.Hwnd : LauncherGui.Hwnd
+        panel := CreateGoldNativePrompt(owner, "tes3np - " heading, width, 400)
+        contentWidth := width - 56
+        y := 22
+        SetAccessibleTextFont(panel, "s17 Bold cC5A45C", LauncherThemeFont())
+        y += 34 + AddGoldPromptCopy(panel, 28, y, contentWidth, 34, heading, true) + 8
+        SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
+        y += 24 + AddGoldPromptCopy(panel, 28, y, contentWidth, 24, message, true) + 16
+        for choice in choices
+        {
+            button := AddStyledButton(panel, 28, y, contentWidth, 44, choice.Caption,
+                FinishNativeMacroLaunchChoice.Bind(panel, result, choice))
+            ButtonFaces[button.Hwnd].AccessibleWrappedButton := true
+            extent := MeasureAccessibleWrappedText(button, choice.Caption, contentWidth - 20)
+            height := Max(44, extent + 14)
+            MoveStyledButton(button, 28, y, contentWidth, height)
+            y += height + 6
+            if choice.Description != ""
+            {
+                SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+                y += 20 + AddGoldPromptCopy(panel, 28, y, contentWidth, 20, choice.Description, true)
+            }
+            y += 12
+        }
+        panel.NativePromptHeight := y + 12
+        panel.NativePromptBackground.Move(, , , panel.NativePromptHeight - 4)
+        panel.OnEvent("Escape", FinishNativeMacroLaunchChoice.Bind(panel, result, 0))
+        panel.OnEvent("Close", FinishNativeMacroLaunchChoice.Bind(panel, result, 0))
+        hwnd := panel.Hwnd
+        ShowGoldNativePrompt(panel)
+        WinWaitClose("ahk_id " hwnd)
+        return result.Value
+    }
+    finally
+    {
+        if IsObject(panel) && !result.Closed
+            try CloseGoldNativePrompt(panel)
+    }
+}
+
+FinishNativeMacroLaunchChoice(panel, result, choice, *)
+{
+    if result.Closed
+        return
+    result.Value := choice
+    result.Closed := true
+    CloseGoldNativePrompt(panel)
 }
 
 MacroSessionLinkAlive(link)
@@ -1783,7 +1990,8 @@ RefreshMacroSessionRequest(link)
             {
                 DetachMacroSessionLink(link)
                 link.Serial := request.Serial
-                link.State := request.Action = "arm" ? "Waiting" : "Stopped"
+                idleOnly := link.HasOwnProp("IdleOnly") && link.IdleOnly
+                link.State := request.Action = "arm" && !idleOnly ? "Waiting" : "Stopped"
             }
         }
     }
