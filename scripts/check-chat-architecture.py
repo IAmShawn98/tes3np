@@ -2447,7 +2447,11 @@ expect(
     and 'SetNativeMacroPanelFieldsEnabled(panel, false)' in macro_menu_ui
     and 'ToggleNativeMacroChoiceValue(field, value, "9") != value' in launcher_smoke_tests
     and 'NativeMacroChoiceGridPlan(field.Choices.Length, minWidth, buttonHeight)' in macro_menu_ui
-    and 'NativeMacroChoiceGridPlan(9, minWidth, 34)' in launcher_smoke_tests,
+    and 'NativeMacroChoiceGridPlan(9, minWidth, 34)' in launcher_smoke_tests
+    and 'intro := ReadNativeMacroPanelIntro(path)' in macro_menu_ui
+    and 'y := AddNativeMacroPanelIntro(panel, link.PanelSpec.Intro, y)' in macro_menu_ui
+    and 'AddGoldPromptCopy(panel, 28, y, 624, 20, copy)' in macro_menu_ui
+    and 'spec.Intro.Paragraphs.Length != 2' in launcher_smoke_tests,
 )
 
 login_progress = (ROOT / "src" / "ui" / "login-progress.ahk").read_text(encoding="utf-8-sig")

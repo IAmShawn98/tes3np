@@ -4584,6 +4584,26 @@ CheckNativeMacroPanelProtocol()
         if !IsObject(spec) || spec.Fields.Length != 2 || spec.Fields[1].Id != "key"
             || spec.ExtraAction != "Advanced"
             return false
+        if spec.Intro.Heading != "" || spec.Intro.Paragraphs.Length
+            return false
+        introPath := folder "\panel.ini"
+        IniWrite("Instructions", introPath, "Intro", "Heading")
+        IniWrite("2", introPath, "Intro", "Paragraphs")
+        IniWrite("First paragraph.", introPath, "Intro", "Paragraph1")
+        IniWrite("Second paragraph.", introPath, "Intro", "Paragraph2")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || spec.Intro.Heading != "Instructions"
+            || spec.Intro.Paragraphs.Length != 2 || spec.Intro.Paragraphs[2] != "Second paragraph."
+            return false
+        IniWrite("5", introPath, "Intro", "Paragraphs")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("2", introPath, "Intro", "Paragraphs")
+        IniDelete(introPath, "Intro", "Paragraph2")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("Second paragraph.", introPath, "Intro", "Paragraph2")
+        spec := ReadNativeMacroPanelSpec(folder)
         link := {Folder: folder, PanelSpec: spec, PanelSerial: 1}
         path := folder "\panel-view.ini"
         IniWrite("1", path, "Panel", "Ack")

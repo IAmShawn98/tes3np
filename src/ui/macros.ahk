@@ -1653,10 +1653,46 @@ ReadNativeMacroPanelSpec(folder)
         extra := IniRead(path, "Panel", "ExtraAction", "")
         if extra != "" && !NativeMacroPanelText(extra, 22)
             return 0
-        return {Fields: fields, ExtraAction: extra}
+        intro := ReadNativeMacroPanelIntro(path)
+        if !IsObject(intro)
+            return 0
+        return {Fields: fields, ExtraAction: extra, Intro: intro}
     }
     catch
         return 0
+}
+
+ReadNativeMacroPanelIntro(path)
+{
+    heading := IniRead(path, "Intro", "Heading", "")
+    count := IniRead(path, "Intro", "Paragraphs", "0")
+    if !RegExMatch(count, "^[0-4]$") || !NativeMacroPanelText(heading, 64)
+        return 0
+    paragraphs := []
+    Loop count + 0
+    {
+        copy := IniRead(path, "Intro", "Paragraph" A_Index, "")
+        if copy = "" || !NativeMacroPanelText(copy, 280)
+            return 0
+        paragraphs.Push(copy)
+    }
+    return {Heading: heading, Paragraphs: paragraphs}
+}
+
+; Measure each paragraph using the same wrapping and font as other gold prompts.
+AddNativeMacroPanelIntro(panel, intro, y)
+{
+    if intro.Heading = "" && !intro.Paragraphs.Length
+        return y
+    if intro.Heading != ""
+    {
+        SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
+        y += 24 + AddGoldPromptCopy(panel, 28, y, 624, 24, intro.Heading) + 4
+    }
+    SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+    for copy in intro.Paragraphs
+        y += 20 + AddGoldPromptCopy(panel, 28, y, 624, 20, copy) + 5
+    return y + 8
 }
 
 NativeMacroPanelLink(item)
@@ -1826,6 +1862,7 @@ OpenNativeMacroPanel(item, link)
         SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
         status := panel.Add("Text", "x28 y" y " w624 h82 BackgroundTrans +Wrap", "Waiting for macro status...")
         y += 90
+        y := AddNativeMacroPanelIntro(panel, link.PanelSpec.Intro, y)
         edits := Map(), pickers := Map()
         for field in link.PanelSpec.Fields
         {
