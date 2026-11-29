@@ -1666,7 +1666,10 @@ ReadNativeMacroPanelSpec(folder)
         intro := ReadNativeMacroPanelIntro(path)
         if !IsObject(intro)
             return 0
-        return {Fields: fields, ExtraAction: extra, Intro: intro}
+        fieldsHeading := IniRead(path, "Panel", "FieldsHeading", "")
+        if !NativeMacroPanelText(fieldsHeading, 64)
+            return 0
+        return {Fields: fields, ExtraAction: extra, Intro: intro, FieldsHeading: fieldsHeading}
     }
     catch
         return 0
@@ -1676,7 +1679,7 @@ ReadNativeMacroPanelIntro(path)
 {
     heading := IniRead(path, "Intro", "Heading", "")
     count := IniRead(path, "Intro", "Paragraphs", "0")
-    if !RegExMatch(count, "^[0-4]$") || !NativeMacroPanelText(heading, 64)
+    if !RegExMatch(count, "^[0-5]$") || !NativeMacroPanelText(heading, 64)
         return 0
     paragraphs := []
     Loop count + 0
@@ -1976,6 +1979,11 @@ OpenNativeMacroPanel(item, link)
         status.Move(, , , statusHeight)
         y += statusHeight + 12
         y := AddNativeMacroPanelIntro(panel, link.PanelSpec.Intro, y)
+        if link.PanelSpec.FieldsHeading != ""
+        {
+            SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
+            y += 24 + AddGoldPromptCopy(panel, 28, y, 624, 24, link.PanelSpec.FieldsHeading) + 4
+        }
         edits := Map(), pickers := Map()
         for field in link.PanelSpec.Fields
         {
@@ -2030,8 +2038,10 @@ OpenNativeMacroPanel(item, link)
             }
         }
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-        feedback := panel.Add("Text", "x28 y" y " w624 h66 BackgroundTrans +Wrap", "")
-        y += 76
+        feedback := panel.Add("Text", "x28 y" y " w624 BackgroundTrans +Wrap", "")
+        feedbackHeight := NativeMacroStatusHeight(feedback, "")
+        feedback.Move(, , , feedbackHeight)
+        y += feedbackHeight + 10
         save := AddStyledButton(panel, 28, y, 196, 44, "Save settings", SendNativeMacroPanelCommand.Bind("save"))
         save.Enabled := false
         extra := 0
@@ -2071,7 +2081,7 @@ OpenNativeMacroPanel(item, link)
                 body.Push(control)
         }
         NativeMacroPanel := {Gui: panel, Link: link, Status: status, Feedback: feedback,
-            Body: body, Edits: edits, Pickers: pickers, Save: save, Extra: extra, Loaded: false, Waiting: link.PanelSerial,
+            Body: body, Actions: buttons, Edits: edits, Pickers: pickers, Save: save, Extra: extra, Loaded: false, Waiting: link.PanelSerial,
             PendingAction: "", PendingSince: A_TickCount}
         panel.OnEvent("Escape", CloseNativeMacroPanel)
         panel.OnEvent("Close", CloseNativeMacroPanel)
@@ -2110,6 +2120,11 @@ CloseNativeMacroPanelForLink(link)
         CloseNativeMacroPanel()
 }
 
+UpdateNativeMacroPanelFeedback(panel, caption)
+{
+    UpdateNativeMacroPanelStatus({Gui: panel.Gui, Status: panel.Feedback, Body: panel.Actions}, caption)
+}
+
 RefreshNativeMacroPanel(*)
 {
     global NativeMacroPanel
@@ -2125,7 +2140,7 @@ RefreshNativeMacroPanel(*)
     if !IsObject(view)
     {
         if A_TickCount - panel.PendingSince > 10000
-            panel.Feedback.Text := "Waiting for macro status. Close and reopen, or Stop and Run if needed."
+            UpdateNativeMacroPanelFeedback(panel, "Waiting for macro status. Close and reopen, or Stop and Run if needed.")
         panel.Save.Enabled := false
         if IsObject(panel.Extra)
             panel.Extra.Enabled := false
@@ -2138,7 +2153,7 @@ RefreshNativeMacroPanel(*)
     if view.Ack < panel.Waiting
     {
         if A_TickCount - panel.PendingSince > 10000
-            panel.Feedback.Text := "Macro has not acknowledged the request. Close, or Stop and Run if needed."
+            UpdateNativeMacroPanelFeedback(panel, "Macro has not acknowledged the request. Close, or Stop and Run if needed.")
         return
     }
     if !panel.Loaded || panel.PendingAction != ""
@@ -2153,8 +2168,8 @@ RefreshNativeMacroPanel(*)
         panel.Loaded := true
         action := panel.PendingAction
         panel.PendingAction := ""
-        if panel.Feedback.Text != view.Message
-            panel.Feedback.Text := view.Message
+        caption := action = "save" && view.Message = "Saved" ? "Settings saved" : view.Message
+        UpdateNativeMacroPanelFeedback(panel, caption)
         if action = "extra" && view.Message = "Opened"
         {
             CloseNativeMacroPanel()
@@ -2165,8 +2180,9 @@ RefreshNativeMacroPanel(*)
         if panel.Pickers.Has(id)
             panel.Pickers[id].State := gridState
     SetNativeMacroPanelFieldsEnabled(panel, true)
-    panel.Save.Enabled := true
-    if IsObject(panel.Extra)
+    if !panel.Save.Enabled
+        panel.Save.Enabled := true
+    if IsObject(panel.Extra) && !panel.Extra.Enabled
         panel.Extra.Enabled := true
 }
 
@@ -2192,7 +2208,7 @@ SendNativeMacroPanelCommand(action, fieldId := "", eventId := "", *)
             value := panel.Edits[field.Id].Value
             if !NativeMacroPanelText(value, 80)
             {
-                panel.Feedback.Text := "Use single-line values (up to 80 characters)."
+                UpdateNativeMacroPanelFeedback(panel, "Use single-line values (up to 80 characters).")
                 return
             }
         }
@@ -2219,14 +2235,19 @@ SendNativeMacroPanelCommand(action, fieldId := "", eventId := "", *)
         panel.Waiting := serial
         panel.PendingAction := action
         panel.PendingSince := A_TickCount
-        panel.Feedback.Text := "Waiting for macro..."
-        panel.Save.Enabled := false
-        if IsObject(panel.Extra)
-            panel.Extra.Enabled := false
-        SetNativeMacroPanelFieldsEnabled(panel, false)
+        ; Event requests are serialized by PendingAction. Keep the current
+        ; presentation stable until the acknowledged state arrives.
+        if action != "event"
+        {
+            UpdateNativeMacroPanelFeedback(panel, action = "save" ? "Saving..." : "Opening...")
+            panel.Save.Enabled := false
+            if IsObject(panel.Extra)
+                panel.Extra.Enabled := false
+            SetNativeMacroPanelFieldsEnabled(panel, false)
+        }
     }
     catch
-        panel.Feedback.Text := "Could not send the request. Try again."
+        UpdateNativeMacroPanelFeedback(panel, "Could not send the request. Try again.")
 }
 
 ; Bounded declarative grid. Extensions own labels, actions and state.
@@ -2391,15 +2412,28 @@ RefreshNativeMacroEventGrid(picker, enabled)
         slot := SubStr(id, 1, 4) = "slot"
         selection := slot ? "SquareSelected" : "MacroSelected"
         allowed := !!(enabled && spec.Enabled && spec.Visible)
-        changed := button.Text != caption || !face.HasOwnProp(selection)
-            || face.%selection% != !!spec.Selected || button.Enabled != allowed
-        if changed
+        changed := false
+        if button.Text != caption
         {
             button.Text := caption
-            face.%selection% := !!spec.Selected
-            button.Enabled := allowed
-            DllCall("InvalidateRect", "Ptr", button.Hwnd, "Ptr", 0, "Int", 0)
+            changed := true
         }
-        button.Visible := !!spec.Visible
+        if !face.HasOwnProp(selection) || face.%selection% != !!spec.Selected
+        {
+            face.%selection% := !!spec.Selected
+            changed := true
+        }
+        if button.Enabled != allowed
+        {
+            button.Enabled := allowed
+            changed := true
+        }
+        if button.Visible != !!spec.Visible
+        {
+            button.Visible := !!spec.Visible
+            changed := true
+        }
+        if changed && button.Visible
+            DllCall("InvalidateRect", "Ptr", button.Hwnd, "Ptr", 0, "Int", 0)
     }
 }

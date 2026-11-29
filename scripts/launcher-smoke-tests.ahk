@@ -4613,9 +4613,17 @@ CheckNativeMacroPanelProtocol()
             || spec.Intro.Paragraphs.Length != 2 || spec.Intro.Paragraphs[2] != "Second paragraph."
             return false
         IniWrite("5", introPath, "Intro", "Paragraphs")
+        Loop 3
+            IniWrite("Additional paragraph.", introPath, "Intro", "Paragraph" (A_Index + 2))
+        IniWrite("Settings", introPath, "Panel", "FieldsHeading")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || spec.Intro.Paragraphs.Length != 5 || spec.FieldsHeading != "Settings"
+            return false
+        IniWrite("6", introPath, "Intro", "Paragraphs")
         if IsObject(ReadNativeMacroPanelSpec(folder))
             return false
         IniWrite("2", introPath, "Intro", "Paragraphs")
+        IniDelete(introPath, "Panel", "FieldsHeading")
         IniDelete(introPath, "Intro", "Paragraph2")
         if IsObject(ReadNativeMacroPanelSpec(folder))
             return false
@@ -4752,8 +4760,24 @@ CheckNativeMacroStatusSpacing()
         body.GetPos(, &restoredY)
         status.GetPos(, , , &restoredHeight)
         fixtureGui.NativePromptBackground.GetPos(, , , &backgroundHeight)
-        return restoredY = startY && restoredHeight = shortHeight
-            && backgroundHeight = 196 && fixtureGui.NativePromptHeight = 200 && body.Value = "unsaved"
+        if restoredY != startY || restoredHeight != shortHeight || backgroundHeight != 196
+            || fixtureGui.NativePromptHeight != 200 || body.Value != "unsaved"
+            return false
+        feedback := fixtureGui.Add("Text", "x8 y100 w184 BackgroundTrans +Wrap", "")
+        feedbackHeight := NativeMacroStatusHeight(feedback, "")
+        feedback.Move(, , , feedbackHeight)
+        actionButton := fixtureGui.Add("Button", "x8 y" (100 + feedbackHeight + 10) " w184 h26", "Save")
+        actionButton.GetPos(, &actionY)
+        panel.Feedback := feedback, panel.Actions := [actionButton]
+        UpdateNativeMacroPanelFeedback(panel, longStatus)
+        actionButton.GetPos(, &expandedActionY)
+        if expandedActionY <= actionY || body.Value != "unsaved"
+            return false
+        UpdateNativeMacroPanelFeedback(panel, "")
+        actionButton.GetPos(, &restoredActionY)
+        feedback.GetPos(, , , &restoredFeedbackHeight)
+        return restoredActionY = actionY && restoredFeedbackHeight = feedbackHeight
+            && fixtureGui.NativePromptHeight = 200 && body.Value = "unsaved"
     }
     catch
         return false

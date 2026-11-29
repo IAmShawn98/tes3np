@@ -2456,6 +2456,14 @@ expect(
     and 'y += statusHeight + 12' in macro_menu_ui
     and 'UpdateNativeMacroPanelStatus(panel, view.Status)' in macro_menu_ui
     and 'CheckNativeMacroStatusSpacing()' in launcher_smoke_tests
+    and 'feedbackHeight := NativeMacroStatusHeight(feedback, "")' in macro_menu_ui
+    and 'UpdateNativeMacroPanelFeedback(panel, caption)' in macro_menu_ui
+    and 'view.Message = "Saved" ? "Settings saved"' in macro_menu_ui
+    and 'action = "save" ? "Saving..."' in macro_menu_ui
+    and 'if action != "event"' in macro_menu_ui
+    and 'if button.Visible != !!spec.Visible' in macro_menu_ui
+    and 'spec.Intro.Paragraphs.Length != 5' in launcher_smoke_tests
+    and 'spec.FieldsHeading != "Settings"' in launcher_smoke_tests
     and 'AddNativeMacroPanelEdit(panel, y, height, field.Kind = "ordered-choice")' in macro_menu_ui
     and 'SetAccessibleTextFont(edit, "s14 Norm c382314", LauncherThemeFont())' in macro_menu_ui
     and 'MeasureAccessibleSingleLineText(edit, "Ag").Height + 10' in macro_menu_ui
