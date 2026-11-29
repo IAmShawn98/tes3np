@@ -1664,7 +1664,9 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
         panelArg := IsObject(panelSpec) ? " --tes3np-panel-v1" : ""
         overlayArg := IsObject(panelSpec) && panelSpec.HasOwnProp("OverlaySpec") && IsObject(panelSpec.OverlaySpec)
             ? " --tes3np-overlay-v1" : ""
-        Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg existingArg overlayArg, directory, , &pid)
+        maintenanceArg := IsObject(panelSpec) && panelSpec.HasOwnProp("MaintenanceRestart") && panelSpec.MaintenanceRestart
+            ? " --tes3np-maintenance-v1" : ""
+        Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg existingArg overlayArg maintenanceArg, directory, , &pid)
         link.Handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", pid, "Ptr")
         if !link.Handle
             throw Error("Macro session process tracking unavailable")
@@ -1853,9 +1855,11 @@ MacroSessionLinkAlive(link)
 
 ParseMacroSessionRequest(value)
 {
-    if !RegExMatch(value, "^([1-9][0-9]{0,8})\|(arm|stop)\z", &match)
-        return 0
-    return {Serial: match[1] + 0, Action: match[2]}
+    if RegExMatch(value, "^([1-9][0-9]{0,8})\|(arm|stop)\z", &match)
+        return {Serial: match[1] + 0, Action: match[2]}
+    if RegExMatch(value, "^([1-9][0-9]{0,8})\|restart\|([1-9][0-9]{0,18})\z", &match)
+        return {Serial: match[1] + 0, Action: "restart", Birth: match[2] + 0}
+    return 0
 }
 
 MacroSessionPayload(link)
@@ -2003,8 +2007,17 @@ RefreshMacroSessionRequest(link)
             request := ParseMacroSessionRequest(FileRead(path, "UTF-8"))
             if IsObject(request) && request.Serial > link.Serial
             {
-                DetachMacroSessionLink(link)
                 link.Serial := request.Serial
+                if request.Action = "restart"
+                {
+                    ; A denied request acknowledges the serial without
+                    ; detaching or changing the live game.
+                    if IsObject(link.PanelSpec) && link.PanelSpec.HasOwnProp("MaintenanceRestart")
+                        && link.PanelSpec.MaintenanceRestart && link.State = "Ready"
+                        RequestTrackedGameMaintenanceRestart(link, request.Birth)
+                    return
+                }
+                DetachMacroSessionLink(link)
                 idleOnly := link.HasOwnProp("IdleOnly") && link.IdleOnly
                 link.State := request.Action = "arm" && !idleOnly ? "Waiting" : "Stopped"
             }
@@ -2136,9 +2149,13 @@ ReadNativeMacroPanelSpec(folder)
             if !IsObject(overlaySpec)
                 return 0
         }
+        maintenance := IniRead(folder "\macro.ini", "Macro", "MaintenanceRestartProtocol", "")
+        if maintenance != "" && (maintenance != "1" || IniRead(folder "\macro.ini", "Macro", "SessionProtocol", "") != "1")
+            return 0
         return {Fields: fields, ExtraAction: extra, Intro: intro, FieldsHeading: fieldsHeading,
             WindowTitle: windowTitle, WindowHeading: windowHeading, WindowWidth: windowWidth + 0,
-            Actions: actionSpec.Items, LegacyActions: actionSpec.Legacy, BodySpec: bodySpec, OverlaySpec: overlaySpec}
+            Actions: actionSpec.Items, LegacyActions: actionSpec.Legacy, BodySpec: bodySpec, OverlaySpec: overlaySpec,
+            MaintenanceRestart: maintenance = "1"}
     }
     catch
         return 0
@@ -3127,7 +3144,10 @@ ReadNativeMacroOverlaySpec(path)
     if !RegExMatch(count, "^([1-9]|1[0-9]|2[0-4])$") || !RegExMatch(width, "^[0-9]{3}$")
         || width + 0 < 300 || width + 0 > 640
         return 0
-    blocks := [], binds := Map(), seen := Map()
+    initialMode := IniRead(path, "Overlay", "InitialView", "0")
+    if initialMode != "0" && initialMode != "1"
+        return 0
+    blocks := [], binds := Map(), seen := Map(), initial := Map(), waiting := Map()
     seen.CaseSense := "Off"
     Loop count + 0
     {
@@ -3174,7 +3194,20 @@ ReadNativeMacroOverlaySpec(path)
                         return 0
                     seen[binding] := true
                     if binding != "character_name" && binding != "character_race"
+                    {
                         binds[binding] := true
+                        if initialMode = "1"
+                        {
+                            initialCopy := IniRead(path, section, prefix "Initial", "")
+                            waitingCopy := IniRead(path, section, prefix "Waiting", initialCopy)
+                            initialColor := NativeMacroOverlayTone(IniRead(path, section, prefix "InitialTone", "muted"))
+                            if !NativeMacroPanelText(initialCopy, 120) || !NativeMacroPanelText(waitingCopy, 120)
+                                || initialColor = ""
+                                return 0
+                            initial[binding] := {Copy: initialCopy, Color: initialColor}
+                            waiting[binding] := {Copy: waitingCopy, Color: initialColor}
+                        }
+                    }
                 }
                 block.Cells.Push({Bind: binding, Copy: copy, Sample: sample})
             }
@@ -3183,7 +3216,7 @@ ReadNativeMacroOverlaySpec(path)
             return 0
         blocks.Push(block)
     }
-    return {Width: width + 0, Blocks: blocks, Binds: binds}
+    return {Width: width + 0, Blocks: blocks, Binds: binds, InitialMode: initialMode = "1", Initial: initial, Waiting: waiting}
 }
 
 NativeMacroOverlayTone(tone)
@@ -3279,6 +3312,7 @@ DestroyNativeMacroOverlay(link)
         return
     overlay := link.Overlay
     link.Overlay := 0
+    StopNativeMacroOverlayTracking(overlay)
     try overlay.Window.Destroy()
 }
 
@@ -3294,8 +3328,12 @@ HideNativeMacroOverlay(link)
 NativeMacroOverlayGameReady(link)
 {
     record := link.Record
-    return link.State = "Ready" && IsObject(record) && record.Link == link
-        && record.State = "Ready" && record.RecoveryCause = "" && record.Handle && record.Birth
+    ; LoggingIn presentation is opt-in and does not authorize input.
+    initial := IsObject(link.PanelSpec) && IsObject(link.PanelSpec.OverlaySpec)
+        && link.PanelSpec.OverlaySpec.InitialMode
+    return (link.State = "Ready" || (initial && link.State = "LoggingIn"))
+        && IsObject(record) && record.Link == link
+        && record.State = link.State && record.RecoveryCause = "" && record.Handle && record.Birth
         && DllCall("WaitForSingleObject", "Ptr", record.Handle, "UInt", 0, "UInt") = 258
         && ProcessCreationStamp(record.Handle) = record.Birth
         && DllCall("GetProcessId", "Ptr", record.Handle, "UInt") = record.PID
@@ -3311,10 +3349,11 @@ CreateNativeMacroOverlay(spec, view, record, scale, maxHeight)
     try
     {
         window.MarginX := 0, window.MarginY := 0
-        window.BackColor := "C5A45C"
+        ; Transparent ICO pixels inherit the actual GUI background, not
+        ; the gold border. Render the border as four independent controls.
+        window.BackColor := "18120B"
         width := Round(spec.Width * scale), rim := Max(1, Round(2 * scale))
         pad := Max(5, Round(16 * scale)), contentWidth := width - 2 * pad
-        background := window.Add("Text", "x" rim " y" rim " w" (width - 2 * rim) " h1 Background18120B", "")
         y := Max(rim + 2, Round(12 * scale)), cells := []
         for block in spec.Blocks
         {
@@ -3388,12 +3427,15 @@ CreateNativeMacroOverlay(spec, view, record, scale, maxHeight)
             window.Destroy()
             return {Fits: false, Height: height}
         }
-        background.Move(, , , height - 2 * rim)
+        window.Add("Text", "x0 y0 w" width " h" rim " BackgroundC5A45C", "")
+        window.Add("Text", "x0 y" (height - rim) " w" width " h" rim " BackgroundC5A45C", "")
+        window.Add("Text", "x0 y" rim " w" rim " h" (height - 2 * rim) " BackgroundC5A45C", "")
+        window.Add("Text", "x" (width - rim) " y" rim " w" rim " h" (height - 2 * rim) " BackgroundC5A45C", "")
         window.Show("Hide w" width " h" height)
         if !DllCall("SetLayeredWindowAttributes", "Ptr", window.Hwnd, "UInt", 0, "UChar", 255, "UInt", 2)
             throw Error("Overlay layered presentation failed")
         return {Fits: true, Window: window, Cells: cells, Width: width, Height: height, Shown: false,
-            Birth: record.Birth, X: 0, Y: 0}
+            Birth: record.Birth, GameHwnd: record.HWND, X: 0, Y: 0}
     }
     catch
     {
@@ -3489,11 +3531,93 @@ UpdateNativeMacroOverlayCells(overlay, view, record)
     return true
 }
 
+
+; Keep presentation attached to the game's own movement notifications, just
+; like the login card. The polling path still handles new content and resize.
+TrackNativeMacroOverlay(overlay, hwnd)
+{
+    static callback := 0
+    pid := 0
+    threadId := DllCall("GetWindowThreadProcessId", "Ptr", hwnd, "UInt*", &pid, "UInt")
+    if !threadId || !pid
+        return
+    overlay.Tracking := {Hwnd: hwnd, ThreadId: threadId, Hook: 0}
+    if !callback
+        callback := CallbackCreate(OnNativeMacroOverlayLocationChange)
+    overlay.Tracking.Hook := DllCall("SetWinEventHook", "UInt", 0x800B, "UInt", 0x800B,
+        "Ptr", 0, "Ptr", callback, "UInt", pid, "UInt", threadId, "UInt", 0, "Ptr")
+}
+
+StopNativeMacroOverlayTracking(overlay)
+{
+    if overlay.HasOwnProp("Tracking") && IsObject(overlay.Tracking)
+    {
+        hook := overlay.Tracking.Hook
+        overlay.Tracking := 0
+        if hook
+            DllCall("UnhookWinEvent", "Ptr", hook, "Int")
+    }
+}
+
+NativeMacroOverlayForeground(overlay, hwnd)
+{
+    target := "ahk_id " hwnd
+    return !!WinActive(target) || (IsObject(overlay) && overlay.HasOwnProp("Tracking")
+        && GameLoginProgressIsDragging(overlay.Tracking, hwnd))
+}
+
+PositionNativeMacroOverlay(overlay, hwnd)
+{
+    if DllCall("IsIconic", "Ptr", hwnd) || !DllCall("IsWindowVisible", "Ptr", hwnd)
+        return false
+    WinGetClientPos(&x, &y, &w, &h, "ahk_id " hwnd)
+    if w < overlay.Width + 24 || h < overlay.Height + 24
+        return false
+    px := x + Max(12, Min(w - overlay.Width - 12, Round(w * 0.77 - overlay.Width / 2)))
+    py := y + Max(12, Min(h - overlay.Height - 12, Round(h * 0.56 - overlay.Height / 2)))
+    layout := {X: px, Y: py, Width: overlay.Width, Height: overlay.Height}
+    if !PositionGameLoginProgress(overlay.Window.Hwnd, hwnd, layout,
+        !overlay.Shown, px != overlay.X || py != overlay.Y)
+        return false
+    overlay.Shown := true, overlay.X := px, overlay.Y := py
+    return true
+}
+
+OnNativeMacroOverlayLocationChange(hook, event, hwnd, objectId, childId, threadId, eventTime)
+{
+    global MacroSessionLinks
+    previous := Critical("On")
+    try
+    {
+        if event != 0x800B || objectId || childId
+            return
+        for _, link in MacroSessionLinks
+        {
+            overlay := link.HasOwnProp("Overlay") ? link.Overlay : 0
+            if !IsObject(overlay) || !overlay.Shown || !overlay.HasOwnProp("Tracking")
+                || !IsObject(overlay.Tracking) || overlay.Tracking.Hook != hook
+                || overlay.Tracking.Hwnd != hwnd || !IsObject(link.Record)
+                || link.Record.HWND != hwnd || link.Record.Birth != overlay.Birth
+                || !link.Record.Handle
+                || DllCall("WaitForSingleObject", "Ptr", link.Record.Handle, "UInt", 0, "UInt") != 258
+                || DllCall("GetProcessId", "Ptr", link.Record.Handle, "UInt") != link.Record.PID
+                || !NativeMacroOverlayForeground(overlay, hwnd)
+                continue
+            ; Fast path: translate the already painted card; never read INI,
+            ; rebuild the layout or take keyboard focus inside the callback.
+            try PositionNativeMacroOverlay(overlay, hwnd)
+            return
+        }
+    }
+    finally Critical(previous)
+}
+
 RefreshNativeMacroOverlay(link)
 {
     global AccessibilityTextSize
     if !IsObject(link.PanelSpec) || !link.PanelSpec.HasOwnProp("OverlaySpec") || !IsObject(link.PanelSpec.OverlaySpec)
         return
+    candidate := 0
     try
     {
         if !NativeMacroOverlayGameReady(link)
@@ -3503,14 +3627,29 @@ RefreshNativeMacroOverlay(link)
         }
         record := link.Record
         target := "ahk_id " record.HWND
-        if !WinActive(target) || WinGetMinMax(target) = -1
+        old := link.Overlay
+        ; Never retain a prior character's card over a new lifetime or a
+        ; different window; the cached view is also scoped by serial/birth.
+        if IsObject(old) && (old.Birth != record.Birth || old.GameHwnd != record.HWND)
+        {
+            DestroyNativeMacroOverlay(link)
+            old := 0
+        }
+        if !NativeMacroOverlayForeground(old, record.HWND) || WinGetMinMax(target) = -1
         {
             HideNativeMacroOverlay(link)
             return
         }
         spec := link.PanelSpec.OverlaySpec
-        view := ReadNativeMacroOverlayView(link, spec, record)
-        if !IsObject(view)
+        cacheKey := link.Serial "|" record.Birth
+        view := link.State = "Ready" ? ReadNativeMacroOverlayView(link, spec, record) : 0
+        if IsObject(view)
+            link.OverlayView := view, link.OverlayViewKey := cacheKey
+        else if link.State = "Ready" && link.HasOwnProp("OverlayViewKey") && link.OverlayViewKey = cacheKey
+            view := link.OverlayView
+        else if spec.InitialMode
+            view := link.State = "Ready" ? spec.Initial : spec.Waiting
+        else
         {
             HideNativeMacroOverlay(link)
             return
@@ -3521,46 +3660,65 @@ RefreshNativeMacroOverlay(link)
             HideNativeMacroOverlay(link)
             return
         }
+        if IsObject(old) && (old.Width + 24 > w || old.Height + 24 > h)
+            HideNativeMacroOverlay(link)
         portrait := GetCharacterLoginIconPath(record.CharacterSpecies, record.CharacterPortrait)
         layoutKey := record.Birth "|" w "|" h "|" A_ScreenDPI "|" AccessibilityTextSize "|" portrait
-        overlay := link.Overlay
-        if !IsObject(overlay) || overlay.LayoutKey != layoutKey || !UpdateNativeMacroOverlayCells(overlay, view, record)
+        if !IsObject(old) || old.LayoutKey != layoutKey || !UpdateNativeMacroOverlayCells(old, view, record)
         {
-            DestroyNativeMacroOverlay(link)
             scale := Min(A_ScreenDPI / 96, (w - 24) / spec.Width)
             Loop 5
             {
                 if scale < 0.35
                     return
-                overlay := CreateNativeMacroOverlay(spec, view, record, scale, h - 24)
-                if overlay.Fits
+                candidate := CreateNativeMacroOverlay(spec, view, record, scale, h - 24)
+                if candidate.Fits
                     break
-                scale *= Min(0.92, (h - 24) / overlay.Height * 0.96)
+                scale *= Min(0.92, (h - 24) / candidate.Height * 0.96)
             }
-            if !overlay.Fits
+            if !candidate.Fits
                 return
-            overlay.LayoutKey := layoutKey
-            link.Overlay := overlay
+            candidate.LayoutKey := layoutKey
+            if !NativeMacroOverlayGameReady(link) || !NativeMacroOverlayForeground(old, record.HWND)
+                return
+            ; Reveal a complete replacement before retiring the previous
+            ; card. No deliberate hide/destroy gap during ordinary reflow.
+            if !PositionNativeMacroOverlay(candidate, record.HWND)
+                return
+            previous := Critical("On")
+            try
+            {
+                link.Overlay := candidate
+                candidate := 0
+                TrackNativeMacroOverlay(link.Overlay, record.HWND)
+                if IsObject(old)
+                {
+                    StopNativeMacroOverlayTracking(old)
+                    try old.Window.Destroy()
+                }
+            }
+            finally Critical(previous)
         }
-        ; Keep the card within the exact game client's bounds, without moving
-        ; keyboard focus or changing the game's own state.
-        px := x + Max(12, Min(w - overlay.Width - 12, Round(w * 0.77 - overlay.Width / 2)))
-        py := y + Max(12, Min(h - overlay.Height - 12, Round(h * 0.56 - overlay.Height / 2)))
-        if !NativeMacroOverlayGameReady(link) || !WinActive(target)
-        {
+        else if !PositionNativeMacroOverlay(old, record.HWND)
             HideNativeMacroOverlay(link)
-            return
-        }
-        layout := {X: px, Y: py, Width: overlay.Width, Height: overlay.Height}
-        if PositionGameLoginProgress(overlay.Window.Hwnd, record.HWND, layout,
-            !overlay.Shown, px != overlay.X || py != overlay.Y)
-        {
-            overlay.Shown := true, overlay.X := px, overlay.Y := py
-        }
     }
     catch
     {
-        ; A view or image failure must never affect the associated session.
-        DestroyNativeMacroOverlay(link)
+        ; Keep a matching painted card on a transient layout error only
+        ; while the same valid game still owns the foreground.
+        try
+        {
+            if !NativeMacroOverlayGameReady(link)
+                DestroyNativeMacroOverlay(link)
+            else if !NativeMacroOverlayForeground(link.Overlay, link.Record.HWND)
+                HideNativeMacroOverlay(link)
+        }
+        catch
+            HideNativeMacroOverlay(link)
+    }
+    finally
+    {
+        if IsObject(candidate) && candidate.HasOwnProp("Window")
+            try candidate.Window.Destroy()
     }
 }

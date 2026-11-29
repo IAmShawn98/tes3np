@@ -536,6 +536,8 @@ CheckMacroRegressionFixtures()
         ExitApp(253)
     if !CheckNativeMacroOverlayProtocol()
         ExitApp(254)
+    if !CheckNativeMacroMaintenanceProtocol()
+        ExitApp(255)
 }
 
 CheckCrashRecoveryProfiles()
@@ -5271,8 +5273,22 @@ CheckNativeMacroOverlayProtocol()
         IniWrite("restart", path, "OverlayControl3", "SecondBind")
         IniWrite("Reset", path, "OverlayControl3", "SecondText")
         keySpec := ReadNativeMacroOverlaySpec(path)
-        if !IsObject(keySpec) || keySpec.Blocks[3].Cells.Length != 2 || keySpec.Binds.Count != 2
+        if !IsObject(keySpec) || keySpec.Blocks[3].Cells.Length != 2 || keySpec.Binds.Count != 2 || keySpec.InitialMode
             return false
+        IniWrite("1", path, "Overlay", "InitialView")
+        IniWrite("Ready", path, "OverlayControl3", "Initial")
+        IniWrite("Waiting", path, "OverlayControl3", "Waiting")
+        IniWrite("active", path, "OverlayControl3", "InitialTone")
+        IniWrite("F9", path, "OverlayControl3", "SecondInitial")
+        initialSpec := ReadNativeMacroOverlaySpec(path)
+        if !IsObject(initialSpec) || !initialSpec.InitialMode || initialSpec.Initial.Count != 2
+            || initialSpec.Initial["progress"].Copy != "Ready" || initialSpec.Waiting["progress"].Copy != "Waiting"
+            || initialSpec.Initial["progress"].Color != "E6BD61" || initialSpec.Initial["restart"].Copy != "F9"
+            return false
+        IniWrite("invalid", path, "OverlayControl3", "InitialTone")
+        if IsObject(ReadNativeMacroOverlaySpec(path))
+            return false
+        IniWrite("muted", path, "OverlayControl3", "InitialTone")
         IniWrite("1", folder "\macro.ini", "Macro", "PanelProtocol")
         IniWrite("1", folder "\macro.ini", "Macro", "ExistingSessionProtocol")
         IniWrite("direct", path, "ExistingSession", "Mode")
@@ -5286,6 +5302,38 @@ CheckNativeMacroOverlayProtocol()
             return false
         IniWrite("idle", path, "ExistingChoice1", "Action")
         return !IsObject(ReadNativeMacroExistingSpec(folder))
+    }
+    catch
+        return false
+    finally
+        try DirDelete(folder, true)
+}
+
+
+CheckNativeMacroMaintenanceProtocol()
+{
+    request := ParseMacroSessionRequest("2|restart|400")
+    if !IsObject(request) || request.Serial != 2 || request.Action != "restart" || request.Birth != 400
+        || IsObject(ParseMacroSessionRequest("2|restart"))
+        || IsObject(ParseMacroSessionRequest("2|restart|0"))
+        || IsObject(ParseMacroSessionRequest("2|restart|400|extra"))
+        return false
+    folder := A_Temp "\tes3np-maintenance-check-" NewLauncherFileId()
+    try
+    {
+        DirCreate(folder)
+        record := NewTrackedGameSession(NewCharacterProfile())
+        record.State := "Ready", record.Birth := 400
+        link := {Folder: folder, Serial: 1, State: "Ready", Record: record, PanelSpec: 0}
+        record.Link := link
+        FileAppend("2|restart|400", folder "\request.txt", "UTF-8-RAW")
+        RefreshMacroSessionRequest(link)
+        ; No opt-in: acknowledge without disarming or touching the game.
+        if link.Serial != 2 || link.Record != record || record.Link != link || link.State != "Ready"
+            return false
+        ; Invalid lifetime and disabled recovery must not permit a close.
+        return !RequestTrackedGameMaintenanceRestart(link, 401)
+            && !record.AllowRecovery && record.RecoveryCause = "" && record.MaintenanceCloseUntil = 0
     }
     catch
         return false

@@ -2549,6 +2549,29 @@ expect(
     and '"AutoFish"' not in macro_menu_ui,
 )
 
+expect(
+    "Opt-in maintenance restart is graceful, exact-lifetime-bound and recovery-gated",
+    'MaintenanceRestartProtocol' in macro_menu_ui
+    and '--tes3np-maintenance-v1' in macro_menu_ui
+    and 'RequestTrackedGameMaintenanceRestart(link, request.Birth)' in macro_menu_ui
+    and 'record.Birth != birth' in session
+    and 'ProcessCreationStamp(record.Handle) != birth' in session
+    and 'PostMessageW", "Ptr", record.HWND, "UInt", 0x0010' in session
+    and 'record.MaintenanceCloseUntil := A_TickCount + 15000' in session
+    and 'record.RecoveryCause = "Maintenance"' in session
+    and 'CheckNativeMacroMaintenanceProtocol()' in launcher_smoke_tests,
+)
+expect(
+    "Macro overlays preserve the last matching view, paint replacements before retirement and track game movements",
+    'link.OverlayViewKey = cacheKey' in macro_menu_ui
+    and 'InitialView' in macro_menu_ui
+    and 'window.BackColor := "18120B"' in macro_menu_ui
+    and 'OnNativeMacroOverlayLocationChange(' in macro_menu_ui
+    and 'TrackNativeMacroOverlay(link.Overlay, record.HWND)' in macro_menu_ui
+    and 'PositionNativeMacroOverlay(candidate, record.HWND)' in macro_menu_ui
+    and 'StopNativeMacroOverlayTracking(old)' in macro_menu_ui,
+)
+
 login_progress = (ROOT / "src" / "ui" / "login-progress.ahk").read_text(encoding="utf-8-sig")
 login_cleanup = section_between(login_progress, "UpdateGameLoginProgress(*)", "\n}")
 session_stop = section_between(session, "StopClient(*)", "\nFindGameWindow(")

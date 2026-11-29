@@ -163,6 +163,7 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
             record.CharacterSpecies := NormalizeCharacterSpecies(profile.HasOwnProp("Species") ? profile.Species : "")
             record.CharacterPortrait := NormalizeCustomPortraitFile(profile.HasOwnProp("PortraitFile") ? profile.PortraitFile : "")
             record.RecoveryCause := ""
+            record.MaintenanceCloseUntil := 0
         }
         else if IsObject(profile)
         {
@@ -340,7 +341,7 @@ NewTrackedGameSession(profile)
         CharacterPortrait: NormalizeCustomPortraitFile(profile.HasOwnProp("PortraitFile") ? profile.PortraitFile : ""),
         Link: 0, State: "LoggingIn", PID: 0, HWND: 0, Handle: 0,
         Birth: 0, AllowRecovery: !!profile.AutoReconnect, RecoveryCause: "", Attempts: 0, Due: 0,
-        ReadyAt: 0, NextProbe: 0, PreflightUntil: 0}
+        ReadyAt: 0, NextProbe: 0, PreflightUntil: 0, MaintenanceCloseUntil: 0}
 }
 
 SetTrackedGameState(record, state)
@@ -383,6 +384,44 @@ GameRecoveryServerOnline()
 GameRecoveryBackoff(attempts)
 {
     return Min(60000, 5000 * (2 ** Min(4, Max(0, attempts - 1))))
+}
+
+; Opt-in extension maintenance requests are not crash evidence. Only the
+; exact associated Ready game may be asked to close gracefully, and only
+; when a currently approved saved profile can be relaunched. The ordinary
+; recovery queue retains ownership of login and fresh Online checks.
+RequestTrackedGameMaintenanceRestart(link, birth)
+{
+    global Client, TES3NPCrashRecovery
+    global ExpansionMismatchDialog, ExpansionInstallPromptGui, ExpansionAutoFailurePromptGui, ExpansionPackPreflight
+    previous := Critical("On")
+    try
+    {
+        record := link.Record
+        if Client.Enabled || !CanUseNPLauncher(false) || IsObject(ExpansionMismatchDialog)
+            || IsObject(ExpansionInstallPromptGui) || IsObject(ExpansionAutoFailurePromptGui)
+            || IsObject(ExpansionPackPreflight) || !GameRecoveryServerOnline()
+            || !IsObject(record) || record.Link != link || link.State != "Ready"
+            || record.State != "Ready" || record.RecoveryCause != "" || !record.Handle
+            || record.Birth != birth || !TES3NPCrashRecovery.Has(record.Handle)
+            || TES3NPCrashRecovery[record.Handle] != record || !IsObject(RecoveryProfileForRecord(record))
+            || DllCall("WaitForSingleObject", "Ptr", record.Handle, "UInt", 0, "UInt") != 258
+            || ProcessCreationStamp(record.Handle) != birth
+            || DllCall("GetProcessId", "Ptr", record.Handle, "UInt") != record.PID
+            || !record.HWND || FindGameWindow(record.PID) != record.HWND
+            || DllCall("IsHungAppWindow", "Ptr", record.HWND)
+            return false
+        ; WM_CLOSE is a graceful request, not TerminateProcess. A rejected
+        ; or unanswered close expires; a later ordinary exit stays ordinary.
+        if !DllCall("PostMessageW", "Ptr", record.HWND, "UInt", 0x0010, "Ptr", 0, "Ptr", 0, "Int")
+            return false
+        record.RecoveryCause := "Maintenance"
+        record.MaintenanceCloseUntil := A_TickCount + 15000
+        SetTrackedGameState(record, "Recovering")
+        LogLauncherEvent("GAME | RECOVERY | Graceful maintenance restart requested for associated game.")
+        return true
+    }
+    finally Critical(previous)
 }
 
 ; Permanent-login evidence takes precedence over broad connection wording.
@@ -431,6 +470,7 @@ QueueTrackedGameRecovery(record, increment := true)
 {
     global TES3NPRecoveryQueue, AppConfig
     record.Handle := 0, record.PID := 0, record.HWND := 0, record.Birth := 0
+    record.MaintenanceCloseUntil := 0
     if !IsObject(RecoveryProfileForRecord(record))
     {
         SetTrackedGameState(record, "Ended")
@@ -474,6 +514,19 @@ CheckTES3MPCrashRecovery()
         {
             if DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 0, "UInt") = 258
             {
+                if record.RecoveryCause = "Maintenance"
+                {
+                    if A_TickCount >= record.MaintenanceCloseUntil
+                    {
+                        ; No forced shutdown or repeated close within this
+                        ; transaction. Resume the existing lifetime.
+                        record.RecoveryCause := ""
+                        record.MaintenanceCloseUntil := 0
+                        SetTrackedGameState(record, "Ready")
+                        LogLauncherEvent("GAME | RECOVERY | Maintenance close timed out; game left running.")
+                    }
+                    continue
+                }
                 if record.RecoveryCause != "" || record.State != "Ready" || A_TickCount < record.NextProbe
                     continue
                 record.NextProbe := A_TickCount + 10000
