@@ -754,7 +754,6 @@ RenderButtonFace(wParam, lParam, *)
         if face.HasOwnProp("IsLoading")
             return PaintLoadingPanel(handle, target, width, height)
         isLabel := face.HasOwnProp("IsLabel")
-        isQuickKey := face.HasOwnProp("QuickKeySlot")
         isChatTab := face.HasOwnProp("IsChatTab")
         isDiscordName := face.HasOwnProp("IsDiscordName")
         isDiscordPortrait := face.HasOwnProp("IsDiscordPortrait")
@@ -790,7 +789,7 @@ RenderButtonFace(wParam, lParam, *)
         bitmap := DllCall("CreateCompatibleBitmap", "Ptr", target, "Int", width, "Int", height, "Ptr")
         oldBitmap := DllCall("SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
         bookBounds := 0, nativeSlice := false
-        if !isQuickKey && !isChatTab && !isDiscordName && !isDiscordPortrait && face.HasOwnProp("Book") && face.Book
+        if !isChatTab && !isDiscordName && !isDiscordPortrait && face.HasOwnProp("Book") && face.Book
         {
             bookBounds := BookPictureBounds(face.Gui, handle)
             nativeSlice := CopyNativeBookPictureSlice(bookBounds, dc, width, height)
@@ -800,9 +799,7 @@ RenderButtonFace(wParam, lParam, *)
         DllCall("gdiplus\GdipSetInterpolationMode", "Ptr", graphics, "Int", 7)
         if !nativeSlice
             DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0xFFC6A369)
-        if isQuickKey
-            DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0xFF10100E)
-        else if isChatTab || isDiscordName || isDiscordPortrait
+        if isChatTab || isDiscordName || isDiscordPortrait
             PaintLauncherBackgroundSlice(graphics, face.X, face.Y, (A_ScreenDPI / 96) * LauncherScale / 100)
         else if face.Book && !nativeSlice
         {
@@ -845,8 +842,6 @@ RenderButtonFace(wParam, lParam, *)
         if fittedFont
             DllCall("SelectObject", "Ptr", dc, "Ptr", fittedFont, "Ptr")
         textColor := face.HasOwnProp("TextColor") ? face.TextColor : isLabel ? 0x142338 : EnhancedReadability ? 0xFFFFFF : 0xCDEBFF
-        if isQuickKey
-            textColor := face.QuickKeySelected ? 0xC9E1ED : face.Control.Enabled ? 0x5CA4C5 : 0x7794AA
         DllCall("SetTextColor", "Ptr", dc, "UInt", textColor)
         bounds := Buffer(16, 0)
         NumPut("Int", 2, "Int", shift, "Int", width - 2, "Int", height + shift, bounds)
@@ -925,8 +920,6 @@ RenderButtonFace(wParam, lParam, *)
 PaintButtonArtwork(graphics, face, width, height, shift)
 {
     global ButtonPaint, EnhancedReadability
-    if face.HasOwnProp("QuickKeySlot")
-        return PaintQuickKeySlotArtwork(graphics, face, width, height)
     scale := width / 220
     if face.HasOwnProp("IsChatTab")
     {
@@ -968,31 +961,6 @@ PaintButtonArtwork(graphics, face, width, height, shift)
         DllCall("gdiplus\GdipCreatePen1", "UInt", 0xFFE9C875, "Float", 2.0, "Int", 2, "Ptr*", &pen)
         DllCall("gdiplus\GdipDrawRectangleI", "Ptr", graphics, "Ptr", pen, "Int", 1, "Int", 1 + shift, "Int", width - 3, "Int", height - 4)
         DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
-    }
-}
-
-; Dark square with a thin gold rim, using the same buffered button painter
-; and native click/focus behavior as the other launcher controls.
-PaintQuickKeySlotArtwork(graphics, face, width, height)
-{
-    selected := face.QuickKeySelected
-    fill := selected ? 0xFF594322 : face.State = "down" ? 0xFF49351E
-        : face.State = "hover" ? 0xFF292116 : 0xFF10100E
-    rim := selected || face.State = "hover" ? 0xFFE6C17B : 0xFFC5A45C
-    DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", fill)
-    pen := 0
-    thickness := Max(1, Round(Min(width, height) / 45))
-    if !DllCall("gdiplus\GdipCreatePen1", "UInt", rim, "Float", thickness, "Int", 2, "Ptr*", &pen)
-    {
-        try
-        {
-            DllCall("gdiplus\GdipDrawRectangleI", "Ptr", graphics, "Ptr", pen,
-                "Int", 1, "Int", 1, "Int", Max(1, width - 3), "Int", Max(1, height - 3))
-            if selected && width > 8 && height > 8
-                DllCall("gdiplus\GdipDrawRectangleI", "Ptr", graphics, "Ptr", pen,
-                    "Int", 3, "Int", 3, "Int", width - 7, "Int", height - 7)
-        }
-        finally DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
     }
 }
 
