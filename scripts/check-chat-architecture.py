@@ -2450,12 +2450,16 @@ expect(
     and 'NativeMacroChoiceGridPlan(9, minWidth, 34)' in launcher_smoke_tests
     and 'intro := ReadNativeMacroPanelIntro(path)' in macro_menu_ui
     and 'y := AddNativeMacroPanelIntro(panel, link.PanelSpec.Intro, y, contentWidth)' in macro_menu_ui
-    and 'AddGoldPromptCopy(panel, 28, y, contentWidth, 20, copy)' in macro_menu_ui
+    and 'AddGoldPromptCopy(panel, 28, y, contentWidth, 20, copy, true)' in macro_menu_ui
     and 'spec.Intro.Paragraphs.Length != 2' in launcher_smoke_tests
     and 'statusHeight := NativeMacroStatusHeight(status, initialStatus)' in macro_menu_ui
     and 'y += statusHeight + 12' in macro_menu_ui
     and 'UpdateNativeMacroPanelStatus(panel, view.Status)' in macro_menu_ui
     and 'CheckNativeMacroStatusSpacing()' in launcher_smoke_tests
+    and 'AddGoldPromptCopy(panel, 28, 22, contentWidth, 34, windowHeading, true)' in macro_menu_ui
+    and 'if field.DetailSample != ""' in macro_menu_ui
+    and 'y += height + 11' in macro_menu_ui
+    and 'if !centeredFound || !defaultFound' in launcher_smoke_tests
     and 'feedbackHeight := NativeMacroStatusHeight(feedback, "")' in macro_menu_ui
     and 'UpdateNativeMacroPanelFeedback(panel, caption)' in macro_menu_ui
     and 'view.Message = "Saved" ? "Settings saved"' in macro_menu_ui

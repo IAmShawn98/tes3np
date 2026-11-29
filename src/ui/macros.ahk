@@ -1743,11 +1743,11 @@ AddNativeMacroPanelIntro(panel, intro, y, contentWidth := 624)
     if intro.Heading != ""
     {
         SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
-        y += 24 + AddGoldPromptCopy(panel, 28, y, contentWidth, 24, intro.Heading) + 4
+        y += 24 + AddGoldPromptCopy(panel, 28, y, contentWidth, 24, intro.Heading, true) + 4
     }
     SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
     for copy in intro.Paragraphs
-        y += 20 + AddGoldPromptCopy(panel, 28, y, contentWidth, 20, copy) + 5
+        y += 20 + AddGoldPromptCopy(panel, 28, y, contentWidth, 20, copy, true) + 5
     return y + 8
 }
 
@@ -2091,11 +2091,11 @@ OpenNativeMacroPanel(item, link)
         panel := CreateGoldNativePrompt(owner, "tes3np - " spec.WindowTitle, spec.WindowWidth, 620)
         SetAccessibleTextFont(panel, "s17 Bold cC5A45C", LauncherThemeFont())
         windowHeading := spec.WindowHeading = "" ? SubStr(item.Name, 1, 100) : spec.WindowHeading
-        y := 22 + 42 + AddGoldPromptCopy(panel, 28, 22, contentWidth, 34, windowHeading)
+        y := 22 + 42 + AddGoldPromptCopy(panel, 28, 22, contentWidth, 34, windowHeading, true)
         SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
         initialView := ReadNativeMacroPanelView(link)
         initialStatus := IsObject(initialView) ? initialView.Status : "Waiting for macro status..."
-        status := panel.Add("Text", "x28 y" y " w" contentWidth " BackgroundTrans +Wrap", initialStatus)
+        status := panel.Add("Text", "x28 y" y " w" contentWidth " Center BackgroundTrans +Wrap", initialStatus)
         statusHeight := NativeMacroStatusHeight(status, initialStatus)
         status.Move(, , , statusHeight)
         y += statusHeight + 12
@@ -2103,7 +2103,7 @@ OpenNativeMacroPanel(item, link)
         if link.PanelSpec.FieldsHeading != ""
         {
             SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
-            y += 24 + AddGoldPromptCopy(panel, 28, y, contentWidth, 24, link.PanelSpec.FieldsHeading) + 4
+            y += 24 + AddGoldPromptCopy(panel, 28, y, contentWidth, 24, link.PanelSpec.FieldsHeading, true) + 4
         }
         edits := Map(), pickers := Map()
         for field in link.PanelSpec.Fields
@@ -2116,7 +2116,7 @@ OpenNativeMacroPanel(item, link)
                 continue
             }
             SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-            label := panel.Add("Text", "x28 y" (y + 4) " w" labelWidth " BackgroundTrans +Wrap", field.Label)
+            label := panel.Add("Text", "x28 y" (y + 4) " w" labelWidth " Center BackgroundTrans +Wrap", field.Label)
             label.GetPos(, , , &lh)
             height := Max(34, lh + 8, MeasureAccessibleSingleLineText(label, "Ag").Height + 10)
             edit := AddNativeMacroPanelEdit(panel, y, height, field.Kind = "ordered-choice", contentWidth)
@@ -2159,7 +2159,7 @@ OpenNativeMacroPanel(item, link)
             }
         }
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-        feedback := panel.Add("Text", "x28 y" y " w" contentWidth " BackgroundTrans +Wrap", "")
+        feedback := panel.Add("Text", "x28 y" y " w" contentWidth " Center BackgroundTrans +Wrap", "")
         feedbackHeight := NativeMacroStatusHeight(feedback, "")
         feedback.Move(, , , feedbackHeight)
         y += feedbackHeight + 10
@@ -2419,11 +2419,14 @@ AddNativeMacroEventGrid(panel, field, &y, contentWidth := 624)
     y += hh + 6
     SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
     help := panel.Add("Text", "x28 y" y " w" contentWidth " Center BackgroundTrans +Wrap", "")
-    sample := field.HelpSample Chr(10) field.DetailSample
+    sample := field.HelpSample
+    if field.DetailSample != ""
+        sample .= Chr(10) field.DetailSample
     height := Max(MeasureAccessibleWrappedText(help, sample, contentWidth),
         MeasureAccessibleWrappedText(help, "Ag" Chr(10) "Ag", contentWidth))
     help.Move(, , , height + 6)
-    y += height + 14
+    ; Keep the six-unit text padding and five-unit clear gap.
+    y += height + 11
     buttons := Map(), minSize := 48
     Loop field.Slots
     {

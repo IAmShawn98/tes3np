@@ -4741,6 +4741,19 @@ CheckNativeMacroStatusSpacing()
     {
         fixtureGui.NativePromptHeight := 200
         fixtureGui.NativePromptBackground := fixtureGui.Add("Text", "x2 y2 w196 h196")
+        SetAccessibleTextFont(fixtureGui, "s10 Norm", LauncherThemeFont())
+        AddGoldPromptCopy(fixtureGui, 8, 0, 184, 20, "Centered copy", true)
+        AddGoldPromptCopy(fixtureGui, 8, 0, 184, 20, "Default copy")
+        centeredFound := false, defaultFound := false
+        for control in fixtureGui
+        {
+            if control.Text = "Centered copy"
+                centeredFound := (DllCall("GetWindowLong", "Ptr", control.Hwnd, "Int", -16, "Int") & 0x1F) = 1
+            else if control.Text = "Default copy"
+                defaultFound := (DllCall("GetWindowLong", "Ptr", control.Hwnd, "Int", -16, "Int") & 0x1F) = 0
+        }
+        if !centeredFound || !defaultFound
+            return false
         SetAccessibleTextFont(fixtureGui, "s11 Norm", LauncherThemeFont())
         status := fixtureGui.Add("Text", "x8 y10 w184 BackgroundTrans +Wrap", "Waiting")
         shortHeight := NativeMacroStatusHeight(status, "Waiting")

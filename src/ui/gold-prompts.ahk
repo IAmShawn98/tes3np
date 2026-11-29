@@ -66,9 +66,10 @@ CreateGoldNativePrompt(owner, title, width, height)
     }
 }
 
-AddGoldPromptCopy(panel, x, y, width, reservedHeight, text)
+AddGoldPromptCopy(panel, x, y, width, reservedHeight, text, centered := false)
 {
-    label := panel.Add("Text", "x" x " y" y " w" width " BackgroundTrans +Wrap", text)
+    alignment := centered ? " Center" : ""
+    label := panel.Add("Text", "x" x " y" y " w" width " BackgroundTrans +Wrap" alignment, text)
     label.GetPos(, , , &measuredHeight)
     ; Leave a little room for independent font and control rounding when scaled.
     height := Max(reservedHeight, measuredHeight + 4)
