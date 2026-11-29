@@ -540,7 +540,7 @@ CheckCrashRecoveryProfiles()
         || NativeMacroPanelText("bad" Chr(10) "value", 120)
         || NativeMacroPanelText("too long", 4)
         || !CheckNativeMacroPanelProtocol()
-        || !CheckNativeMacroStatusSpacing() || !CheckNativeMacroEventGrid() || !CheckNativeMacroCustomActions()
+        || !CheckNativeMacroStatusSpacing() || !CheckNativeMacroEventGrid() || !CheckNativeMacroCustomActions() || !CheckMacroSourceRefresh()
         ExitApp(222)
     disabled := NewCharacterProfile()
     record := NewTrackedGameSession(disabled)
@@ -4797,6 +4797,52 @@ CheckNativeMacroStatusSpacing()
         return false
     finally
         fixtureGui.Destroy()
+}
+
+CheckMacroSourceRefresh()
+{
+    folder := A_Temp "\tes3np-source-check-" NewLauncherFileId()
+    try
+    {
+        DirCreate(folder)
+        script := folder "\sample.ahk"
+        FileAppend("old", script, "UTF-8-RAW")
+        item := {Folder: folder, Entry: "sample.ahk", Kind: "Macro"}
+        RefreshMacroSourceChange(item, true)
+        if item.SourceChanged || !FileExist(folder "\.tes3np-source-state.txt")
+            return false
+        FileAppend("setting", folder "\settings.ini", "UTF-8-RAW")
+        FileAppend("log", folder "\trace.log", "UTF-8-RAW")
+        RefreshMacroSourceChange(item)
+        if item.SourceChanged
+            return false
+        FileDelete(script)
+        FileAppend("new", script, "UTF-8-RAW")
+        RefreshMacroSourceChange(item)
+        if !item.SourceChanged
+            return false
+        snapshot := MacroSourceSnapshot(folder)
+        if !IsObject(snapshot) || !SaveMacroSourceSnapshot(folder, snapshot)
+            return false
+        RefreshMacroSourceChange(item)
+        if item.SourceChanged
+            return false
+        FileAppend("extra", folder "\body.ini", "UTF-8-RAW")
+        RefreshMacroSourceChange(item)
+        if !item.SourceChanged
+            return false
+        FileDelete(folder "\body.ini")
+        RefreshMacroSourceChange(item)
+        if item.SourceChanged
+            return false
+        FileDelete(script)
+        RefreshMacroSourceChange(item)
+        return item.SourceChanged
+    }
+    catch
+        return false
+    finally
+        try DirDelete(folder, true)
 }
 
 CheckNativeMacroCustomActions()

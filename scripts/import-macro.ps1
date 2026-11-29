@@ -21,7 +21,7 @@ try {
     $paths = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $directories = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $files = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $reserved = @('.import-success', '.import-error', '.tes3np-package.ini')
+    $reserved = @('.import-success', '.import-error', '.tes3np-package.ini', '.tes3np-source-state.txt', '.tes3np-source-state.tmp')
     $plan = @()
     $stage = 'Checking ZIP paths'
     # Validate the complete archive before extracting any file.

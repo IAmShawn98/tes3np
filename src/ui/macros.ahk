@@ -69,29 +69,33 @@ BuildMacroBookPanel()
     ; Keep the compact Upload action aligned with the introduction.
     MacroImportButton := AddStyledButton(CharacterPage, 525, 188, 150, 29,
         "Upload Macro", ImportMacroPackage)
+    CharacterPage.MacroUpdateButton := AddStyledButton(CharacterPage, 685, 188, 150, 29,
+        "Update Macros", UpdateInstalledMacros)
+    CharacterPage.MacroUpdateButton.Visible := false
     ; Progress and failure feedback for imports appears under Upload.
     SetAccessibleTextFont(CharacterPage, "s9 Norm c241408", LauncherMorrowindFont)
     MacroStatus := CharacterPage.Add("Text",
         "x525 y224 w355 h30 Hidden BackgroundTrans c241408", "")
     MacroBookControls.Push(CharacterPage.MacroPreviousPage, CharacterPage.MacroPageLabel,
-        CharacterPage.MacroNextPage, MacroImportButton, MacroStatus)
+        CharacterPage.MacroNextPage, MacroImportButton, CharacterPage.MacroUpdateButton, MacroStatus)
     LoadMacroPackages()
     ShowMacroBookPanel()
 }
 
 ShowMacroBookPanel()
 {
-    global MacroBookControls, MacroList, MacroNameEdit
+    global MacroBookControls, MacroList, MacroNameEdit, CharacterPage
     ; The editor's hide path may run before the book has built its controls.
     if !IsObject(MacroList)
         return
     MacroNameEdit.EditingItem := 0
     MacroNameEdit.ErrorText := ""
     for control in MacroBookControls
-        if control != MacroList
+        if control != MacroList && control != CharacterPage.MacroUpdateButton
             control.Visible := true
     ; Retain the legacy ListView only as an invisible selection model.
     MacroList.Visible := false
+    RefreshMacroSourceChanges(true)
     RefreshMacroButtons()
 }
 
@@ -213,8 +217,19 @@ GetMacroUploadMetrics()
                     MacroStatus, caption, BookS(351)) + BookS(4)) / scale))
         }
     }
+    hasUpdate := IsObject(CharacterPage) && CharacterPage.HasOwnProp("MacroUpdateButton")
+        && HasMacroSourceChanges()
+    updateWidth := 150, updateHeight := 29, stackUpdate := false
+    if hasUpdate
+    {
+        metrics := BookActionMetrics(CharacterPage.MacroUpdateButton, "Update Macros", 150, 29)
+        updateWidth := Min(355, metrics.Width), updateHeight := metrics.Height
+        stackUpdate := width + updateWidth + 10 > 355
+    }
+    stackHeight := !hasUpdate ? height : (stackUpdate ? height + updateHeight + 7 : Max(height, updateHeight))
     return {UploadWidth: width, UploadHeight: height, FeedbackHeight: feedbackHeight,
-        FeedbackOffset: height + 7, NavigationHeight: navHeight}
+        UpdateWidth: updateWidth, UpdateHeight: updateHeight, StackUpdate: stackUpdate, HasUpdate: hasUpdate,
+        FeedbackOffset: stackHeight + 7, NavigationHeight: navHeight}
 }
 
 GetMacroVisibleSlots()
@@ -312,8 +327,10 @@ ReflowPopulatedMacroBook()
         nameH := 22, actionH := 24, saveW := 49, pencilW := 21
         headerH := Max(nameH, statusH + 2)
         pitch := Max(70, headerH + 7 + actionH + 12)
-        upload := {UploadWidth: upload.UploadWidth, UploadHeight: 29, FeedbackHeight: 30,
-            FeedbackOffset: 36, NavigationHeight: upload.NavigationHeight}
+        if !upload.HasUpdate
+        {
+            upload.UploadHeight := 29, upload.FeedbackHeight := 30, upload.FeedbackOffset := 36
+        }
         slots := FitMacroViewport(offset, pitch, upload)
         if !slots
         {
@@ -527,6 +544,22 @@ RefreshMacroBookRows()
                 DllCall("RedrawWindow", "Ptr", CharacterPage.Hwnd,
                     "Ptr", 0, "Ptr", 0, "UInt", 0x385)
         }
+    }
+    if CharacterPage.HasOwnProp("MacroUpdateButton")
+    {
+        updateButton := CharacterPage.MacroUpdateButton
+        if upload.HasOwnProp("HasUpdate") && upload.HasUpdate
+        {
+            x := upload.StackUpdate ? 525 : 525 + upload.UploadWidth + 10
+            y := upload.StackUpdate ? desiredUploadY + upload.UploadHeight + 7 : desiredUploadY
+            MoveMacroStyledIfChanged(updateButton, x, y, upload.UpdateWidth, upload.UpdateHeight)
+            if !updateButton.Visible
+                updateButton.Visible := true
+            if updateButton.Enabled = busy
+                updateButton.Enabled := !busy
+        }
+        else if updateButton.Visible
+            updateButton.Visible := false
     }
     ; Follow Upload when its stack changes, but do not move/repaint this
     ; native HWND every one-second macro process polling refresh.
@@ -834,7 +867,7 @@ LoadMacroPackages()
         kind := IniRead(metadata, "Macro", "Kind", "Macro")
         entry := IniRead(metadata, "Macro", "Entry", "")
         target := kind = "App" ? IniRead(metadata, "Macro", "Target", "") : ""
-        if kind != "App" && (kind != "Macro" || !ValidMacroEntry(folder, entry))
+        if kind != "App" && kind != "Macro"
             continue
         name := IniRead(metadata, "Macro", "Name", "Macro")
         description := IniRead(metadata, "Macro", "Description", "")
@@ -842,6 +875,7 @@ LoadMacroPackages()
         item := {Folder: folder, Entry: entry, Name: name, Description: description,
             Kind: kind, Target: target, ProcessHandle: handle}
         MacroItems.Push(item)
+        RefreshMacroSourceChange(item, true)
         MacroList.Add(, name, kind = "App" && !ValidMacroApplication(item) ? "Missing"
             : (handle ? "Running" : "Ready"), MacroTypeLabel(item))
     }
@@ -877,6 +911,183 @@ ValidMacroEntry(folder, entry)
             return false
     attributes := FileExist(folder "\" entry)
     return attributes != "" && !InStr(attributes, "D")
+}
+
+MacroSourceSnapshot(folder)
+{
+    if !IsPlainLauncherFolder(folder)
+        return 0
+    try
+    {
+        records := [], total := 0, visited := 0
+        if !CollectMacroSourceSnapshot(folder, "", records, &total, &visited, 0)
+            return 0
+        copy := ""
+        for record in records
+            copy .= record Chr(10)
+        return {Text: "tes3np-source-v1" Chr(10) Sort(copy, "C")}
+    }
+    catch
+        return 0
+}
+
+CollectMacroSourceSnapshot(folder, relative, records, &total, &visited, depth)
+{
+    if depth > 16
+        return false
+    directory := relative = "" ? folder : folder "\" relative
+    Loop Files directory "\*", "FD"
+    {
+        visited += 1
+        if visited > 4000
+            return false
+        if InStr(A_LoopFileAttrib, "L")
+            continue
+        name := relative = "" ? A_LoopFileName : relative "\" A_LoopFileName
+        if InStr(A_LoopFileAttrib, "D")
+        {
+            if !CollectMacroSourceSnapshot(folder, name, records, &total, &visited, depth + 1)
+                return false
+            continue
+        }
+        if !RegExMatch(name, "i)\.ahk$") && !RegExMatch(name, "i)^(macro|panel|body)\.ini$")
+            continue
+        total += A_LoopFileSize
+        if records.Length >= 500 || total > 26214400
+            return false
+        digest := SHA256File(A_LoopFileFullPath)
+        if !RegExMatch(digest, "^[0-9a-f]{64}$")
+            return false
+        records.Push(StrLower(name) "|" digest)
+    }
+    return true
+}
+
+SaveMacroSourceSnapshot(folder, snapshot)
+{
+    path := folder "\.tes3np-source-state.txt"
+    temp := folder "\.tes3np-source-state.tmp"
+    try
+    {
+        if !IsPlainLauncherFolder(folder)
+            return false
+        for candidate in [path, temp]
+            if FileExist(candidate) && (InStr(FileExist(candidate), "L") || InStr(FileExist(candidate), "D"))
+                return false
+        if FileExist(temp)
+            FileDelete(temp)
+        FileAppend(snapshot.Text, temp, "UTF-8-RAW")
+        FileMove(temp, path, true)
+        return true
+    }
+    catch
+        return false
+}
+
+RefreshMacroSourceChange(item, initialize := false)
+{
+    item.SourceChanged := false
+    if item.Kind != "Macro"
+        return
+    snapshot := MacroSourceSnapshot(item.Folder)
+    if !IsObject(snapshot)
+        return
+    path := item.Folder "\.tes3np-source-state.txt"
+    try
+    {
+        if !FileExist(path)
+        {
+            if initialize && ValidMacroEntry(item.Folder, item.Entry)
+                SaveMacroSourceSnapshot(item.Folder, snapshot)
+            return
+        }
+        if InStr(FileExist(path), "L") || FileGetSize(path) > 262144
+            return
+        baseline := FileRead(path, "UTF-8")
+        if SubStr(baseline, 1, 17) != "tes3np-source-v1" Chr(10)
+            return
+        item.SourceChanged := baseline != snapshot.Text
+    }
+}
+
+HasMacroSourceChanges()
+{
+    global MacroItems
+    for item in MacroItems
+        if item.HasOwnProp("SourceChanged") && item.SourceChanged
+            return true
+    return false
+}
+
+RefreshMacroSourceChanges(force := false)
+{
+    global MacroItems, MacroImport
+    static lastScan := 0, scanning := false
+    if scanning || IsObject(MacroImport) || (!force && A_TickCount - lastScan < 3000)
+        return
+    scanning := true
+    try
+    {
+        for item in MacroItems
+            RefreshMacroSourceChange(item, true)
+        lastScan := A_TickCount
+    }
+    finally scanning := false
+}
+
+UpdateInstalledMacros(*)
+{
+    global MacroItems, MacroList, MacroImport, MacroNameEdit
+    if IsObject(MacroImport)
+        return
+    RefreshMacroSourceChanges(true)
+    updated := 0, blocked := 0
+    for row, item in MacroItems
+    {
+        if !item.HasOwnProp("SourceChanged") || !item.SourceChanged
+            continue
+        if MacroProcessRunning(item)
+            || (IsObject(MacroNameEdit.EditingItem) && MacroNameEdit.EditingItem = item)
+        {
+            blocked += 1
+            continue
+        }
+        try
+        {
+            manifest := item.Folder "\macro.ini"
+            entry := IniRead(manifest, "Macro", "Entry", item.Entry)
+            if !ValidMacroEntry(item.Folder, entry)
+                throw Error("Invalid macro entry.")
+            if IniRead(manifest, "Macro", "PanelProtocol", "") = "1"
+                && !IsObject(ReadNativeMacroPanelSpec(item.Folder))
+                throw Error("Invalid macro panel.")
+            snapshot := MacroSourceSnapshot(item.Folder)
+            if !IsObject(snapshot)
+                throw Error("Source check failed.")
+            metadata := item.Folder "\.tes3np-package.ini"
+            if !FileExist(metadata) || InStr(FileExist(metadata), "L")
+                throw Error("Missing package metadata.")
+            if entry != item.Entry
+                IniWrite(entry, metadata, "Macro", "Entry")
+            if !SaveMacroSourceSnapshot(item.Folder, snapshot)
+            {
+                if entry != item.Entry
+                    IniWrite(item.Entry, metadata, "Macro", "Entry")
+                throw Error("Could not save source snapshot.")
+            }
+            item.Entry := entry
+            item.SourceChanged := false
+            item.LastError := ""
+            MacroList.Modify(row, , item.Name, "Ready", MacroTypeLabel(item))
+            updated += 1
+        }
+        catch
+            blocked += 1
+    }
+    RefreshMacroSourceChanges(true)
+    RefreshMacroButtons()
+    if blocked
+        MsgBox("Updated " updated " macro(s). " blocked " could not be updated. Stop running macros, finish renaming, or correct invalid package files and try again.", "Update Macros")
 }
 
 RefreshMacroButtons(*)
@@ -1066,8 +1277,10 @@ AddImportedMacro(folder, name, description, entry, kind := "Macro", target := ""
         {
             BeginInterfaceUpdate(MacroPage, "Updating macro list...")
             row := MacroList.Add(, name, "Ready", kind = "App" ? "App" : "Macro")
-            MacroItems.Push({Folder: folder, Entry: entry, Name: name, Description: description,
-                Kind: kind, Target: target, ProcessHandle: 0})
+            item := {Folder: folder, Entry: entry, Name: name, Description: description,
+                Kind: kind, Target: target, ProcessHandle: 0}
+            MacroItems.Push(item)
+            RefreshMacroSourceChange(item, true)
             MacroList.Modify(row, "Select Focus")
             MacroScrollOffset := Max(0, row - 1)
             RefreshMacroButtons()
@@ -1176,6 +1389,13 @@ RunSelectedMacro(*)
         RefreshMacroButtons()
         return
     }
+    RefreshMacroSourceChange(macro)
+    if macro.HasOwnProp("SourceChanged") && macro.SourceChanged
+    {
+        RefreshMacroButtons()
+        MsgBox("This macro's installed source files changed. Use Update Macros before running it.", "Update Macros")
+        return
+    }
     if MsgBox("Run " macro.Name "? This tool executes code on your computer. Only run files you trust.", "Run macro / app", 0x124) != "Yes"
         return
     sessionAware := false
@@ -1279,6 +1499,7 @@ RefreshMacroProcesses()
                 ValidMacroApplication(macro) ? "Ready" : "Missing", MacroTypeLabel(macro))
         }
     PollMacroSessionLinks()
+    RefreshMacroSourceChanges()
     RefreshMacroButtons()
 }
 

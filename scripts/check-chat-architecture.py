@@ -2492,6 +2492,11 @@ expect(
     and 'panel.ActionButtons[eventId].Spec.Action != "command"' in macro_menu_ui
     and 'if action = "save" || action = "button"' in macro_menu_ui
     and 'CheckNativeMacroCustomActions()' in launcher_smoke_tests
+    and '"Update Macros", UpdateInstalledMacros)' in macro_menu_ui
+    and 'digest := SHA256File(A_LoopFileFullPath)' in macro_menu_ui
+    and 'item.SourceChanged := baseline != snapshot.Text' in macro_menu_ui
+    and 'RefreshMacroSourceChanges()' in macro_menu_ui
+    and 'CheckMacroSourceRefresh()' in launcher_smoke_tests
     and 'spec.WindowWidth != 800' in launcher_smoke_tests
     and 'MacroQuickKeyRoute' not in macro_menu_ui
     and 'EditMacroQuickKeyPlan' not in macro_menu_ui
