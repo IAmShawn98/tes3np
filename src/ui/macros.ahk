@@ -3559,16 +3559,21 @@ StopNativeMacroOverlayTracking(overlay)
     }
 }
 
-NativeMacroOverlayForeground(overlay, hwnd)
+NativeMacroOverlayWindowVisible(hwnd)
 {
-    target := "ahk_id " hwnd
-    return !!WinActive(target) || (IsObject(overlay) && overlay.HasOwnProp("Tracking")
-        && GameLoginProgressIsDragging(overlay.Tracking, hwnd))
+    ; An inactive game still owns its overlay. Only actual window visibility
+    ; matters here; input authorization remains a separate extension concern.
+    if !hwnd || !DllCall("IsWindow", "Ptr", hwnd)
+        || !DllCall("IsWindowVisible", "Ptr", hwnd) || DllCall("IsIconic", "Ptr", hwnd)
+        return false
+    cloaked := 0
+    try DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", hwnd, "UInt", 14, "UInt*", &cloaked, "UInt", 4, "Int")
+    return !cloaked
 }
 
 PositionNativeMacroOverlay(overlay, hwnd)
 {
-    if DllCall("IsIconic", "Ptr", hwnd) || !DllCall("IsWindowVisible", "Ptr", hwnd)
+    if !NativeMacroOverlayWindowVisible(hwnd)
         return false
     WinGetClientPos(&x, &y, &w, &h, "ahk_id " hwnd)
     if w < overlay.Width + 24 || h < overlay.Height + 24
@@ -3601,8 +3606,12 @@ OnNativeMacroOverlayLocationChange(hook, event, hwnd, objectId, childId, threadI
                 || !link.Record.Handle
                 || DllCall("WaitForSingleObject", "Ptr", link.Record.Handle, "UInt", 0, "UInt") != 258
                 || DllCall("GetProcessId", "Ptr", link.Record.Handle, "UInt") != link.Record.PID
-                || !NativeMacroOverlayForeground(overlay, hwnd)
                 continue
+            if !NativeMacroOverlayWindowVisible(hwnd)
+            {
+                HideNativeMacroOverlay(link)
+                return
+            }
             ; Fast path: translate the already painted card; never read INI,
             ; rebuild the layout or take keyboard focus inside the callback.
             try PositionNativeMacroOverlay(overlay, hwnd)
@@ -3635,7 +3644,7 @@ RefreshNativeMacroOverlay(link)
             DestroyNativeMacroOverlay(link)
             old := 0
         }
-        if !NativeMacroOverlayForeground(old, record.HWND) || WinGetMinMax(target) = -1
+        if !NativeMacroOverlayWindowVisible(record.HWND)
         {
             HideNativeMacroOverlay(link)
             return
@@ -3679,7 +3688,7 @@ RefreshNativeMacroOverlay(link)
             if !candidate.Fits
                 return
             candidate.LayoutKey := layoutKey
-            if !NativeMacroOverlayGameReady(link) || !NativeMacroOverlayForeground(old, record.HWND)
+            if !NativeMacroOverlayGameReady(link) || !NativeMacroOverlayWindowVisible(record.HWND)
                 return
             ; Reveal a complete replacement before retiring the previous
             ; card. No deliberate hide/destroy gap during ordinary reflow.
@@ -3705,12 +3714,12 @@ RefreshNativeMacroOverlay(link)
     catch
     {
         ; Keep a matching painted card on a transient layout error only
-        ; while the same valid game still owns the foreground.
+        ; while the same valid game window remains visible.
         try
         {
             if !NativeMacroOverlayGameReady(link)
                 DestroyNativeMacroOverlay(link)
-            else if !NativeMacroOverlayForeground(link.Overlay, link.Record.HWND)
+            else if !NativeMacroOverlayWindowVisible(link.Record.HWND)
                 HideNativeMacroOverlay(link)
         }
         catch

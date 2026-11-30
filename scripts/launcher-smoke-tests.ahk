@@ -54,7 +54,7 @@ RunLauncherChecks(args)
         case "--check-owned-menu-scaling":
             CheckOwnedMenuScaling()
         case "--check-game-login-card":
-            ExitApp(CheckGameLoginCardStacking() ? 0 : 231)
+            ExitApp(CheckGameLoginCardStacking() && CheckNativeMacroOverlayStacking() ? 0 : 231)
     }
 }
 
@@ -256,6 +256,68 @@ CheckGameLoginCardStacking()
     }
     FileAppend("PASS: login card stays with the game during focus and position changes`n", "*")
     return true
+}
+
+
+; Exercise the actual extension positioning path while a covering window
+; is above the game, and when the game is minimized, restored or hidden.
+CheckNativeMacroOverlayStacking()
+{
+    game := Gui("-Caption +ToolWindow -DPIScale", "Extension game fixture")
+    cover := Gui("-Caption +ToolWindow -DPIScale", "Extension cover fixture")
+    card := Gui("-Caption +ToolWindow -DPIScale +E0x08080020", "Extension card fixture")
+    overlay := {Window: card, Width: 100, Height: 120, Shown: false, X: 0, Y: 0}
+    link := {Overlay: overlay}
+    try
+    {
+        game.Show("NA x60 y60 w480 h400")
+        cover.Show("NA x280 y180 w240 h240")
+        card.Show("Hide x80 y80 w100 h120")
+        if !DllCall("SetLayeredWindowAttributes", "Ptr", card.Hwnd, "UInt", 0, "UChar", 255, "UInt", 2)
+            return false
+        for topOfBand in [0, -1, -2]
+        {
+            if !DllCall("SetWindowPos", "Ptr", game.Hwnd, "Ptr", topOfBand,
+                "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x13, "Int")
+                return false
+            if !DllCall("SetWindowPos", "Ptr", cover.Hwnd, "Ptr", topOfBand,
+                "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x13, "Int")
+                return false
+            foreground := DllCall("GetForegroundWindow", "Ptr")
+            if !NativeMacroOverlayWindowVisible(game.Hwnd)
+                || !PositionNativeMacroOverlay(overlay, game.Hwnd)
+                || !DllCall("IsWindowVisible", "Ptr", card.Hwnd)
+                || DllCall("GetWindow", "Ptr", game.Hwnd, "UInt", 3, "Ptr") != card.Hwnd
+                || DllCall("GetWindow", "Ptr", card.Hwnd, "UInt", 3, "Ptr") != cover.Hwnd
+                || DllCall("GetForegroundWindow", "Ptr") != foreground
+                return false
+        }
+        ; SW_SHOWMINNOACTIVE: the visibility predicate, not focus, must hide
+        ; the card when the game is minimized.
+        DllCall("ShowWindow", "Ptr", game.Hwnd, "Int", 7)
+        if NativeMacroOverlayWindowVisible(game.Hwnd) || PositionNativeMacroOverlay(overlay, game.Hwnd)
+            return false
+        HideNativeMacroOverlay(link)
+        if overlay.Shown || DllCall("IsWindowVisible", "Ptr", card.Hwnd)
+            return false
+        WinRestore("ahk_id " game.Hwnd)
+        foreground := DllCall("GetForegroundWindow", "Ptr")
+        if !NativeMacroOverlayWindowVisible(game.Hwnd) || !PositionNativeMacroOverlay(overlay, game.Hwnd)
+            || !overlay.Shown || !DllCall("IsWindowVisible", "Ptr", card.Hwnd)
+            || DllCall("GetForegroundWindow", "Ptr") != foreground
+            return false
+        game.Hide()
+        if NativeMacroOverlayWindowVisible(game.Hwnd) || PositionNativeMacroOverlay(overlay, game.Hwnd)
+            return false
+        HideNativeMacroOverlay(link)
+        return !overlay.Shown && !DllCall("IsWindowVisible", "Ptr", card.Hwnd)
+    }
+    finally
+    {
+        card.Destroy()
+        cover.Destroy()
+        game.Destroy()
+    }
 }
 
 CheckGameLoginCardMoveTracking(game, card, layout)

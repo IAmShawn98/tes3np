@@ -2572,6 +2572,20 @@ expect(
     and 'StopNativeMacroOverlayTracking(old)' in macro_menu_ui,
 )
 
+overlay_presentation = macro_menu_ui[macro_menu_ui.index("\nNativeMacroOverlayWindowVisible(hwnd)\n"):]
+expect(
+    "Macro overlay visibility follows the associated game instead of keyboard focus",
+    'NativeMacroOverlayWindowVisible(record.HWND)' in overlay_presentation
+    and 'NativeMacroOverlayWindowVisible(hwnd)' in overlay_presentation
+    and 'DllCall("IsIconic", "Ptr", hwnd)' in overlay_presentation
+    and 'DllCall("IsWindowVisible", "Ptr", hwnd)' in overlay_presentation
+    and 'DwmGetWindowAttribute' in overlay_presentation
+    and 'WinActive(' not in overlay_presentation
+    and 'NativeMacroOverlayForeground' not in macro_menu_ui
+    and 'PositionGameLoginProgress(overlay.Window.Hwnd' in overlay_presentation
+    and 'CheckNativeMacroOverlayStacking()' in launcher_smoke_tests,
+)
+
 login_progress = (ROOT / "src" / "ui" / "login-progress.ahk").read_text(encoding="utf-8-sig")
 login_cleanup = section_between(login_progress, "UpdateGameLoginProgress(*)", "\n}")
 session_stop = section_between(session, "StopClient(*)", "\nFindGameWindow(")
