@@ -82,7 +82,7 @@ class TES3NPConnection {
         if !this.Alive()
             return false
         path := this.Folder "\" name
-        temp := path ".sdk.tmp"
+        temp := this.Folder "\" RegExReplace(name, "\.(ini|txt)$", ".tmp")
         try {
             if FileExist(temp)
                 FileDelete(temp)

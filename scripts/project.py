@@ -142,7 +142,12 @@ def check(allow_missing_payload: bool = False) -> None:
                 # Existing application includes are rooted at the repo;
                 # standalone diagnostic fixture scripts may include their
                 # neighbor paths relative to the file containing #Include.
-                include = ROOT / include_text
+                # SDK modules resolve their sibling includes via A_LineFile.
+                if relative.startswith("sdk/") and include_text.startswith("%A_LineFile%/../"):
+                    include_text = include_text.removeprefix("%A_LineFile%/../")
+                    include = path.parent / include_text
+                else:
+                    include = ROOT / include_text
                 if not include.is_file():
                     include = path.parent / include_text
                 if not include.is_file():

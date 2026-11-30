@@ -64,9 +64,14 @@ class TES3NPPanel {
             serial := TES3NPWire.UInt(command["Serial"], 999999999)
             if serial != this.Ack + 1
                 return
+        } catch {
+            return
+        }
+        ; Reject a well-framed next serial with feedback rather than leaving the host waiting.
+        try {
             action := command["Action"]
             if !RegExMatch(action, "^(save|extra|button|event)$")
-                return
+                throw ValueError("Unsupported action.")
             eventId := command.Get("Event", "")
             field := command.Get("Field", "")
             drafts := Map()
@@ -90,6 +95,9 @@ class TES3NPPanel {
                     throw ValueError("Inactive grid control.")
             }
         } catch {
+            this.Ack := serial
+            this.SetMessage("Invalid extension command.")
+            this.Publish()
             return
         }
         ; Record the serial before calling extension code, even on callback failure.

@@ -18,5 +18,53 @@ try TES3NPWire.ParseIni(raw Chr(10) "TITLE=again")
 catch ValueError
     rejected := true
 Check(rejected, "Duplicate case-insensitive key")
+; A session-only client does not require a panel.
+class SDKTestConnection {
+    __New() {
+        this.Raw := "1|1|Waiting|0|0|0"
+        this.Command := ""
+        this.Fail := false
+        this.Writes := 0
+        this.ExistingChoice := ""
+        this.ExistingBirth := 0
+        this.Maintenance := false
+    }
+    Read(name, limit) {
+        return name = "state.txt" ? this.Raw : this.Command
+    }
+    Write(name, payload, limit, encoding := "UTF-8-RAW") {
+        this.Writes += 1
+        this.Payload := payload
+        return !this.Fail
+    }
+}
+fixture := SDKTestConnection()
+observer := TES3NPSession(fixture)
+Check(observer.Read().State = "Waiting", "Session-only observer")
+Check(!observer.Ready(), "Waiting not ready")
+Check(!observer.Request("restart"), "Maintenance requires opt-in")
+Check(observer.Request("arm") && observer.Serial = 2, "Explicit request")
+Check(!observer.Request("stop"), "Pending serial blocks request")
+
+fixturePanel := TES3NPPanel(fixture)
+fixturePanel.SetValue("title", "initial")
+fixturePanel.On("save", SDKTestSave.Bind(fixture))
+fixturePanel.Poll()
+fixture.Command := "[Command]" Chr(10) "Serial=1" Chr(10) "Action=save" Chr(10) "[Values]" Chr(10) "title=updated"
+fixturePanel.Poll()
+Check(fixturePanel.Ack = 1 && fixturePanel.Values["title"] = "updated", "Save applied")
+Check(fixturePanel.Dirty, "Failed publication remains pending")
+fixture.Fail := false
+fixturePanel.Poll()
+Check(!fixturePanel.Dirty && fixture.Calls = 1, "Callback not repeated on retry")
+fixture.Command := "[Command]" Chr(10) "Serial=2" Chr(10) "Action=save"
+fixturePanel.Poll()
+Check(fixturePanel.Ack = 2 && fixturePanel.Message = "Invalid extension command.", "Missing draft rejected")
 FileAppend("SDK wire tests passed." Chr(10), "*")
+SDKTestSave(fixture, panel, command) {
+    fixture.Calls := fixture.HasOwnProp("Calls") ? fixture.Calls + 1 : 1
+    fixture.Fail := true
+    panel.SetValue("title", command.Values["title"])
+    panel.SetMessage("Saved")
+}
 ExitApp(0)
