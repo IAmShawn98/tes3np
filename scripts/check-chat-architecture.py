@@ -2254,7 +2254,7 @@ expect(
     and 'MacroScrollOffset := (nextPage - 1) * slots' in macro_menu_ui
     and 'page.MacroPreviousPage.Enabled := plan.Number > 1' in macro_menu_ui
     and 'page.MacroNextPage.Enabled := plan.Number < plan.Total' in macro_menu_ui
-    and 'Extensions add new tools and features to TES3NP, including fishing macros.' in macro_menu_ui
+    and 'Extensions add capabilities on top of the vanilla launcher.' in macro_menu_ui
     and '"No extensions were found."' in macro_menu_ui
     and 'FitMacroViewport(offset, pitch, upload)' in macro_menu_ui
     and 'position <= plan.Count && index <= count' in macro_menu_ui
