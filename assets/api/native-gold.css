@@ -26,3 +26,8 @@
 .native-demo button:hover:not(:disabled){border-color:#f0d5a3;filter:brightness(1.15)}
 .native-demo button:disabled{opacity:.48;cursor:not-allowed}.native-edit{width:100%;font:inherit}
 .native-demo [hidden],.api-preview [hidden]{display:none!important}
+
+/* The field-free Hello Fetcher example keeps its compact footer left-aligned. */
+.hello-fetcher-preview .native-demo{max-width:680px;padding:20px}
+.hello-fetcher-preview .native-actions{justify-content:flex-start;margin-top:24px}
+.hello-fetcher-preview .native-button{font-weight:400;min-width:64px}
