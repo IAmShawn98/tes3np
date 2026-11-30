@@ -70,3 +70,10 @@ figcaption{font-size:.95rem;padding:10px 14px}figure{margin:18px 0 25px}
 .exercise{padding:10px 14px;border-left:2px solid #a6864d;background:#251c14}.next-topic{font-size:.94rem;border-top:1px solid var(--border);padding-top:12px}
 section:target{scroll-margin-top:24px}.guide-nav a:focus-visible{outline-offset:1px}
 @media(max-width:600px){.on-page ol{columns:1}}
+
+/* Shared Extensions wordmark; the dark source background blends into the header. */
+.extensions-brand{display:inline-block;max-width:100%;mix-blend-mode:lighten;vertical-align:middle}
+.extensions-brand img{display:block;width:min(280px,100%);height:auto;margin:0 auto}
+.extensions-home-title{margin:0}
+.extensions-page-header{padding:24px 20px 20px}
+.extensions-page-header:not(.extensions-overview-header) .extensions-brand img{width:min(200px,100%)}
