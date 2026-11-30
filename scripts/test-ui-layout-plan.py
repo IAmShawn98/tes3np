@@ -215,6 +215,9 @@ class LayoutPlanningTest(unittest.TestCase):
         self.assertEqual(controls["macro-1-rename"], layout.Rect(818, 145, 21, 22))
         self.assertLess(controls["macro-1-name"].right, controls["macro-1-status"].x)
         self.assertLess(controls["macro-1-status"].right, controls["macro-1-rename"].x)
+        self.assertEqual(controls["macro-1-remove"], layout.Rect(847, 145, 26, 22))
+        self.assertLess(controls["macro-1-rename"].right, controls["macro-1-remove"].x)
+        self.assertEqual(controls["macro-1-folder"], layout.Rect(768, 174, 112, 33))
         self.assertEqual(controls["macro-4-run"], layout.Rect(525, 396, 111, 33))
         self.assertEqual(controls["footer-close"], layout.Rect(795, 575, 90, 30))
 

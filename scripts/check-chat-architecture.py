@@ -2197,7 +2197,7 @@ expect(
     and 'panel.NativePromptBackground := panel.Add("Text",' in gold_prompts,
 )
 expect(
-    "Manage Macros empty state and Upload button do not leave blank action row",
+    "Extensions empty state and Upload button do not leave blank action row",
     'MacroEmptyNotice := CharacterPage.Add("Text", "x525 y150 w355 h28' in macro_menu_ui
     and 'MacroImportButton := AddStyledButton(CharacterPage, 525, 188, 150, 29,' in macro_menu_ui
     and 'emptyUploadY := count = 0 ? ReflowEmptyMacroBook() : 188' in macro_menu_ui
@@ -2207,7 +2207,7 @@ expect(
     and 'plan := GetMacroPagePlan(count, slots, MacroScrollOffset)' in macro_menu_ui,
 )
 expect(
-    "Manage Macros delegates shortcut configuration to each imported macro",
+    "Extensions delegates shortcut configuration to each imported macro",
     'MacroBindingsButton' not in macro_menu_ui
     and 'EditSelectedMacroBindings' not in macro_menu_ui
     and 'ReadMacroBindings' not in macro_menu_ui
@@ -2224,8 +2224,14 @@ expect(
     and 'return 188' in macro_menu_ui
     and 'pitch := Max(70, headerH + 7 + actionH + 12)' in macro_menu_ui
     and 'x := 557 + row.NameWidth' in macro_menu_ui
-    and 'available := Max(1, 880 - x - 8 - width)' in macro_menu_ui
+    and 'available := Max(1, 880 - x - 16 - width - row.RemoveWidth)' in macro_menu_ui
     and 'MoveMacroStyledIfChanged(row.Rename, x + statusW + 8, row.Y, width, row.NameHeight)' in macro_menu_ui
+    and 'MoveMacroStyledIfChanged(row.Remove, x + statusW + 16 + width, row.Y, row.RemoveWidth, row.NameHeight)' in macro_menu_ui
+    and 'Chr(0x1F5D1) Chr(0xFE0E), RemoveMacroBookRow.Bind(position)' in macro_menu_ui
+    and '"Open Folder", OpenMacroFolderRow.Bind(position)' in macro_menu_ui
+    and 'MacroOpenFolderPath(MacroItems[row], MacroRoot)' in macro_menu_ui
+    and 'CheckMacroOpenFolderPath()' in launcher_smoke_tests
+    and 'Open Folder caption clips.' in launcher_smoke_tests
     and 'Macro state must precede the rename button.' in launcher_smoke_tests
     and 'SetAccessibleTextFont(itemRow.Status, state.Error ? "cB22222" : "c241408")' in macro_menu_ui
     and 'Inline macro state overlaps name, rename or actions.' in launcher_smoke_tests
@@ -2248,8 +2254,8 @@ expect(
     and 'MacroScrollOffset := (nextPage - 1) * slots' in macro_menu_ui
     and 'page.MacroPreviousPage.Enabled := plan.Number > 1' in macro_menu_ui
     and 'page.MacroNextPage.Enabled := plan.Number < plan.Total' in macro_menu_ui
-    and 'Macros allow you to automate processes like fishing and training.' in macro_menu_ui
-    and '"No macros were found."' in macro_menu_ui
+    and 'Extensions add new tools and features to TES3NP, including fishing macros.' in macro_menu_ui
+    and '"No extensions were found."' in macro_menu_ui
     and 'FitMacroViewport(offset, pitch, upload)' in macro_menu_ui
     and 'position <= plan.Count && index <= count' in macro_menu_ui
     and 'Loop pagePlan.Count' in macro_menu_ui
@@ -2504,7 +2510,7 @@ expect(
     and 'panel.ActionButtons[eventId].Spec.Action != "command"' in macro_menu_ui
     and 'if action = "save" || action = "button"' in macro_menu_ui
     and 'CheckNativeMacroCustomActions()' in launcher_smoke_tests
-    and '"Update Macros", UpdateInstalledMacros)' in macro_menu_ui
+    and '"Update Extensions", UpdateInstalledMacros)' in macro_menu_ui
     and 'digest := SHA256File(A_LoopFileFullPath)' in macro_menu_ui
     and 'item.SourceChanged := baseline != snapshot.Text' in macro_menu_ui
     and 'RefreshMacroSourceChanges()' in macro_menu_ui

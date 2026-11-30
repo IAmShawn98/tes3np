@@ -14,12 +14,12 @@ BuildMacroBookPanel()
     MacroBookRows := []
     MacroScrollOffset := 0
     SetAccessibleTextFont(CharacterPage, "s19 Norm c241408", LauncherMorrowindFont)
-    heading := CharacterPage.Add("Text", "x525 y45 w355 h32 Center BackgroundTrans", "Manage Macros")
+    heading := CharacterPage.Add("Text", "x525 y45 w355 h32 Center BackgroundTrans", "Extensions")
     SetAccessibleTextFont(CharacterPage, "s11 Norm c241408", LauncherMorrowindFont)
     explanation := CharacterPage.Add("Text", "x525 y87 w355 h48 BackgroundTrans",
-        "Macros allow you to automate processes like fishing and training. The launcher contains some pre-built macros right out of the box for you to use right away. If you'd like, you can also write your own macros and upload them here for daily use.")
+        "Extensions add new tools and features to TES3NP, including fishing macros. Use existing extensions or upload your own.")
     MacroEmptyNotice := CharacterPage.Add("Text", "x525 y150 w355 h28 BackgroundTrans",
-        "No macros were found.")
+        "No extensions were found.")
     ; The hidden ListView retains every imported item and all existing handlers.
     ; Four reusable rows per page, not a limit on the number of macros.
     MacroList := CharacterPage.Add("ListView", "x525 y144 w355 h226 Hidden -Multi",
@@ -29,7 +29,7 @@ BuildMacroBookPanel()
     Loop 4
     {
         position := A_Index
-        ; Name, state and rename share a header; actions occupy the full lane.
+        ; Name, state, pencil and trash share a header; folder access replaces Remove below.
         y := 140 + (position - 1) * 70
         SetAccessibleTextFont(CharacterPage, "s9 Norm c241408", LauncherMorrowindFont)
         status := CharacterPage.Add("Text",
@@ -46,12 +46,16 @@ BuildMacroBookPanel()
             "Run", RunMacroBookRow.Bind(position))
         stop := AddStyledButton(CharacterPage, 646, y + 29, 112, 24,
             "Stop", StopMacroBookRow.Bind(position))
-        remove := AddStyledButton(CharacterPage, 768, y + 29, 112, 24,
-            "Remove", RemoveMacroBookRow.Bind(position))
+        openFolder := AddStyledButton(CharacterPage, 768, y + 29, 112, 24,
+            "Open Folder", OpenMacroFolderRow.Bind(position))
+        remove := AddStyledButton(CharacterPage, 847, y, 26, 22,
+            Chr(0x1F5D1) Chr(0xFE0E), RemoveMacroBookRow.Bind(position))
+        ButtonFaces[remove.Hwnd].UseControlPosition := true
+        SetAccessibleTextFont(remove, "s10 Bold", "Segoe UI Symbol")
         MacroBookRows.Push({Tick: tick, Status: status, StatusError: false,
-            Name: name, Rename: rename, Y: y, NameWidth: 125, NameScale: 0,
-            Run: run, Stop: stop, Remove: remove})
-        MacroBookControls.Push(tick, status, name, rename, run, stop, remove)
+            Name: name, Rename: rename, Y: y, NameWidth: 104, NameScale: 0,
+            Run: run, Stop: stop, Folder: openFolder, Remove: remove})
+        MacroBookControls.Push(tick, status, name, rename, run, stop, openFolder, remove)
     }
     SetAccessibleTextFont(CharacterPage, "s10 c382314", LauncherThemeFont())
     MacroNameEdit := AddThemedEdit(CharacterPage, "x551 y140 w125 h22 Hidden Limit100 -Multi")
@@ -68,9 +72,9 @@ BuildMacroBookPanel()
     CharacterPage.MacroNextPage.Visible := false
     ; Keep the compact Upload action aligned with the introduction.
     MacroImportButton := AddStyledButton(CharacterPage, 525, 188, 150, 29,
-        "Upload Macro", ImportMacroPackage)
+        "Upload Extension", ImportMacroPackage)
     CharacterPage.MacroUpdateButton := AddStyledButton(CharacterPage, 685, 188, 150, 29,
-        "Update Macros", UpdateInstalledMacros)
+        "Update Extensions", UpdateInstalledMacros)
     CharacterPage.MacroUpdateButton.Visible := false
     ; Progress and failure feedback for imports appears under Upload.
     SetAccessibleTextFont(CharacterPage, "s9 Norm c241408", LauncherMorrowindFont)
@@ -197,7 +201,7 @@ GetMacroUploadMetrics()
     {
         if IsSet(MacroImportButton) && IsObject(MacroImportButton)
         {
-            metrics := BookActionMetrics(MacroImportButton, "Upload Macro", 150, 29)
+            metrics := BookActionMetrics(MacroImportButton, "Upload Extension", 150, 29)
             width := Min(355, metrics.Width), height := metrics.Height
         }
         if IsObject(CharacterPage) && CharacterPage.HasOwnProp("MacroPreviousPage")
@@ -212,7 +216,7 @@ GetMacroUploadMetrics()
         if IsSet(MacroStatus) && IsObject(MacroStatus)
         {
             scale := GetCharacterBookScale()
-            for caption in ["Extracting and checking macro package...", "The script could not be imported.", MacroStatus.Text]
+            for caption in ["Extracting and checking extension package...", "The script could not be imported.", MacroStatus.Text]
                 feedbackHeight := Max(feedbackHeight, Ceil((MeasureAccessibleWrappedText(
                     MacroStatus, caption, BookS(351)) + BookS(4)) / scale))
         }
@@ -222,7 +226,7 @@ GetMacroUploadMetrics()
     updateWidth := 150, updateHeight := 29, stackUpdate := false
     if hasUpdate
     {
-        metrics := BookActionMetrics(CharacterPage.MacroUpdateButton, "Update Macros", 150, 29)
+        metrics := BookActionMetrics(CharacterPage.MacroUpdateButton, "Update Extensions", 150, 29)
         updateWidth := Min(355, metrics.Width), updateHeight := metrics.Height
         stackUpdate := width + updateWidth + 10 > 355
     }
@@ -273,6 +277,7 @@ ReflowPopulatedMacroBook()
         explanation, explanation.Text, Max(1, BookS(355) - BookS(4))) + BookS(4))
     offset := Max(0, copyY + Ceil(copyHeight / scale) + 10 - 140)
     statusH := 17, nameH := 22, actionH := 24, saveW := 49, pencilW := 21
+    deleteW := 26, runW := 111, stopW := 112, folderW := 112, maxNameW := 104
     measured := true
     shownCount := Min(MacroItems.Length, MacroBookRows.Length)
     widths := [], displayNames := []
@@ -283,21 +288,26 @@ ReflowPopulatedMacroBook()
         ; entering rename mode do not shift a row for ordinary state changes.
         for caption in ["(Ready)", "(Running)", "Application missing", "Script missing",
             "Process tracking unavailable", "Runtime missing", "Launch failed",
-            "Could not stop", "Enter a name (1–100 characters).", "Could not save the macro name."]
+            "Could not stop", "Enter a name (1–100 characters).", "Could not save the extension name."]
             statusH := Max(statusH, Ceil((MeasureAccessibleWrappedText(
                 sample.Status, caption, BookS(124)) + BookS(2)) / scale))
         save := MeasureAccessibleSingleLineText(sample.Rename, "Save")
         pencil := MeasureAccessibleSingleLineText(sample.Rename, Chr(0x270E))
         saveW := Max(49, Ceil((save.Width + BookS(8)) / scale))
         pencilW := Max(21, Ceil((pencil.Width + BookS(8)) / scale))
-        nameH := Max(nameH, Ceil((Max(save.Height, pencil.Height) + BookS(6)) / scale))
+        trash := MeasureAccessibleSingleLineText(sample.Remove, sample.Remove.Text)
+        deleteW := Max(26, Ceil((trash.Width + BookS(8)) / scale))
+        nameH := Max(nameH, Ceil((Max(save.Height, pencil.Height, trash.Height) + BookS(6)) / scale))
+        folderExtent := MeasureAccessibleSingleLineText(sample.Folder, "Open Folder")
+        folderW := Min(195, Max(112, Ceil((folderExtent.Width + BookS(8)) / scale)))
+        runW := Floor((335 - folderW) / 2), stopW := 335 - folderW - runW
         if IsObject(MacroNameEdit)
         {
             editExtent := MeasureAccessibleSingleLineText(MacroNameEdit, "Ag")
             nameH := Max(nameH, Ceil((editExtent.Height + BookS(8)) / scale))
         }
-        maxNameW := 329 - 14 - Max(saveW, pencilW) - 128
-        if maxNameW < 64
+        maxNameW := 329 - 22 - Max(saveW, pencilW) - deleteW - 128
+        if maxNameW < 32
             measured := false
         maxNameW := Max(32, maxNameW)
         collection := MeasureMacroNameCollection(sample.Name, MacroItems, maxNameW)
@@ -306,13 +316,18 @@ ReflowPopulatedMacroBook()
         {
             if position > shownCount
                 break
-            for index, button in [row.Run, row.Stop, row.Remove]
+            for index, button in [row.Run, row.Stop, row.Folder]
             {
                 extent := MeasureAccessibleSingleLineText(button, button.Text)
-                if extent.Width + BookS(8) > BookS(index = 1 ? 111 : 112)
+                actionWidth := index = 1 ? runW : index = 2 ? stopW : folderW
+                if extent.Width + BookS(8) > BookS(actionWidth)
                     measured := false
                 actionH := Max(actionH, Ceil((extent.Height + BookS(6)) / scale))
             }
+            openExtent := MeasureAccessibleSingleLineText(row.Run, "Open")
+            if openExtent.Width + BookS(8) > BookS(runW)
+                measured := false
+            actionH := Max(actionH, Ceil((openExtent.Height + BookS(6)) / scale))
         }
     }
     headerH := Max(nameH, statusH + 2)
@@ -325,6 +340,7 @@ ReflowPopulatedMacroBook()
         ; the longer introduction. Reduce visible slots before dropping copy.
         measured := false
         nameH := 22, actionH := 24, saveW := 49, pencilW := 21
+        maxNameW := Max(32, 329 - 22 - Max(saveW, pencilW) - deleteW - 128)
         headerH := Max(nameH, statusH + 2)
         pitch := Max(70, headerH + 7 + actionH + 12)
         if !upload.HasUpdate
@@ -370,10 +386,12 @@ ReflowPopulatedMacroBook()
         row.StatusHeight := headerH - 2
         row.SaveWidth := saveW
         row.PencilWidth := pencilW
+        row.RemoveWidth := deleteW
+        row.MaxNameWidth := maxNameW
         if measured && position <= widths.Length
             row.NameWidth := widths[position]
-        else if !measured && row.NameScale = 0
-            row.NameWidth := 125
+        else if !measured
+            row.NameWidth := Min(row.NameWidth, maxNameW)
         if ButtonFaces.Has(row.Name.Hwnd)
         {
             face := ButtonFaces[row.Name.Hwnd]
@@ -383,15 +401,15 @@ ReflowPopulatedMacroBook()
             else if face.HasOwnProp("AccessibleNameText")
                 face.DeleteProp("AccessibleNameText")
         }
-        for button in [row.Rename, row.Run, row.Stop, row.Remove]
+        for button in [row.Rename, row.Remove, row.Run, row.Stop, row.Folder]
             if ButtonFaces.Has(button.Hwnd)
                 ButtonFaces[button.Hwnd].NoAccessibleDownfit := measured
         LayoutMacroRowStatus(row, row.HasOwnProp("Editing") && row.Editing)
         MoveMacroStyledIfChanged(row.Tick, 525, nameY + 2, 18, 18)
         MoveMacroStyledIfChanged(row.Name, 551, nameY, row.NameWidth, nameH)
-        MoveMacroStyledIfChanged(row.Run, 525, actionY, 111, actionH)
-        MoveMacroStyledIfChanged(row.Stop, 646, actionY, 112, actionH)
-        MoveMacroStyledIfChanged(row.Remove, 768, actionY, 112, actionH)
+        MoveMacroStyledIfChanged(row.Run, 525, actionY, runW, actionH)
+        MoveMacroStyledIfChanged(row.Stop, 535 + runW, actionY, stopW, actionH)
+        MoveMacroStyledIfChanged(row.Folder, 545 + runW + stopW, actionY, folderW, actionH)
     }
     CharacterPage.MacroViewportOffset := offset
     return offset
@@ -444,7 +462,7 @@ ReflowEmptyMacroBook()
 RefreshMacroBookRows()
 {
     global MacroList, MacroItems, MacroBookRows, MacroScrollOffset, MacroImport
-    global MacroEmptyNotice, MacroStatus
+    global MacroEmptyNotice, MacroStatus, MacroRoot
     global MacroImportButton, CharacterPage, InterfaceUpdating, MacroNameEdit
     global LaunchSettingsHeading, ButtonFaces, LauncherMorrowindFont, AccessibilityTextSize
     if !IsObject(MacroList) || !MacroBookRows.Length
@@ -469,7 +487,7 @@ RefreshMacroBookRows()
         index := MacroScrollOffset + position
         visible := shown && position <= plan.Count && index <= count
         for control in [itemRow.Tick, itemRow.Status, itemRow.Rename,
-            itemRow.Run, itemRow.Stop, itemRow.Remove]
+            itemRow.Run, itemRow.Stop, itemRow.Folder, itemRow.Remove]
             if control.Visible != visible
                 control.Visible := visible
         if !visible
@@ -506,12 +524,15 @@ RefreshMacroBookRows()
         canRun := !missing && (!running || IsObject(panelLink)) && !busy
         canStop := !!running
         canRemove := !running && !busy
+        canFolder := !busy && MacroOpenFolderPath(item, MacroRoot) != ""
         if itemRow.Run.Enabled != canRun
             itemRow.Run.Enabled := canRun
         if itemRow.Stop.Enabled != canStop
             itemRow.Stop.Enabled := canStop
         if itemRow.Remove.Enabled != canRemove
             itemRow.Remove.Enabled := canRemove
+        if itemRow.Folder.Enabled != canFolder
+            itemRow.Folder.Enabled := canFolder
     }
     if MacroNameEdit.Visible != editVisible
         MacroNameEdit.Visible := editVisible
@@ -590,7 +611,7 @@ LayoutMacroRowStatus(row, editing)
 {
     width := editing ? row.SaveWidth : row.PencilWidth
     x := 557 + row.NameWidth
-    available := Max(1, 880 - x - 8 - width)
+    available := Max(1, 880 - x - 16 - width - row.RemoveWidth)
     ; Short states sit directly beside the name; long errors use the
     ; remaining measured lane and wrap without displacing the actions.
     caption := row.Status.Text
@@ -600,6 +621,7 @@ LayoutMacroRowStatus(row, editing)
     MoveMacroTextIfChanged(row.Status, BookS(x), BookS(row.Y + 2),
         BookS(statusW), BookS(row.StatusHeight))
     MoveMacroStyledIfChanged(row.Rename, x + statusW + 8, row.Y, width, row.NameHeight)
+    MoveMacroStyledIfChanged(row.Remove, x + statusW + 16 + width, row.Y, row.RemoveWidth, row.NameHeight)
 }
 
 RefreshMacroNameRow(row, name, editing)
@@ -622,7 +644,7 @@ RefreshMacroNameRow(row, name, editing)
             try
                 if DllCall("gdi32\GetTextExtentPoint32W", "Ptr", dc, "WStr", name,
                     "Int", StrLen(name), "Ptr", size, "Int")
-                    row.NameWidth := Min(138, Max(70, Ceil(NumGet(size, 0, "Int") / (scale * A_ScreenDPI / 96)) + 4))
+                    row.NameWidth := Min(row.MaxNameWidth, Max(70, Ceil(NumGet(size, 0, "Int") / (scale * A_ScreenDPI / 96)) + 4))
             finally
             {
                 if oldFont
@@ -729,7 +751,7 @@ CommitMacroName()
     }
     catch
     {
-        MacroNameEdit.ErrorText := "Could not save the macro name."
+        MacroNameEdit.ErrorText := "Could not save the extension name."
         RefreshMacroButtons()
         MacroNameEdit.Focus()
         return
@@ -785,6 +807,54 @@ RemoveMacroBookRow(position, *)
 {
     if SelectMacroBookRow(position)
         RemoveSelectedMacro()
+}
+
+; Open only the selected installed package directory or linked application's
+; containing directory, never its entry point. Revalidate at the moment of use.
+MacroOpenFolderPath(item, root)
+{
+    if item.Kind = "App"
+    {
+        if !ValidMacroApplication(item)
+            return ""
+        SplitPath(item.Target, , &folder)
+        if RegExMatch(folder, "i)^[a-z]:$")
+            folder .= "\"
+    }
+    else
+    {
+        folder := item.Folder
+        SplitPath(folder, &leaf, &parent)
+        if parent != root || leaf = "" || IsMacroImportFolderName(leaf)
+            || !IsPlainLauncherFolder(root)
+            return ""
+        metadata := folder "\.tes3np-package.ini"
+        attributes := FileExist(metadata)
+        if attributes = "" || InStr(attributes, "L") || InStr(attributes, "D")
+            return ""
+    }
+    if folder = "" || RegExMatch(folder, '["\r\n]') || !IsPlainLauncherFolder(folder)
+        return ""
+    return folder
+}
+
+OpenMacroFolderRow(position, *)
+{
+    global MacroItems, MacroList, MacroRoot
+    if !SelectMacroBookRow(position)
+        return
+    row := MacroList.GetNext()
+    if !row || row > MacroItems.Length
+        return
+    try
+    {
+        folder := MacroOpenFolderPath(MacroItems[row], MacroRoot)
+        if folder = ""
+            throw Error("Extension folder unavailable.")
+        Run('"' A_WinDir '\explorer.exe" "' folder '\."')
+    }
+    catch
+        MsgBox("Could not open the extension folder.", "Extensions", "Icon!")
 }
 
 ; The offset is the first item of a non-overlapping page, never a sliding
@@ -1087,7 +1157,7 @@ UpdateInstalledMacros(*)
     RefreshMacroSourceChanges(true)
     RefreshMacroButtons()
     if blocked
-        MsgBox("Updated " updated " macro(s). " blocked " could not be updated. Stop running macros, finish renaming, or correct invalid package files and try again.", "Update Macros")
+        MsgBox("Updated " updated " extension(s). " blocked " could not be updated. Stop running extensions, finish renaming, or correct invalid package files and try again.", "Update Extensions")
 }
 
 RefreshMacroButtons(*)
@@ -1105,7 +1175,7 @@ ImportMacroPackage(*)
     global MacroImport, MacroImportButton, MacroStatus, MacroRoot
     if IsObject(MacroImport)
         return
-    archive := FileSelect(1, , "Upload Macro",
+    archive := FileSelect(1, , "Upload Extension",
         "AutoHotkey scripts, ZIPs and applications (*.ahk;*.zip;*.exe)")
     if archive = "" || IsObject(MacroImport)
         return
@@ -1123,7 +1193,7 @@ ImportMacroPackage(*)
     }
     if !RegExMatch(archive, "i)\.zip$")
     {
-        MsgBox("Choose an .ahk script, ZIP containing scripts, or installed .exe.", "Upload Macro")
+        MsgBox("Choose an .ahk script, ZIP containing scripts, or installed .exe.", "Upload Extension")
         return
     }
     try
@@ -1134,12 +1204,12 @@ ImportMacroPackage(*)
     }
     catch
     {
-        MsgBox("The archive could not be read. Check that it is available on this computer.", "Import Macro")
+        MsgBox("The archive could not be read. Check that it is available on this computer.", "Import Extension")
         return
     }
     if magic != 0x04034B50 && magic != 0x06054B50
     {
-        MsgBox("This file is not a ZIP archive. Create a ZIP containing your .ahk script.", "Import Macro")
+        MsgBox("This file is not a ZIP archive. Create a ZIP containing your .ahk script.", "Import Extension")
         return
     }
     staging := ""
@@ -1155,7 +1225,7 @@ ImportMacroPackage(*)
     {
         if staging != ""
             DeleteLauncherStagingTree(staging)
-        MsgBox("Could not start ZIP import. Windows PowerShell is required.", "Import Macro")
+        MsgBox("Could not start ZIP import. Windows PowerShell is required.", "Import Extension")
         return
     }
     handle := DllCall("OpenProcess", "UInt", 0x100001, "Int", 0, "UInt", pid, "Ptr")
@@ -1164,7 +1234,7 @@ ImportMacroPackage(*)
     try
     {
         MacroImportButton.Enabled := false
-        MacroStatus.Text := "Extracting and checking macro package..."
+        MacroStatus.Text := "Extracting and checking extension package..."
         RefreshMacroButtons()
     }
 }
@@ -1218,9 +1288,9 @@ CheckMacroImport()
             DeleteLauncherStagingTree(pending.Folder)
         detail := SanitizeDiagnosticText(err.Message)
         if detail = ""
-            detail := "The macro ZIP could not be imported."
+            detail := "The extension ZIP could not be imported."
         MacroStatus.Text := "Import failed: " detail
-        MsgBox("The ZIP could not be imported.`n`n" detail, "Import Macro")
+        MsgBox("The ZIP could not be imported.`n`n" detail, "Import Extension")
     }
     finally
     {
@@ -1275,7 +1345,7 @@ AddImportedMacro(folder, name, description, entry, kind := "Macro", target := ""
     {
         try
         {
-            BeginInterfaceUpdate(MacroPage, "Updating macro list...")
+            BeginInterfaceUpdate(MacroPage, "Updating extension list...")
             row := MacroList.Add(, name, "Ready", kind = "App" ? "App" : "Macro")
             item := {Folder: folder, Entry: entry, Name: name, Description: description,
                 Kind: kind, Target: target, ProcessHandle: 0}
@@ -1324,7 +1394,7 @@ ImportMacroApplication(source)
     {
         if staging != ""
             DeleteLauncherStagingTree(staging)
-        MsgBox("Could not register that application.", "Upload Macro")
+        MsgBox("Could not register that application.", "Upload Extension")
         return
     }
     AddImportedMacro(folder, name, "Linked local application", filename, "App", source)
@@ -1396,10 +1466,10 @@ RunSelectedMacro(*)
     if macro.HasOwnProp("SourceChanged") && macro.SourceChanged
     {
         RefreshMacroButtons()
-        MsgBox("This macro's installed source files changed. Use Update Macros before running it.", "Update Macros")
+        MsgBox("This extension's installed source files changed. Use Update Extensions before running it.", "Update Extensions")
         return
     }
-    if MsgBox("Run " macro.Name "? This tool executes code on your computer. Only run files you trust.", "Run macro / app", 0x124) != "Yes"
+    if MsgBox("Run " macro.Name "? This tool executes code on your computer. Only run files you trust.", "Run Extension", 0x124) != "Yes"
         return
     sessionAware := false
     launching := true
@@ -1472,7 +1542,7 @@ RunSelectedMacro(*)
         MsgBox(missingRuntime
             ? "TES3NP's bundled AutoHotkey runtime is missing.`n`nRebuild or re-extract the complete TES3NP Windows package, keeping the runtime folder beside tes3np.exe."
             : "Could not run this tool. Check its installation.",
-            "Run macro / app", "Icon!")
+            "Run Extension", "Icon!")
     }
     finally launching := false
 }
@@ -1525,16 +1595,16 @@ RemoveSelectedMacro(*)
     macro := MacroItems[row]
     if MacroProcessRunning(macro)
         return
-    if MsgBox("Remove " macro.Name " from Installed Macros? This does not uninstall linked applications.", "Remove macro / app", 0x124) != "Yes"
+    if MsgBox("Remove " macro.Name " from Extensions? This deletes its installed package, but does not uninstall linked applications.", "Remove Extension", 0x124) != "Yes"
         return
     try
         DirDelete(macro.Folder, true)
     catch
     {
-        MsgBox("Could not remove this macro package. Check that its files are not in use.", "Remove macro")
+        MsgBox("Could not remove this extension package. Check that its files are not in use.", "Remove Extension")
         return
     }
-    BeginInterfaceUpdate(MacroPage, "Updating macro list...")
+    BeginInterfaceUpdate(MacroPage, "Updating extension list...")
     try
     {
         if IsObject(MacroNameEdit.EditingItem) && MacroNameEdit.EditingItem = macro
@@ -1598,7 +1668,7 @@ ImportMacroScript(source)
             DeleteLauncherStagingTree(staging)
         MacroStatus.Text := "The script could not be imported."
         RefreshMacroButtons()
-        MsgBox("Could not copy this AutoHotkey script. Check that the file is readable.", "Import Macro")
+        MsgBox("Could not copy this AutoHotkey script. Check that the file is readable.", "Import Extension")
     }
 }
 
@@ -2731,7 +2801,7 @@ OpenNativeMacroPanel(item, link)
         contentWidth := spec.WindowWidth - 56
         panel := CreateGoldNativePrompt(owner, "tes3np - " spec.WindowTitle, spec.WindowWidth, 620)
         initialView := ReadNativeMacroPanelView(link)
-        initialStatus := IsObject(initialView) ? initialView.Status : "Waiting for macro status..."
+        initialStatus := IsObject(initialView) ? initialView.Status : "Waiting for extension status..."
         edits := Map(), pickers := Map()
         if spec.BodySpec.Custom
         {
@@ -2789,7 +2859,7 @@ OpenNativeMacroPanel(item, link)
             CloseNativeMacroPanel()
         else if IsObject(panel)
             try CloseGoldNativePrompt(panel)
-        MsgBox("Could not open this macro's native panel. Stop and run the macro again.", "Macro Manager", "Icon!")
+        MsgBox("Could not open this extension's native panel. Stop and run the extension again.", "Extensions", "Icon!")
     }
 }
 
@@ -2832,7 +2902,7 @@ RefreshNativeMacroPanel(*)
     if !IsObject(view)
     {
         if A_TickCount - panel.PendingSince > 10000
-            UpdateNativeMacroPanelFeedback(panel, "Waiting for macro status. Close and reopen, or Stop and Run if needed.")
+            UpdateNativeMacroPanelFeedback(panel, "Waiting for extension status. Close and reopen, or Stop and Run if needed.")
         SetNativeMacroPanelActionsEnabled(panel, false)
         SetNativeMacroPanelFieldsEnabled(panel, false)
         return
@@ -2843,7 +2913,7 @@ RefreshNativeMacroPanel(*)
     if view.Ack < panel.Waiting
     {
         if A_TickCount - panel.PendingSince > 10000
-            UpdateNativeMacroPanelFeedback(panel, "Macro has not acknowledged the request. Close, or Stop and Run if needed.")
+            UpdateNativeMacroPanelFeedback(panel, "Extension has not acknowledged the request. Close, or Stop and Run if needed.")
         return
     }
     if !panel.Loaded || panel.PendingAction != ""

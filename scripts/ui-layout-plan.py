@@ -336,7 +336,8 @@ def expand_book_control_positions(
             (prefix + "-rename", Rect(818, y, 21, name_height)),
             (prefix + "-run", Rect(525, y + action_offset, 111, action_height)),
             (prefix + "-stop", Rect(646, y + action_offset, 112, action_height)),
-            (prefix + "-remove", Rect(768, y + action_offset, 112, action_height)),
+            (prefix + "-remove", Rect(847, y, 26, name_height)),
+            (prefix + "-folder", Rect(768, y + action_offset, 112, action_height)),
         ))
     # Aggregate rectangles are not returned because they intentionally
     # contain the individual controls. The footer is returned as independent

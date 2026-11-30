@@ -590,7 +590,7 @@ CheckMacroRegressionFixtures()
         ExitApp(244)
     if !CheckNativeMacroCustomActions()
         ExitApp(245)
-    if !CheckMacroSourceRefresh()
+    if !CheckMacroSourceRefresh() || !CheckMacroOpenFolderPath()
         ExitApp(246)
     if !CheckNativeMacroBody()
         ExitApp(247)
@@ -1211,7 +1211,7 @@ CheckMeasuredAccessibleBookPreflight()
     global AccessibilityTextSize
     previousMode := AccessibilityTextSize
     fullDescription := "This is a list of all your characters. You can add, edit, or delete your character details at any time. Please note that adding, editing, and deleting characters on this list does not impact them in-game!"
-    macroCopy := "Macros allow you to automate processes like fishing and training. The launcher contains some pre-built macros right out of the box for you to use right away. If you'd like, you can also write your own macros and upload them here for daily use."
+    macroCopy := "Extensions add new tools and features to TES3NP, including fishing macros. Use existing extensions or upload your own."
     heights := [], plans := [], nameWidths := [], macroNameWidths := []
     try
     {
@@ -1481,12 +1481,12 @@ CheckMeasuredEmptyMacroBook()
             try
             {
                 SetAccessibleTextFont(testPage, "s19 Norm c241408", LauncherMorrowindFont)
-                heading := testPage.Add("Text", "x525 y45 w355 h32", "Manage Macros")
+                heading := testPage.Add("Text", "x525 y45 w355 h32", "Extensions")
                 SetAccessibleTextFont(testPage, "s11 Norm c241408", LauncherMorrowindFont)
                 copy := testPage.Add("Text", "x525 y87 w355 h48 +Wrap",
-                    "Macros allow you to automate processes like fishing and training. The launcher contains some pre-built macros right out of the box for you to use right away. If you'd like, you can also write your own macros and upload them here for daily use.")
+                    "Extensions add new tools and features to TES3NP, including fishing macros. Use existing extensions or upload your own.")
                 notice := testPage.Add("Text", "x525 y150 w355 h28 +Wrap",
-                    "No macros were found.")
+                    "No extensions were found.")
                 CharacterPage := testPage
                 MacroBookControls := [heading, copy]
                 MacroEmptyNotice := notice
@@ -1588,10 +1588,10 @@ CheckMeasuredPopulatedMacroBook()
                 page.BookLayoutFixtureWorkArea := {Width: Round(1920 * A_ScreenDPI / 96), Height: Round(1200 * A_ScreenDPI / 96)}
                 page.BookBackground := page.Add("Picture", "x0 y0 w960 h650", GetBookSmokeArtworkPath())
                 SetAccessibleTextFont(page, "s19 Norm", LauncherMorrowindFont)
-                heading := page.Add("Text", "x525 y45 w355 h32", "Manage Macros")
+                heading := page.Add("Text", "x525 y45 w355 h32", "Extensions")
                 SetAccessibleTextFont(page, "s11 Norm", LauncherMorrowindFont)
                 copy := page.Add("Text", "x525 y87 w355 h48 +Wrap",
-                    "Macros allow you to automate processes like fishing and training. The launcher contains some pre-built macros right out of the box for you to use right away. If you'd like, you can also write your own macros and upload them here for daily use.")
+                    "Extensions add new tools and features to TES3NP, including fishing macros. Use existing extensions or upload your own.")
                 MacroBookControls := [heading, copy]
                 MacroBookRows := []
                 MacroItems := [{Name: "Macro one"}, {Name: "Macro two"},
@@ -1611,19 +1611,20 @@ CheckMeasuredPopulatedMacroBook()
                     SetAccessibleTextFont(page, "s10 Bold", LauncherThemeFont())
                     run := page.Add("Text", "x525 y" (y + 29) " w111 h24", "Run")
                     stop := page.Add("Text", "x646 y" (y + 29) " w112 h24", "Stop")
-                    remove := page.Add("Text", "x768 y" (y + 29) " w112 h24", "Remove")
+                    openFolder := page.Add("Text", "x768 y" (y + 29) " w112 h24", "Open Folder")
                     SetAccessibleTextFont(page, "s10 Bold", "Segoe UI Symbol")
                     rename := page.Add("Text", "x818 y" y " w21 h22", Chr(0x270E))
+                    remove := page.Add("Text", "x847 y" y " w26 h22", Chr(0x1F5D1) Chr(0xFE0E))
                     MacroBookRows.Push({Tick: tick, Status: status, Rename: rename,
-                        Name: name, NameWidth: 125, NameScale: 0,
-                        Y: y, Run: run, Stop: stop, Remove: remove})
+                        Name: name, NameWidth: 104, NameScale: 0,
+                        Y: y, Run: run, Stop: stop, Folder: openFolder, Remove: remove})
                 }
                 page.MacroPreviousPage := AddStyledButton(page, 525, 424, 105, 30, "Previous", (*) => 0)
                 page.MacroNextPage := AddStyledButton(page, 775, 424, 105, 30, "Next", (*) => 0)
                 SetAccessibleTextFont(page, "s12 Norm", LauncherMorrowindFont)
                 page.MacroPageLabel := page.Add("Text", "x632 y424 w141 h30 Center", "")
                 SetAccessibleTextFont(page, "s10 Bold", LauncherThemeFont())
-                MacroImportButton := page.Add("Text", "x525 y188 w150 h29", "Upload Macro")
+                MacroImportButton := page.Add("Text", "x525 y188 w150 h29", "Upload Extension")
                 page.BookCloseButton := page.Add("Text", "x795 y575 w90 h30", "Close")
                 SetAccessibleTextFont(page, "s9 Norm", LauncherMorrowindFont)
                 MacroStatus := page.Add("Text", "x525 y224 w355 h30 +Wrap", "Import failed: A long diagnostic message describing the rejected archive and the existing supported import format.")
@@ -1636,7 +1637,7 @@ CheckMeasuredPopulatedMacroBook()
                 slots := GetMacroVisibleSlots()
                 if slots < 1 || slots > MacroBookRows.Length
                     throw Error("Macro viewport capacity is outside the reusable row count.")
-                MacroBookRows[slots].Remove.GetPos(, &lastActionY, , &lastActionH)
+                MacroBookRows[slots].Folder.GetPos(, &lastActionY, , &lastActionH)
                 pitch := page.MacroRowPitch
                 navY := 144 + slots * pitch + offset
                 upload := page.MacroUploadMetrics
@@ -1661,23 +1662,28 @@ CheckMeasuredPopulatedMacroBook()
                     row.Name.GetPos(&nx, &ny, &nw, &nh)
                     row.Run.GetPos(&ax, &ay, &aw, &ah)
                     row.Stop.GetPos(&tx, &ty, &tw, &th)
-                    row.Remove.GetPos(&rx, &ry, &rw, &rh)
+                    row.Folder.GetPos(&rx, &ry, &rw, &rh)
                     if ax != BookS(525) || Abs(rx + rw - BookS(880)) > 1
                         || ay != ty || ay != ry || ah != th || ah != rh
                         || tx + 1 < ax + aw + BookS(10) || rx + 1 < tx + tw + BookS(10)
                         throw Error("Macro action lane does not retain equal-height separated buttons.")
-                    for caption in ["(Ready)", "(Running)", "Process tracking unavailable", "Could not save the macro name."]
+                    if rw + 1 < MeasureAccessibleSingleLineText(row.Folder, "Open Folder").Width + BookS(8)
+                        throw Error("Open Folder caption clips.")
+                    for caption in ["(Ready)", "(Running)", "Process tracking unavailable", "Could not save the extension name."]
                     {
                         row.Status.Text := caption
                         for editing in [false, true]
                         {
                             LayoutMacroRowStatus(row, editing)
                             row.Rename.GetPos(&px, &py, &pw, &ph)
+                            row.Remove.GetPos(&dx, &dy, &dw, &dh)
                             row.Status.GetPos(&sx, &sy, &sw, &sh)
                             if sx + 1 < nx + nw + BookS(6) || px + 1 < sx + sw + BookS(8)
                                 throw Error("Macro state must precede the rename button.")
                             if py != ny || ph != nh || Abs(sy - ny - BookS(2)) > 1
-                                || px + pw > BookS(880) + 1
+                                || dx + 1 < px + pw + BookS(8) || dx + dw > BookS(880) + 1
+                                || dy != ny || dh != nh
+                                || dw + 1 < MeasureAccessibleSingleLineText(row.Remove, row.Remove.Text).Width + BookS(8)
                                 || ay + 1 < Max(ny + nh, sy + sh) + BookS(7)
                                 || sh < MeasureAccessibleWrappedText(row.Status, caption, Max(1, sw - BookS(4)))
                                 throw Error("Inline macro state overlaps name, rename or actions.")
@@ -1701,7 +1707,7 @@ CheckMeasuredPopulatedMacroBook()
                 {
                     if !page.MacroRowsMeasured
                         throw Error("Measured Macro Book fallback rejected the full fixture.")
-                    if BookS(upload.UploadHeight) < MeasureAccessibleSingleLineText(MacroImportButton, "Upload Macro").Height
+                    if BookS(upload.UploadHeight) < MeasureAccessibleSingleLineText(MacroImportButton, "Upload Extension").Height
                         || BookS(upload.FeedbackHeight) < MeasureAccessibleWrappedText(MacroStatus, MacroStatus.Text, BookS(351))
                         throw Error("Macro Upload or complete feedback clips.")
                     before := MeasureMacroNameCollection(MacroBookRows[1].Name, MacroItems, 138)
@@ -1714,7 +1720,7 @@ CheckMeasuredPopulatedMacroBook()
                         row.Status.GetPos(&sx, &sy, &sw, &sh)
                         row.Name.GetPos(&nx, &ny, &nw, &nh)
                         row.Run.GetPos(&ax, &ay, , &ah)
-                        row.Remove.GetPos(&rx, , &rw)
+                        row.Folder.GetPos(&rx, , &rw)
                         display := PrepareAccessibleBookName(row.Name, MacroItems[position].Name, Max(1, nw - BookS(8)))
                         if sh < MeasureAccessibleWrappedText(row.Status, row.Status.Text, Max(1, sw - BookS(4)))
                             || nh < MeasureAccessibleWrappedText(row.Name, display, Max(1, nw - BookS(8)))
@@ -4968,6 +4974,32 @@ CheckNativeMacroBody()
         return false
     finally
         try DirDelete(folder, true)
+}
+
+CheckMacroOpenFolderPath()
+{
+    root := A_Temp "\tes3np-folder-check-" NewLauncherFileId()
+    folder := root "\package-fixture"
+    try
+    {
+        DirCreate(folder)
+        item := {Kind: "Macro", Folder: folder}
+        if MacroOpenFolderPath(item, root) != ""
+            return false
+        FileAppend("fixture", folder "\.tes3np-package.ini", "UTF-8-RAW")
+        if MacroOpenFolderPath(item, root) != folder
+            || MacroOpenFolderPath(item, folder) != ""
+            return false
+        app := {Kind: "App", Target: folder "\missing.exe"}
+        if MacroOpenFolderPath(app, root) != ""
+            return false
+        FileAppend("not executed", app.Target, "UTF-8-RAW")
+        return MacroOpenFolderPath(app, root) = folder
+    }
+    catch
+        return false
+    finally
+        try DirDelete(root, true)
 }
 
 CheckMacroSourceRefresh()

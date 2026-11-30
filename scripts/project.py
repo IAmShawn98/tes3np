@@ -495,13 +495,13 @@ def check(allow_missing_payload: bool = False) -> None:
             and 'caption := editing ? "Save" : Chr(0x270E)' in macro
             and '#HotIf MacroNameEditorFocused()\nEnter::SaveMacroName()' in macro
             and 'InputBox(' not in macro,
-        "Compact Upload Macro follows paginated rows and stays pinned across pages":
+        "Compact Upload Extension follows paginated rows and stays pinned across pages":
             'MacroDetails' not in macro
             and 'MacroBindingsButton' not in macro
             and 'EditSelectedMacroBindings' not in macro
             and 'TES3NP_BINDINGS' not in macro
             and 'MacroImportButton := AddStyledButton(CharacterPage, 525, 188, 150, 29,' in macro
-            and '"Upload Macro", ImportMacroPackage)' in macro
+            and '"Upload Extension", ImportMacroPackage)' in macro
             and 'MacroStatus := CharacterPage.Add("Text",' in macro
             and '"x525 y224 w355 h30 Hidden BackgroundTrans c241408", "")' in macro
             and 'visibleCount := Min(count, slots)' in macro
@@ -533,8 +533,12 @@ def check(allow_missing_payload: bool = False) -> None:
             and 'MacroStatus.Visible := shown && showFeedback' in macro
             and 'displayState := state.Error ? state.Text : "(" state.Text ")"' in macro
             and 'x := 557 + row.NameWidth' in macro
-            and 'available := Max(1, 880 - x - 8 - width)' in macro
-            and 'MoveMacroStyledIfChanged(row.Rename, x + statusW + 8, row.Y, width, row.NameHeight)' in macro,
+            and 'available := Max(1, 880 - x - 16 - width - row.RemoveWidth)' in macro
+            and 'MoveMacroStyledIfChanged(row.Rename, x + statusW + 8, row.Y, width, row.NameHeight)' in macro
+            and 'MoveMacroStyledIfChanged(row.Remove, x + statusW + 16 + width, row.Y, row.RemoveWidth, row.NameHeight)' in macro
+            and 'Chr(0x1F5D1) Chr(0xFE0E), RemoveMacroBookRow.Bind(position)' in macro
+            and '"Open Folder", OpenMacroFolderRow.Bind(position)' in macro
+            and 'MoveMacroStyledIfChanged(row.Folder, 545 + runW + stopW, actionY, folderW, actionH)' in macro,
         "macro pagination uses shared page ranges and matching native navigation":
             'CharacterPage.MacroPreviousPage := AddStyledButton' in macro
             and 'CharacterPage.MacroNextPage := AddStyledButton' in macro
