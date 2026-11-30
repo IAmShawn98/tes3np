@@ -113,7 +113,7 @@ class TES3NPPanel {
         this.Publish()
     }
     Publish() {
-        if this.Values.Count < 1 || this.Values.Count > 8
+        if this.Values.Count > 8
             return false
         out := TES3NPWire.IniSection("Panel", Map("Ack", this.Ack, "Status", this.Status, "Message", this.Message))
         out .= TES3NPWire.IniSection("Values", this.Values)

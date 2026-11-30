@@ -48,6 +48,8 @@ class TES3NPSession {
     Request(action) {
         if action != "arm" && action != "stop" && action != "restart"
             throw ValueError("Unknown session request.")
+        if this.Connection.HasOwnProp("PanelOnly") && this.Connection.PanelOnly
+            return false
         state := this.Read()
         if !IsObject(state) || state.Serial != this.Serial || state.State = "Stopping"
             return false

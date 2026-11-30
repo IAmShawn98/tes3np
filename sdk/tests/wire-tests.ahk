@@ -1,5 +1,5 @@
 #Requires AutoHotkey v2.0
-#Include ..\lib\TES3NP.ahk
+#Include %A_LineFile%\..\..\lib\TES3NP.ahk
 
 Check(condition, label) {
     if !condition
@@ -28,6 +28,7 @@ class SDKTestConnection {
         this.ExistingChoice := ""
         this.ExistingBirth := 0
         this.Maintenance := false
+        this.PanelOnly := false
     }
     Read(name, limit) {
         return name = "state.txt" ? this.Raw : this.Command
@@ -60,7 +61,33 @@ Check(!fixturePanel.Dirty && fixture.Calls = 1, "Callback not repeated on retry"
 fixture.Command := "[Command]" Chr(10) "Serial=2" Chr(10) "Action=save"
 fixturePanel.Poll()
 Check(fixturePanel.Ack = 2 && fixturePanel.Message = "Invalid extension command.", "Missing draft rejected")
+fixture := SDKTestConnection()
+fixture.PanelOnly := true
+fixture.Raw := "1|1|Stopped|0|0|0"
+observer := TES3NPSession(fixture)
+Check(!observer.Ready() && !observer.Request("arm") && fixture.Writes = 0, "Standalone panel cannot arm")
+fixturePanel := TES3NPPanel(fixture)
+Check(fixturePanel.Publish(), "Empty panel publishes")
+Check(TES3NPWire.ParseIni(fixture.Payload)["Values"].Count = 0, "No dummy field")
+fixturePanel.On("button", SDKTestButton.Bind(fixture))
+fixture.Command := "[Command]" Chr(10) "Serial=1" Chr(10) "Action=button" Chr(10) "Event=preview"
+fixturePanel.Poll()
+Check(fixturePanel.Ack = 1 && fixture.Calls = 1 && fixturePanel.Message = "Previewed", "Field-free command")
+fixturePanel.Poll()
+Check(fixture.Calls = 1, "Field-free command applied once")
+fixture.Command := "[Command]" Chr(10) "Serial=2" Chr(10) "Action=button" Chr(10) "Event=preview" Chr(10) "[Values]" Chr(10) "unknown=value"
+fixturePanel.Poll()
+Check(fixturePanel.Ack = 2 && fixture.Calls = 1 && fixturePanel.Message = "Invalid extension command.", "Unknown field rejected")
+Loop 9
+    fixturePanel.SetValue("value" A_Index, "")
+Check(!fixturePanel.Publish(), "Maximum fields preserved")
 FileAppend("SDK wire tests passed." Chr(10), "*")
+SDKTestButton(fixture, panel, command) {
+    if command.Event != "preview" || command.Values.Count
+        throw Error("Unexpected command")
+    fixture.Calls := fixture.HasOwnProp("Calls") ? fixture.Calls + 1 : 1
+    panel.SetMessage("Previewed")
+}
 SDKTestSave(fixture, panel, command) {
     fixture.Calls := fixture.HasOwnProp("Calls") ? fixture.Calls + 1 : 1
     fixture.Fail := true

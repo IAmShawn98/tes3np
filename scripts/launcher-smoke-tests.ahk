@@ -592,7 +592,7 @@ CheckMacroRegressionFixtures()
         ExitApp(245)
     if !CheckMacroSourceRefresh() || !CheckMacroOpenFolderPath()
         ExitApp(246)
-    if !CheckNativeMacroBody()
+    if !CheckNativeMacroBody() || !CheckNativeFieldFreeContainer()
         ExitApp(247)
     if !CheckNativeMacroExistingChoices()
         ExitApp(253)
@@ -4924,13 +4924,102 @@ CheckNativeMacroStatusSpacing()
         UpdateNativeMacroPanelFeedback(panel, "")
         actionButton.GetPos(, &restoredActionY)
         feedback.GetPos(, , , &restoredFeedbackHeight)
-        return restoredActionY = actionY && restoredFeedbackHeight = feedbackHeight
-            && fixtureGui.NativePromptHeight = 200 && body.Value = "unsaved"
+        if restoredActionY != actionY || restoredFeedbackHeight != feedbackHeight
+            || fixtureGui.NativePromptHeight != 200 || body.Value != "unsaved"
+            return false
+        fixtureGui.NativeMacroMinHeight := 210
+        UpdateNativeMacroPanelStatus(panel, longStatus)
+        if fixtureGui.NativePromptHeight != Max(210, 200 + longHeight - shortHeight)
+            return false
+        UpdateNativeMacroPanelStatus(panel, "Waiting")
+        fixtureGui.NativePromptBackground.GetPos(, , , &backgroundHeight)
+        return fixtureGui.NativePromptHeight = 210 && fixtureGui.NativeMacroContentHeight = 200
+            && backgroundHeight = 206
     }
     catch
         return false
     finally
         fixtureGui.Destroy()
+}
+
+CheckNativeFieldFreeContainer()
+{
+    folder := A_Temp "\tes3np-container-check-" NewLauncherFileId()
+    try
+    {
+        DirCreate(folder)
+        manifest := folder "\macro.ini", path := folder "\panel.ini", bodyPath := folder "\body.ini"
+        IniWrite("1", manifest, "Macro", "PanelProtocol")
+        IniWrite("0", path, "Panel", "Fields")
+        IniWrite("480", path, "Panel", "WindowWidth")
+        IniWrite("420", path, "Panel", "WindowHeight")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("1", bodyPath, "Body", "Controls")
+        IniWrite("text", bodyPath, "Control1", "Type")
+        IniWrite("Hello, Fetcher.", bodyPath, "Control1", "Text")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("1", path, "Panel", "Buttons")
+        IniWrite("left", path, "Panel", "ButtonLayout")
+        IniWrite("100", path, "Panel", "ButtonWidth")
+        IniWrite("40", path, "Panel", "ButtonHeight")
+        IniWrite("close", path, "Button1", "Id")
+        IniWrite("Close", path, "Button1", "Caption")
+        IniWrite("close", path, "Button1", "Action")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || spec.Fields.Length || !spec.BodySpec.Custom
+            || spec.WindowWidth != 480 || spec.MinHeight != 420 || spec.ButtonLayout != "left"
+            || spec.ButtonWidth != 100 || spec.ButtonHeight != 40 || spec.Actions.Length != 1
+            || spec.Actions[1].Action != "close"
+            return false
+        link := {Folder: folder, PanelSpec: spec, PanelSerial: 0, Serial: 1, State: "Stopped", Record: 0, IdleOnly: true}
+        IniWrite("0", folder "\panel-view.ini", "Panel", "Ack")
+        view := ReadNativeMacroPanelView(link)
+        if !IsObject(view) || view.Values.Count || view.Grids.Count
+            return false
+        FileAppend("2|arm", folder "\request.txt", "UTF-8-RAW")
+        RefreshMacroSessionRequest(link)
+        if link.Serial != 2 || link.State != "Stopped" || IsObject(link.Record)
+            return false
+        for layout in ["left", "center", "right"]
+        {
+            plan := NativeMacroPanelActionPlan(1, 424, 80, 40, false, layout, 100)
+            expected := layout = "left" ? 28 : layout = "center" ? 190 : 352
+            if plan.Positions[1].X != expected || plan.Positions[1].Width != 100 || plan.Height != 40
+                return false
+        }
+        plan := NativeMacroPanelActionPlan(0, 424, 80, 40)
+        if plan.Positions.Length || plan.Height
+            return false
+        IniWrite("0", path, "Panel", "Buttons")
+        IniWrite("0", bodyPath, "Body", "Controls")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || spec.Actions.Length || spec.BodySpec.Controls.Length
+            return false
+        IniWrite("159", path, "Panel", "WindowHeight")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("auto", path, "Panel", "WindowHeight")
+        IniWrite("359", path, "Panel", "WindowWidth")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("680", path, "Panel", "WindowWidth")
+        IniWrite("1", manifest, "Macro", "OverlayProtocol")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniDelete(manifest, "Macro", "OverlayProtocol")
+        IniWrite("1", manifest, "Macro", "ExistingSessionProtocol")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniDelete(manifest, "Macro", "ExistingSessionProtocol")
+        IniWrite("1", manifest, "Macro", "MaintenanceRestartProtocol")
+        return !IsObject(ReadNativeMacroPanelSpec(folder))
+    }
+    catch
+        return false
+    finally
+        try DirDelete(folder, true)
 }
 
 CheckNativeMacroBody()

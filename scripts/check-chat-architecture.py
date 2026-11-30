@@ -2467,6 +2467,12 @@ expect(
     and 'AddNativeMacroBody(panel, spec.BodySpec, heading, initialStatus, contentWidth, edits, pickers)' in macro_menu_ui
     and 'block.Centered' in macro_menu_ui
     and 'CheckNativeMacroBody()' in launcher_smoke_tests
+    and 'CheckNativeFieldFreeContainer()' in launcher_smoke_tests
+    and 'if sessionOptIn || panelOptIn' in macro_menu_ui
+    and 'IdleOnly: panelOnly' in macro_menu_ui
+    and '--tes3np-panel-only-v1' in macro_menu_ui
+    and 'if !RegExMatch(count, "^[0-8]$")' in macro_menu_ui
+    and 'panel.NativeMacroMinHeight := spec.MinHeight' in macro_menu_ui
     and 'if field.DetailSample != ""' in macro_menu_ui
     and 'y += height + 11' in macro_menu_ui
     and 'centerType != 1 || (leftType != 0 && leftType != 12)' in launcher_smoke_tests
@@ -2503,8 +2509,8 @@ expect(
     and 'IniWrite(eventId, path, "Command", "Event")' in macro_menu_ui
     and 'panel.Pickers[id].State := gridState' in macro_menu_ui
     and 'CheckNativeMacroEventGrid()' in launcher_smoke_tests
-    and 'ReadNativeMacroPanelActions(path, extra)' in macro_menu_ui
-    and 'NativeMacroPanelActionPlan(controls.Length, contentWidth, minWidth, buttonHeight, spec.LegacyActions)' in macro_menu_ui
+    and 'ReadNativeMacroPanelActions(path, extra, !fields.Length)' in macro_menu_ui
+    and 'NativeMacroPanelActionPlan(controls.Length, contentWidth, minWidth, buttonHeight, spec.LegacyActions, spec.ButtonLayout, spec.ButtonWidth)' in macro_menu_ui
     and 'DispatchNativeMacroPanelAction.Bind(actionSpec.Id)' in macro_menu_ui
     and 'SendNativeMacroPanelCommand("button", "", id)' in macro_menu_ui
     and 'panel.ActionButtons[eventId].Spec.Action != "command"' in macro_menu_ui

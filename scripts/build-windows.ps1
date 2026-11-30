@@ -473,6 +473,12 @@ try {
         throw 'Resource-free macro validation produced AutoHotkey warnings.'
     }
 
+    $sdkTest = Join-Path $projectRoot 'sdk\tests\wire-tests.ahk'
+    $sdkArgs = '/ErrorStdOut "' + $sdkTest + '"'
+    if ((Invoke-BuildProcess $base $sdkArgs 'Extensions SDK wire tests' 30000 -ShowOutput) -ne 0) {
+        throw 'Extensions SDK wire tests failed.'
+    }
+
     $smokeSource = Join-Path $buildRoot 'compiler-smoke.ahk'; $smokeExe = Join-Path $buildRoot 'compiler-smoke.exe'
     Set-Content $smokeSource "#Requires AutoHotkey v2.0`nExitApp(0)`n" -Encoding UTF8
     $smokeArgs = '/in "' + $smokeSource + '" /out "' + $smokeExe + '" /base "' + $base + '" /compress 0 /silent verbose'

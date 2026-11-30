@@ -1492,17 +1492,21 @@ RunSelectedMacro(*)
                 throw Error("Script no longer exists")
             SplitPath(entry, , &directory)
             ; Macro-specific shortcuts and settings belong to the script.
-            if IniRead(macro.Folder "\macro.ini", "Macro", "SessionProtocol", "") = "1"
+            sessionOptIn := IniRead(macro.Folder "\macro.ini", "Macro", "SessionProtocol", "") = "1"
+            panelOptIn := IniRead(macro.Folder "\macro.ini", "Macro", "PanelProtocol", "") = "1"
+            if sessionOptIn || panelOptIn
             {
                 sessionAware := true
                 existingSpec := ReadNativeMacroExistingSpec(macro.Folder)
-                if !IsObject(existingSpec)
+                if !IsObject(existingSpec) || (!sessionOptIn && existingSpec.Enabled)
                     throw Error("Invalid existing-session manifest")
                 panelSpec := ReadNativeMacroPanelSpec(macro.Folder)
+                if panelOptIn && !IsObject(panelSpec)
+                    throw Error("Invalid native panel manifest")
                 if IniRead(macro.Folder "\macro.ini", "Macro", "OverlayProtocol", "") != ""
                     && (!IsObject(panelSpec) || !IsObject(panelSpec.OverlaySpec))
                     throw Error("Invalid overlay manifest")
-                if !StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec, existingSpec, macro)
+                if !StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec, existingSpec, macro, !sessionOptIn)
                     return
             }
             else
@@ -1674,11 +1678,14 @@ ImportMacroScript(source)
 
 
 ; Generic optional session protocol. Ordinary macros receive no extra arguments.
-StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, existingSpec := 0, item := 0)
+StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, existingSpec := 0, item := 0, panelOnly := false)
 {
     global MacroSessionLinks, MacroItems, MacroList
     PollMacroSessionLinks()
     choice := {Action: "waiting", Id: "", Claim: 0}
+    if panelOnly && (!IsObject(panelSpec) || (IsObject(existingSpec) && existingSpec.Enabled)
+        || IsObject(panelSpec.OverlaySpec) || panelSpec.MaintenanceRestart)
+        throw Error("Panel-only extensions cannot claim game sessions")
     if IsObject(existingSpec) && existingSpec.Enabled
     {
         if !IsObject(panelSpec) || !IsObject(item)
@@ -1708,7 +1715,9 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
             throw Error("Macro session directory already exists")
         DirCreate(folder)
         link := {Folder: folder, Handle: 0, Serial: 1, State: "Waiting", Record: 0, LastPayload: "",
-            PanelSpec: panelSpec, PanelSerial: 0, IdleOnly: false, Overlay: 0}
+            PanelSpec: panelSpec, PanelSerial: 0, IdleOnly: panelOnly, Overlay: 0}
+        if panelOnly
+            link.State := "Stopped"
         existingArg := ""
         if choice.Action = "attach"
         {
@@ -1732,11 +1741,12 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
         if !birth
             throw Error("Launcher process identity unavailable")
         panelArg := IsObject(panelSpec) ? " --tes3np-panel-v1" : ""
+        panelOnlyArg := panelOnly ? " --tes3np-panel-only-v1" : ""
         overlayArg := IsObject(panelSpec) && panelSpec.HasOwnProp("OverlaySpec") && IsObject(panelSpec.OverlaySpec)
             ? " --tes3np-overlay-v1" : ""
         maintenanceArg := IsObject(panelSpec) && panelSpec.HasOwnProp("MaintenanceRestart") && panelSpec.MaintenanceRestart
             ? " --tes3np-maintenance-v1" : ""
-        Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg existingArg overlayArg maintenanceArg, directory, , &pid)
+        Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg panelOnlyArg existingArg overlayArg maintenanceArg, directory, , &pid)
         link.Handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", pid, "Ptr")
         if !link.Handle
             throw Error("Macro session process tracking unavailable")
@@ -2036,7 +2046,7 @@ GetWaitingMacroSession()
     global MacroSessionLinks
     PollMacroSessionLinks()
     for _, link in MacroSessionLinks
-        if link.State = "Waiting" && MacroSessionLinkAlive(link)
+        if link.State = "Waiting" && !(link.HasOwnProp("IdleOnly") && link.IdleOnly) && MacroSessionLinkAlive(link)
             return {Link: link, Serial: link.Serial}
     return 0
 }
@@ -2049,6 +2059,7 @@ AttachWaitingMacroSession(record, claim)
     RefreshMacroSessionRequest(link)
     ; A delayed expansion approval must not bind a stopped/rearmed macro.
     if link.Serial != claim.Serial || link.State != "Waiting" || !MacroSessionLinkAlive(link)
+        || (link.HasOwnProp("IdleOnly") && link.IdleOnly)
         return
     record.Link := link
     link.Record := record
@@ -2138,7 +2149,7 @@ ReadNativeMacroPanelSpec(folder)
         if !FileExist(path) || FileGetSize(path) > 8192
             return 0
         count := IniRead(path, "Panel", "Fields", "")
-        if !RegExMatch(count, "^[1-8]$")
+        if !RegExMatch(count, "^[0-8]$")
             return 0
         fields := [], seen := Map(), orderedCount := 0
         seen.CaseSense := "Off"
@@ -2200,14 +2211,32 @@ ReadNativeMacroPanelSpec(folder)
         windowTitle := IniRead(path, "Panel", "WindowTitle", "Macro")
         windowHeading := IniRead(path, "Panel", "WindowHeading", "")
         windowWidth := IniRead(path, "Panel", "WindowWidth", "680")
+        windowHeight := IniRead(path, "Panel", "WindowHeight", "auto")
+        minWidth := fields.Length ? 600 : 360
         if windowTitle = "" || !NativeMacroPanelText(windowTitle, 64) || !NativeMacroPanelText(windowHeading, 100)
-            || !RegExMatch(windowWidth, "^[0-9]{3}$") || windowWidth + 0 < 600 || windowWidth + 0 > 900
+            || !RegExMatch(windowWidth, "^[0-9]{3}$") || windowWidth + 0 < minWidth || windowWidth + 0 > 900
             return 0
+        if windowHeight != "auto" && (!RegExMatch(windowHeight, "^[0-9]{3,4}$")
+            || windowHeight + 0 < 160 || windowHeight + 0 > 1200)
+            return 0
+        minHeight := windowHeight = "auto" ? 0 : windowHeight + 0
         bodySpec := ReadNativeMacroBody(folder, fields)
-        if !IsObject(bodySpec)
+        if !IsObject(bodySpec) || (!fields.Length && !bodySpec.Custom)
             return 0
-        actionSpec := ReadNativeMacroPanelActions(path, extra)
+        actionSpec := ReadNativeMacroPanelActions(path, extra, !fields.Length)
         if !IsObject(actionSpec)
+            return 0
+        buttonLayout := IniRead(path, "Panel", "ButtonLayout", "fill")
+        buttonWidth := IniRead(path, "Panel", "ButtonWidth", "96")
+        buttonHeight := IniRead(path, "Panel", "ButtonHeight", "44")
+        if !RegExMatch(buttonLayout, "^(fill|left|center|right)$")
+            || !RegExMatch(buttonWidth, "^[0-9]{2,3}$") || buttonWidth + 0 < 80 || buttonWidth + 0 > 300
+            || !RegExMatch(buttonHeight, "^[0-9]{2,3}$") || buttonHeight + 0 < 32 || buttonHeight + 0 > 100
+            return 0
+        if actionSpec.Legacy && (buttonLayout != "fill" || buttonWidth != "96" || buttonHeight != "44")
+            return 0
+        if IniRead(folder "\macro.ini", "Macro", "ExistingSessionProtocol", "") != ""
+            && IniRead(folder "\macro.ini", "Macro", "SessionProtocol", "") != "1"
             return 0
         overlayVersion := IniRead(folder "\macro.ini", "Macro", "OverlayProtocol", "")
         overlaySpec := 0
@@ -2224,6 +2253,7 @@ ReadNativeMacroPanelSpec(folder)
             return 0
         return {Fields: fields, ExtraAction: extra, Intro: intro, FieldsHeading: fieldsHeading,
             WindowTitle: windowTitle, WindowHeading: windowHeading, WindowWidth: windowWidth + 0,
+            MinHeight: minHeight, ButtonLayout: buttonLayout, ButtonWidth: buttonWidth + 0, ButtonHeight: buttonHeight + 0,
             Actions: actionSpec.Items, LegacyActions: actionSpec.Legacy, BodySpec: bodySpec, OverlaySpec: overlaySpec,
             MaintenanceRestart: maintenance = "1"}
     }
@@ -2239,7 +2269,7 @@ ReadNativeMacroBody(folder, fields)
     if InStr(FileExist(path), "L") || FileGetSize(path) > 16384
         return 0
     count := IniRead(path, "Body", "Controls", "")
-    if !RegExMatch(count, "^([1-9]|1[0-9]|2[0-4])$")
+    if !RegExMatch(count, "^([0-9]|1[0-9]|2[0-4])$")
         return 0
     controls := [], fieldMap := Map(), seen := Map(), bindings := Map()
     for field in fields
@@ -2287,19 +2317,21 @@ ReadNativeMacroBody(folder, fields)
     return {Custom: true, Controls: controls}
 }
 
-ReadNativeMacroPanelActions(path, extra)
+ReadNativeMacroPanelActions(path, extra, zeroFields := false)
 {
     count := IniRead(path, "Panel", "Buttons", Chr(1))
     items := []
     if count = Chr(1)
     {
+        if zeroFields
+            return 0 ; Explicit footer (including Buttons=0) for a field-free body.
         items.Push({Id: "save", Caption: "Save settings", Action: "save"})
         if extra != ""
             items.Push({Id: "extra", Caption: extra, Action: "extra"})
         items.Push({Id: "close", Caption: "Close", Action: "close"})
         return {Items: items, Legacy: true}
     }
-    if !RegExMatch(count, "^[1-6]$") || extra != ""
+    if !RegExMatch(count, "^[0-6]$") || extra != ""
         return 0
     seen := Map()
     seen.CaseSense := "Off"
@@ -2567,9 +2599,12 @@ UpdateNativeMacroPanelStatus(panel, caption)
         control.Move(, cy + delta)
     }
     scale := gui.HasOwnProp("OwnedContentScale") ? gui.OwnedContentScale : 1.0
-    gui.NativePromptHeight += delta / scale
-    gui.NativePromptBackground.GetPos(, , , &backgroundHeight)
-    gui.NativePromptBackground.Move(, , , backgroundHeight + delta)
+    if !gui.HasOwnProp("NativeMacroContentHeight")
+        gui.NativeMacroContentHeight := gui.NativePromptHeight
+    gui.NativeMacroContentHeight += delta / scale
+    minimum := gui.HasOwnProp("NativeMacroMinHeight") ? gui.NativeMacroMinHeight : 0
+    gui.NativePromptHeight := Max(gui.NativeMacroContentHeight, minimum)
+    gui.NativePromptBackground.Move(, , , Max(1, Round((gui.NativePromptHeight - 4) * scale)))
     if !DllCall("IsWindowVisible", "Ptr", gui.Hwnd)
         return
     ; Keep the current display scale unless the longer message needs more
@@ -2602,21 +2637,34 @@ AddNativeMacroPanelEdit(panel, y, minHeight, readOnly := false, contentWidth := 
     return edit
 }
 
-NativeMacroPanelActionPlan(count, contentWidth, minWidth, buttonHeight, legacy := false)
+NativeMacroPanelActionPlan(count, contentWidth, minWidth, buttonHeight, legacy := false, layout := "fill", preferredWidth := 96)
 {
+    if !count
+        return {Positions: [], Height: 0}
+    compact := !legacy && layout != "fill"
+    if compact
+        minWidth := Max(minWidth, preferredWidth)
     if legacy
         columns := minWidth > (contentWidth - 36) // 3 ? 1 : 3
     else
         columns := Max(1, Min(count, 3, Floor((contentWidth + 18) / (minWidth + 18))))
-    width := Floor((contentWidth - (columns - 1) * 18) / columns)
+    width := compact ? Min(contentWidth, minWidth) : Floor((contentWidth - (columns - 1) * 18) / columns)
     positions := []
     Loop count
     {
         index := A_Index - 1
+        row := index // columns
         column := Mod(index, columns)
         if legacy && columns = 3 && count = 2 && index = 1
             column := 2
-        positions.Push({X: 28 + column * (width + 18), Y: (index // columns) * (buttonHeight + 8),
+        offset := 0
+        if compact
+        {
+            rowCount := Min(columns, count - row * columns)
+            remaining := contentWidth - rowCount * width - (rowCount - 1) * 18
+            offset := layout = "center" ? remaining // 2 : layout = "right" ? remaining : 0
+        }
+        positions.Push({X: 28 + offset + column * (width + 18), Y: row * (buttonHeight + 8),
             Width: width, Height: buttonHeight})
     }
     return {Positions: positions, Height: Ceil(count / columns) * (buttonHeight + 8) - 8}
@@ -2624,7 +2672,8 @@ NativeMacroPanelActionPlan(count, contentWidth, minWidth, buttonHeight, legacy :
 
 AddNativeMacroPanelActions(panel, spec, y, contentWidth)
 {
-    controls := [], byId := Map(), buttonHeight := 44, minWidth := 0
+    global ButtonFaces
+    controls := [], byId := Map(), buttonHeight := spec.ButtonHeight, minWidth := 0
     for actionSpec in spec.Actions
     {
         button := AddStyledButton(panel, 28, y, 196, 44, actionSpec.Caption,
@@ -2636,7 +2685,19 @@ AddNativeMacroPanelActions(panel, spec, y, contentWidth)
         controls.Push(button)
         byId[actionSpec.Id] := {Spec: actionSpec, Control: button}
     }
-    plan := NativeMacroPanelActionPlan(controls.Length, contentWidth, minWidth, buttonHeight, spec.LegacyActions)
+    plan := NativeMacroPanelActionPlan(controls.Length, contentWidth, minWidth, buttonHeight, spec.LegacyActions, spec.ButtonLayout, spec.ButtonWidth)
+    if !spec.LegacyActions
+    {
+        for index, button in controls
+        {
+            position := plan.Positions[index]
+            if minWidth > position.Width
+                ButtonFaces[button.Hwnd].AccessibleWrappedButton := true
+            height := MeasureAccessibleWrappedText(button, button.Text, Max(1, position.Width - 20)) + 12
+            buttonHeight := Max(buttonHeight, height)
+        }
+        plan := NativeMacroPanelActionPlan(controls.Length, contentWidth, minWidth, buttonHeight, spec.LegacyActions, spec.ButtonLayout, spec.ButtonWidth)
+    }
     for index, button in controls
     {
         position := plan.Positions[index]
@@ -2835,8 +2896,10 @@ OpenNativeMacroPanel(item, link)
         }
         footer := AddNativeMacroPanelActions(panel, spec, y, contentWidth)
         required := y + footer.Height + 24
-        panel.NativePromptHeight := required
-        panel.NativePromptBackground.Move(, , , required - 4)
+        panel.NativeMacroContentHeight := required
+        panel.NativeMacroMinHeight := spec.MinHeight
+        panel.NativePromptHeight := Max(required, spec.MinHeight)
+        panel.NativePromptBackground.Move(, , , panel.NativePromptHeight - 4)
         body := NativeMacroFollowingControls(panel, status)
         feedbackBody := NativeMacroFollowingControls(panel, feedback)
         NativeMacroPanel := {Gui: panel, Link: link, Status: status, Feedback: feedback,

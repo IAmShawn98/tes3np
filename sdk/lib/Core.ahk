@@ -4,12 +4,13 @@ class TES3NPConnection {
     __New(args) {
         this.Handle := 0
         this.Panel := false
+        this.PanelOnly := false
         this.Overlay := false
         this.Maintenance := false
         this.ExistingChoice := ""
         this.ExistingBirth := 0
         if args.Length < 4 || args[1] != "--tes3np-session-v1"
-            throw Error("Run this extension from TES3NP Macro Manager.")
+            throw Error("Run this extension from TES3NP Extensions.")
         if !RegExMatch(args[2], "i)^[a-z]:\\") || !InStr(FileExist(args[2]), "D")
             throw Error("Invalid session directory.")
         this.Folder := args[2]
@@ -22,22 +23,28 @@ class TES3NPConnection {
             this.Panel := true
             i += 1
         }
+        if args.Length >= i && args[i] = "--tes3np-panel-only-v1" {
+            if !this.Panel
+                throw Error("Panel-only connection requires panel opt-in.")
+            this.PanelOnly := true
+            i += 1
+        }
         if args.Length >= i && args[i] = "--tes3np-existing-v1" {
-            if !this.Panel || args.Length < i + 2 || !TES3NPWire.Id(args[i+1])
+            if !this.Panel || this.PanelOnly || args.Length < i + 2 || !TES3NPWire.Id(args[i+1])
                 throw Error("Invalid existing session arguments.")
             this.ExistingChoice := args[i+1]
             this.ExistingBirth := TES3NPWire.UInt(args[i+2])
             i += 3
         }
         if args.Length >= i && args[i] = "--tes3np-overlay-v1" {
-            if !this.Panel
-                throw Error("Overlay requires panel opt-in.")
+            if !this.Panel || this.PanelOnly
+                throw Error("Overlay requires a game-session connection.")
             this.Overlay := true
             i += 1
         }
         if args.Length >= i && args[i] = "--tes3np-maintenance-v1" {
-            if !this.Panel
-                throw Error("Maintenance requires panel opt-in.")
+            if !this.Panel || this.PanelOnly
+                throw Error("Maintenance requires a game-session connection.")
             this.Maintenance := true
             i += 1
         }

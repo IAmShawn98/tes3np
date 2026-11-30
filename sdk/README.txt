@@ -1,9 +1,10 @@
-TES3NP Extensions — Hello World
+TES3NP Extensions — Hello Fetcher
 
-Use the complete ZIP with a compatible v0.1.22-alpha development launcher.
-Manage Macros > Upload Macro > select the ZIP > Run Hello World.
-Change the greeting, Save settings, Close and Open. Stop before selecting a character to Play.
-Values live in memory only. No game input is sent.
+Use the complete ZIP with the compatible development launcher.
+Extensions > Upload Extension > select the ZIP > Run Hello Fetcher.
+Read the gold container, click Close, then click Open to reopen it.
+Close hides the container; Stop ends the extension. No character session or game input is used.
 
-To edit the installed copy, Stop the extension, locate its package in %APPDATA%\tes3np\macros, edit HelloWorld.ahk, then Update Macros and Run. Keep lib intact.
-Alternatively extract the ZIP to a separate working folder, edit, and ZIP the root files and lib folder, not the containing folder. Each upload creates another package.
+To develop: Stop Hello Fetcher, click Open Folder, and open that installed folder in your editor.
+Edit and save body.ini, panel.ini or HelloFetcher.ahk. Click Update Extensions, then Run.
+Keep lib intact. No reupload is needed. The complete SDK is included.
