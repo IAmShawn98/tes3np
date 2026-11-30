@@ -68,6 +68,25 @@
       panel.after(closed);
       return () => { panel.hidden=true; closed.hidden=false; $(closed,"button").focus(); say("Panel hidden, not stopped.", "Close is handled by the host; no extension command."); };
     }
+    if (["overlay-text","overlay-pair","overlay-divider","overlay-keypair"].includes(kind)) {
+      const input=(label,value,max=120)=>{const [l,i]=labelInput(label,value,max);tools.append(l);return i;};
+      const select=(label,values,value)=>{const [l,i]=selectInput(label,values,value);tools.append(l);return i;};
+      const watch=(items,paint)=>{for(const i of items)i.addEventListener(i.tagName==="SELECT"?"change":"input",paint);paint();};
+      if(kind==="overlay-text"){
+        const sample=$(panel,"[data-sample]"),t=input("Label","Example status"),st=select("Style",["title","heading","body"],"heading"),al=select("Alignment",["Center","Left"],"Center");
+        watch([t,st,al],()=>{sample.textContent=t.value;sample.className=st.value==="body"?"":"native-"+st.value;sample.style.textAlign=al.value.toLowerCase();say("Static manifest text.","Type=text\nText="+t.value+"\nStyle="+st.value+"\nOptions="+al.value);});
+      }else if(kind==="overlay-pair"){
+        const cells=$$(panel,".native-pair span"),a=input("First cell","Session"),b=input("Second cell","Ready");
+        watch([a,b],()=>{cells[0].textContent=a.value;cells[1].textContent=b.value;say("Two equal text lanes.","Type=pair\nText="+a.value+"\nSecondText="+b.value);});
+      }else if(kind==="overlay-keypair"){
+        const keys=$$(panel,".native-key"),labels=$$(panel,".native-keygroup span:last-child"),a=input("First key","F8"),b=input("Second key","F9"),c=input("First description","Pause",32),d=input("Second description","Refresh",32);
+        watch([a,b,c,d],()=>{keys[0].textContent=a.value;keys[1].textContent=b.value;labels[0].textContent=c.value;labels[1].textContent=d.value;say("Read-only key labels; no hotkeys registered.","[OverlayControl1]\nType=keypair\nBind=pause_key\nText="+c.value+"\nSecondBind=refresh_key\nSecondText="+d.value+"\n\n[Text]\npause_key="+a.value+"\nrefresh_key="+b.value+"\n[Tone]\npause_key=active\nrefresh_key=active");});
+      }else{
+        const rule=$(panel,".native-divider"),gap=input("Gap after divider (0–32)","4",2);gap.type="number";gap.min="0";gap.max="32";
+        watch([gap],()=>{const n=Number(gap.value);if(!Number.isInteger(n)||n<0||n>32)return;rule.style.marginBottom=n+"px";say("Space after the divider.","Type=divider\nGap="+n);});
+      }
+      return;
+    }
     if (kind.startsWith("profile-")) {
       const name = $(panel, ".native-heading"), race = kind === "profile-race" ? $(panel,"p") : null;
       const image = $(panel,"img");
