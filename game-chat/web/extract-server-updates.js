@@ -100,13 +100,49 @@
     return null;
   }
 
+  // Count trusted events on this message only; CSS hover alone does not
+  // establish that the message component received an enter event.
+  const hoverTraceKey = '__tes3npPickerHoverTrace';
+  const hoverEvents = ['pointerover', 'pointerenter', 'pointermove', 'mouseover', 'mouseenter', 'mousemove'];
+  function beginPickerHoverTrace(row) {
+    window[hoverTraceKey]?.stop();
+    const counts = new Array(hoverEvents.length + 2).fill(0);
+    const message = row.querySelector('[class^="message_"], [class*=" message_"]') ?? row;
+    function observe(event) {
+      if (!event.isTrusted || !row.contains(event.target)) return;
+      const index = hoverEvents.indexOf(event.type);
+      if (index >= 0) counts[index] = Math.min(100000, counts[index] + 1);
+      if (event.type === 'pointerenter' || event.type === 'mouseenter') {
+        if (event.target === row) counts[hoverEvents.length]++;
+        if (event.target === message) counts[hoverEvents.length + 1]++;
+      }
+    }
+    function stop() {
+      for (const type of hoverEvents) document.removeEventListener(type, observe, true);
+    }
+    for (const type of hoverEvents) document.addEventListener(type, observe, true);
+    window[hoverTraceKey] = { row, counts, stop };
+    window.setTimeout(stop, 3000);
+  }
+
   // Read-only failure evidence: fixed numeric fields, no message text, labels,
   // HTML, identifiers, account data or URLs. Never invoke a reaction here.
   function pickerProbe(row) {
     const safe = value => Number.isFinite(value) ? Math.max(-100000, Math.min(100000, Math.round(value))) : -1;
     const bounds = row.getBoundingClientRect();
     const matches = [...new Set(addReactionSelectors.flatMap(selector => [...row.querySelectorAll(selector)]))].slice(0, 64);
-    const globalMatches = new Set(addReactionSelectors.flatMap(selector => [...document.querySelectorAll(selector)].slice(0, 64))).size;
+    const globalControls = [...new Set(addReactionSelectors.flatMap(selector => [...document.querySelectorAll(selector)].slice(0, 64)))];
+    const globalMatches = globalControls.length;
+    let otherMessageMatches = 0, unscopedMatches = 0;
+    for (const candidate of globalControls) {
+      if (row.contains(candidate)) continue;
+      const owner = candidate.closest('[id^="chat-messages-"]');
+      if (owner && messageId(owner) && owner !== row) otherMessageMatches++;
+      else unscopedMatches++;
+    }
+    const message = row.querySelector('[class^="message_"], [class*=" message_"]') ?? row;
+    const trace = window[hoverTraceKey];
+    const counts = trace?.row === row ? trace.counts : new Array(hoverEvents.length + 2).fill(0);
     let outsideRow = 0, disabled = 0, notButton = 0, hidden = 0, offscreen = 0, occluded = 0, usable = 0;
     for (const candidate of matches) {
       const control = candidate.closest('button, [role="button"]') ??
@@ -134,7 +170,8 @@
       row.querySelectorAll('[class*="buttons_"], [class*="buttonContainer_"], [role="toolbar"]').length,
       row.querySelectorAll('[aria-label*="reaction" i], [title*="reaction" i], [data-list-item-id*="reaction" i]').length,
       globalMatches, matches.length, outsideRow, disabled, notButton, hidden, offscreen, occluded, usable,
-      Number(!!hit && row.contains(hit))].map(safe);
+      Number(!!hit && row.contains(hit)), otherMessageMatches, unscopedMatches,
+      Number(message.matches(':hover')), Number(message === row), ...counts].map(safe);
   }
 
   if (request) {
@@ -152,7 +189,11 @@
       return 'clicked';
     }
     if (request.Kind === 'picker-probe') return pickerProbe(row);
-    if (request.Kind === 'picker-hover') return pickerHoverPoint(row);
+    if (request.Kind === 'picker-hover') {
+      const point = pickerHoverPoint(row);
+      if (point) beginPickerHoverTrace(row);
+      return point;
+    }
     if (request.Kind === 'picker')
       return clickAddReaction(row) ? 'clicked' : 'unavailable';
     return 'unavailable';

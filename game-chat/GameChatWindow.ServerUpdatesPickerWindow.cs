@@ -142,7 +142,7 @@ internal sealed partial class GameChatWindow
         readonly List<object> pickerProbes = new();
         PickerHoverPoint? lastHoverPoint;
         bool hoverDispatched;
-        static readonly string[] ProbeFields = ["viewWidth", "viewHeight", "rowLeft", "rowTop", "rowRight", "rowBottom", "rowHovered", "documentFocused", "documentVisible", "rowButtons", "toolbarNodes", "reactionNamed", "globalMatches", "candidates", "outsideRow", "disabled", "notButton", "hidden", "offscreen", "occluded", "usable", "rowCenterHit"];
+        static readonly string[] ProbeFields = ["viewWidth", "viewHeight", "rowLeft", "rowTop", "rowRight", "rowBottom", "rowHovered", "documentFocused", "documentVisible", "rowButtons", "toolbarNodes", "reactionNamed", "globalMatches", "candidates", "outsideRow", "disabled", "notButton", "hidden", "offscreen", "occluded", "usable", "rowCenterHit", "otherMessageMatches", "unscopedMatches", "messageHovered", "messageIsRow", "trustedPointerOver", "trustedPointerEnter", "trustedPointerMove", "trustedMouseOver", "trustedMouseEnter", "trustedMouseMove", "rowEnterEvents", "messageEnterEvents"];
 
         internal DiscordReactionPickerForm(string postId, bool useCacheOptions, Rectangle anchor)
         {
@@ -268,7 +268,7 @@ internal sealed partial class GameChatWindow
 
         async Task CapturePickerProbe(CoreWebView2 core, int attempt)
         {
-            if (pickerProbes.Count >= 3 || IsDisposed || !IsPickerWindowActive() ||
+            if (pickerProbes.Count >= 5 || IsDisposed || !IsPickerWindowActive() ||
                 (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))) return;
             try
             {
@@ -288,17 +288,43 @@ internal sealed partial class GameChatWindow
             catch (Exception) { } // Diagnostic failure cannot block the picker.
         }
 
-        void SavePickerFailureProbe()
+        void SavePickerProbe(bool opened)
         {
             try
             {
-                // One bounded, replaceable local receipt. No Discord content or account data.
-                string path = Path.Combine(Path.GetTempPath(), "tes3np-reaction-picker-diagnostic.json");
-                File.WriteAllText(path, JsonSerializer.Serialize(new { schema = 1,
-                    capturedUtc = DateTime.UtcNow, failure = "TriggerMissing", probes = pickerProbes },
-                    new JsonSerializerOptions { WriteIndented = true }));
+                // Bounded, replaceable receipts for comparing the same message
+                // before and after its first reaction. No Discord content.
+                string path = opened
+                    ? Path.Combine(Path.GetTempPath(), "tes3np-reaction-picker-success.json")
+                    : Path.Combine(Path.GetTempPath(), "tes3np-reaction-picker-diagnostic.json");
+                File.WriteAllText(path, JsonSerializer.Serialize(new { schema = 2,
+                    capturedUtc = DateTime.UtcNow, outcome = opened ? "Opened" : "TriggerMissing",
+                    probes = pickerProbes }, new JsonSerializerOptions { WriteIndented = true }));
             }
             catch (Exception) { }
+        }
+
+        async Task ProbeUnclippedHover(CoreWebView2 core)
+        {
+            // Diagnostic A/B only before the first picker is shown.
+            // Keep the opaque loading cover and never click a reaction.
+            if (shownPicker || !lastCrop.IsEmpty || IsDisposed || !IsPickerWindowActive() ||
+                (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))) return;
+            var original = Bounds;
+            try
+            {
+                PlacePicker(browserSize, false);
+                await Task.Delay(250);
+                if (IsDisposed || !IsPickerWindowActive() ||
+                    (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))) return;
+                lastHoverPoint = null;
+                hoverDispatched = false;
+                await MovePointerOverUpdate(core);
+                await Task.Delay(500);
+                await CapturePickerProbe(core, 9);
+            }
+            catch (Exception) { }
+            finally { if (!IsDisposed) Bounds = original; }
         }
 
         async Task<PickerOpenResult> OpenAndPresent(CoreWebView2 core)
@@ -329,13 +355,17 @@ internal sealed partial class GameChatWindow
                     if (IsDisposed || !IsPickerWindowActive()) return PickerOpenResult.NeedsFocus;
                     if (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))
                         return PickerOpenResult.PageUnavailable;
-                    if (await RunServerUpdateAction(core, new("picker", postId)) == "\"clicked\"") break;
-                    if (attempt == 1 || attempt == 5 || attempt == 8)
+                    if (attempt == 0 || attempt == 1 || attempt == 5 || attempt == 8)
                         await CapturePickerProbe(core, attempt);
+                    if (IsDisposed || !IsPickerWindowActive()) return PickerOpenResult.NeedsFocus;
+                    if (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))
+                        return PickerOpenResult.PageUnavailable;
+                    if (await RunServerUpdateAction(core, new("picker", postId)) == "\"clicked\"") break;
                     if (IsDisposed || !IsPickerWindowActive()) return PickerOpenResult.NeedsFocus;
                     if (attempt == 8)
                     {
-                        SavePickerFailureProbe();
+                        await ProbeUnclippedHover(core);
+                        SavePickerProbe(false);
                         return PickerOpenResult.TriggerMissing;
                     }
                     // Keep the pointer stable while Discord mounts its toolbar.
@@ -357,7 +387,11 @@ internal sealed partial class GameChatWindow
                     if (state?.Picker is { } view)
                     {
                         measured = true;
-                        if (PresentPicker(view)) return PickerOpenResult.Opened;
+                        if (PresentPicker(view))
+                        {
+                            SavePickerProbe(true);
+                            return PickerOpenResult.Opened;
+                        }
                     }
                     await Task.Delay(150);
                 }

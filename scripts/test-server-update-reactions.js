@@ -9,8 +9,10 @@ function fixture({ inline = true, other = false, disabled = false, ariaDisabled 
   hidden = false, covered = false, nonbutton = false, offscreen = false,
   longPost = false } = {}) {
   let clicks = 0, scrolls = 0, toolbarMounted = inline, alignment;
+  const listeners = new Map();
   const scrollport = { scrollHeight: 2400, clientHeight: 300, scrollTop: 500 };
   const body = {
+    matches(selector) { return selector === ':hover' && toolbarMounted; },
     getBoundingClientRect() {
       if (longPost) {
         const top = alignment === 'start' ? 500 - scrollport.scrollTop : -600;
@@ -22,7 +24,9 @@ function fixture({ inline = true, other = false, disabled = false, ariaDisabled 
   };
   const button = {
     disabled,
-    closest() { return this; },
+    closest(selector) {
+      return selector.startsWith('[id^=') ? (other ? { id: 'chat-messages-510245417657827363-456' } : row) : this;
+    },
     querySelector() { return null; },
     matches() { return !nonbutton; },
     getAttribute(key) { return key === 'aria-disabled' && ariaDisabled ? 'true' : null; },
@@ -39,7 +43,7 @@ function fixture({ inline = true, other = false, disabled = false, ariaDisabled 
     matches(selector) { return selector === ':hover' && toolbarMounted; },
     querySelector(selector) { return selector.includes('message_') ? body : null; },
     querySelectorAll() { return toolbarMounted ? [button] : []; },
-    contains(node) { return node === body || (node === button && !other); },
+    contains(node) { return node === this || node === body || (node === button && !other); },
     parentElement: longPost ? scrollport : null,
     scrollIntoView(options) { scrolls++; alignment = options.block; if (longPost) scrollport.scrollTop = 500; },
     getBoundingClientRect: body.getBoundingClientRect
@@ -49,6 +53,8 @@ function fixture({ inline = true, other = false, disabled = false, ariaDisabled 
     visibilityState: 'visible',
     hasFocus() { return true; },
     querySelectorAll() { return toolbarMounted ? [button] : []; },
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type, fn) { if (listeners.get(type) === fn) listeners.delete(type); },
     querySelector() { return { querySelectorAll() { return [row]; } }; },
     elementFromPoint(x, y) {
       if (covered) return {};
@@ -57,13 +63,16 @@ function fixture({ inline = true, other = false, disabled = false, ariaDisabled 
     }
   };
   const run = script.runInNewContext({
-    document, window: { innerWidth: 400, innerHeight: 300 },
+    document, window: { innerWidth: 400, innerHeight: 300, setTimeout() {} },
     getComputedStyle(node) { return { visibility: 'visible', display: 'block', pointerEvents: 'auto', opacity: '1',
       overflowY: node === scrollport ? 'auto' : 'visible' }; }
   });
   return {
     call(kind, id = '123') { return run({ Kind: kind, Id: id }); },
     mountToolbar() { toolbarMounted = true; },
+    event(type, trusted = true, target = 'body') {
+      listeners.get(type)?.({ type, isTrusted: trusted, target: target === 'row' ? row : target === 'other' ? {} : body });
+    },
     get clicks() { return clicks; },
     get scrolls() { return scrolls; },
     get alignment() { return alignment; },
@@ -118,7 +127,7 @@ assert.equal(test.call('picker-target'), 'ready');
 // Probe is numeric-only and read-only, including controls rejected by discovery.
 test = fixture({ inline: false });
 let probe = test.call('picker-probe');
-assert.equal(probe.length, 22);
+assert.equal(probe.length, 34);
 assert.equal(probe.every(Number.isInteger), true);
 assert.equal(probe[13], 0);
 assert.equal(test.clicks, 0);
@@ -137,4 +146,25 @@ for (const [flag, index] of [['other', 14], ['disabled', 15], ['ariaDisabled', 1
   assert.equal(test.clicks, 0, flag);
 }
 assert.equal(test.call('picker-probe', '456'), 'missing');
-console.log('PASS: reaction discovery and read-only bounded diagnostic probes');
+test = fixture({ inline: false });
+test.call('picker-hover');
+test.event('pointerover');
+test.event('pointerenter', true, 'row');
+test.event('mouseenter');
+test.event('mousemove', false);
+test.event('pointermove', true, 'other');
+probe = test.call('picker-probe');
+assert.equal(probe[26], 1, 'pointerover');
+assert.equal(probe[27], 1, 'pointerenter');
+assert.equal(probe[28], 0, 'outside pointermove ignored');
+assert.equal(probe[30], 1, 'mouseenter');
+assert.equal(probe[31], 0, 'untrusted mousemove ignored');
+assert.equal(probe[32], 1, 'row enter');
+assert.equal(probe[33], 1, 'message enter');
+assert.equal(test.clicks, 0);
+test.call('picker-hover');
+assert.equal(test.call('picker-probe')[26], 0);
+test = fixture({ other: true });
+assert.equal(test.call('picker-probe')[22], 1);
+assert.equal(test.clicks, 0);
+console.log('PASS: reaction discovery, bounded diagnostic probes and trusted hover event counts');

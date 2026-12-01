@@ -585,13 +585,20 @@ expect(
     and "request.Kind === 'picker-probe'" in updates_extract
     and "matches.length, outsideRow, disabled, notButton, hidden, offscreen, occluded, usable" in updates_extract
     and ".slice(0, 64)" in updates_extract
-    and "pickerProbes.Count >= 3" in source
+    and "pickerProbes.Count >= 5" in source
+    and "event.isTrusted || !row.contains(event.target)" in updates_extract
+    and "otherMessageMatches, unscopedMatches" in updates_extract
+    and "window.setTimeout(stop, 3000)" in updates_extract
+    and 'Path.Combine(Path.GetTempPath(), "tes3np-reaction-picker-success.json")' in source
+    and "await ProbeUnclippedHover(core);" in source
+    and "finally { if (!IsDisposed) Bounds = original; }" in source
     and 'RunServerUpdateAction(core, new("picker-probe", postId))' in source
     and "JsonSerializer.Deserialize<int[]>(result)" in source
     and "values?.Length == ProbeFields.Length" in source
     and 'Path.Combine(Path.GetTempPath(), "tes3np-reaction-picker-diagnostic.json")' in source
     and in_order(section_between(source, "async Task<PickerOpenResult> OpenAndPresent(", "bool PresentPicker("),
-                 "await CapturePickerProbe(core, attempt);", "SavePickerFailureProbe();", "return PickerOpenResult.TriggerMissing;"),
+                 "await CapturePickerProbe(core, attempt);", "await ProbeUnclippedHover(core);",
+                 "SavePickerProbe(false);", "return PickerOpenResult.TriggerMissing;"),
 )
 expect(
     "Game Updates header reverses its expand/collapse indicator without changing jump-latest",
