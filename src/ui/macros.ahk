@@ -17,7 +17,7 @@ BuildMacroBookPanel()
     heading := CharacterPage.Add("Text", "x525 y45 w355 h32 Center BackgroundTrans", "Extensions")
     SetAccessibleTextFont(CharacterPage, "s11 Norm c241408", LauncherMorrowindFont)
     explanation := CharacterPage.Add("Text", "x525 y87 w355 h48 BackgroundTrans",
-        "Extensions add capabilities on top of the vanilla launcher. Use our provided tools or upload your own.")
+        "Extensions are small programs you can install to the launcher. These can be macros, mods, or launcher add-ons. Browse our list of pre-made extensions or even upload your own.")
     MacroEmptyNotice := CharacterPage.Add("Text", "x525 y150 w355 h28 BackgroundTrans",
         "No extensions were found.")
     ; The hidden ListView retains every imported item and all existing handlers.

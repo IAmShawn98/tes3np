@@ -1251,7 +1251,7 @@ CheckMeasuredAccessibleBookPreflight()
     global AccessibilityTextSize
     previousMode := AccessibilityTextSize
     fullDescription := "This is a list of all your characters. You can add, edit, or delete your character details at any time. Please note that adding, editing, and deleting characters on this list does not impact them in-game!"
-    macroCopy := "Extensions add capabilities on top of the vanilla launcher. Use our provided tools or upload your own."
+    macroCopy := "Extensions are small programs you can install to the launcher. These can be macros, mods, or launcher add-ons. Browse our list of pre-made extensions or even upload your own."
     heights := [], plans := [], nameWidths := [], macroNameWidths := []
     try
     {
@@ -1782,7 +1782,7 @@ CheckMeasuredEmptyMacroBook()
                 heading := testPage.Add("Text", "x525 y45 w355 h32", "Extensions")
                 SetAccessibleTextFont(testPage, "s11 Norm c241408", LauncherMorrowindFont)
                 copy := testPage.Add("Text", "x525 y87 w355 h48 +Wrap",
-                    "Extensions add capabilities on top of the vanilla launcher. Use our provided tools or upload your own.")
+                    "Extensions are small programs you can install to the launcher. These can be macros, mods, or launcher add-ons. Browse our list of pre-made extensions or even upload your own.")
                 notice := testPage.Add("Text", "x525 y150 w355 h28 +Wrap",
                     "No extensions were found.")
                 CharacterPage := testPage
@@ -1889,7 +1889,7 @@ CheckMeasuredPopulatedMacroBook()
                 heading := page.Add("Text", "x525 y45 w355 h32", "Extensions")
                 SetAccessibleTextFont(page, "s11 Norm", LauncherMorrowindFont)
                 copy := page.Add("Text", "x525 y87 w355 h48 +Wrap",
-                    "Extensions add capabilities on top of the vanilla launcher. Use our provided tools or upload your own.")
+                    "Extensions are small programs you can install to the launcher. These can be macros, mods, or launcher add-ons. Browse our list of pre-made extensions or even upload your own.")
                 MacroBookControls := [heading, copy]
                 MacroBookRows := []
                 MacroItems := [{Name: "Macro one"}, {Name: "Macro two"},
