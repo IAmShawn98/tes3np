@@ -562,7 +562,10 @@ expect(
     and '[data-list-item-id$="add-reaction"]' in updates_extract
     and 'messageId(item) === request.Id' in updates_extract
     and 'function pickerHoverPoint(row)' in updates_extract
-    and 'row.scrollIntoView({ block: \'center\', behavior: \'instant\' })' in updates_extract
+    and 'row.scrollIntoView({ block: \'start\', behavior: \'instant\' })' in updates_extract
+    and 'parent.scrollTop = Math.max(0, parent.scrollTop - 48)' in updates_extract
+    and 'const nearTop = Math.min(24, (bottom - top) / 2)' in updates_extract
+    and 'if (attempt == 0 || attempt == 4) await MovePointerOverUpdate(core);' in source
     and 'const hit = document.elementFromPoint(x, y);' in updates_extract
     and 'hit && row.contains(hit)' in updates_extract
     and 'control.contains(hit)' in updates_extract

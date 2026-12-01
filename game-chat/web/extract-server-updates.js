@@ -71,16 +71,26 @@
   // the exact message for the browser's native pointer movement, rather
   // than trying to synthesize React hover events from page JavaScript.
   function pickerHoverPoint(row) {
-    row.scrollIntoView({ block: 'center', behavior: 'instant' });
+    // A long announcement can be taller than the viewport. Centering its
+    // body leaves the toolbar at the message's top outside the scrollport.
+    row.scrollIntoView({ block: 'start', behavior: 'instant' });
+    for (let parent = row.parentElement; parent; parent = parent.parentElement) {
+      if (parent.scrollHeight <= parent.clientHeight ||
+          !/^(auto|scroll|overlay)$/.test(getComputedStyle(parent).overflowY)) continue;
+      // Leave room for the toolbar, which can protrude above the row.
+      parent.scrollTop = Math.max(0, parent.scrollTop - 48);
+      break;
+    }
     const message = row.querySelector('[class^="message_"], [class*=" message_"]') ?? row;
     for (const target of [message, row]) {
       const bounds = target.getBoundingClientRect();
       const left = Math.max(0, bounds.left), right = Math.min(window.innerWidth, bounds.right);
       const top = Math.max(0, bounds.top), bottom = Math.min(window.innerHeight, bounds.bottom);
       if (right - left < 2 || bottom - top < 2) continue;
-      for (const fx of [0.5, 0.25, 0.75])
-      for (const fy of [0.5, 0.25, 0.75]) {
-        const x = left + (right - left) * fx, y = top + (bottom - top) * fy;
+      const nearTop = Math.min(24, (bottom - top) / 2);
+      for (const dy of [nearTop, (bottom - top) / 2, (bottom - top) * 0.75])
+      for (const fx of [0.5, 0.25, 0.75]) {
+        const x = left + (right - left) * fx, y = top + dy;
         const hit = document.elementFromPoint(x, y);
         if (hit && row.contains(hit))
           return { X: x, Y: y, ViewWidth: window.innerWidth, ViewHeight: window.innerHeight };

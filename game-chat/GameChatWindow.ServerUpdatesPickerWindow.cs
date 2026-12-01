@@ -280,17 +280,17 @@ internal sealed partial class GameChatWindow
                 // Let Discord receive focus only after its channel has an opaque cover.
                 status.Hide();
                 browser.Focus();
-                for (int attempt = 0; attempt < 5; attempt++)
+                for (int attempt = 0; attempt < 9; attempt++)
                 {
                     if (IsDisposed || !IsPickerWindowActive()) return PickerOpenResult.NeedsFocus;
                     if (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))
                         return PickerOpenResult.PageUnavailable;
                     if (await RunServerUpdateAction(core, new("picker", postId)) == "\"clicked\"") break;
-                    if (attempt == 4) return PickerOpenResult.TriggerMissing;
-                    // Preserve the existing inline control path; only request
-                    // native hover when the selected post has no usable button.
-                    await MovePointerOverUpdate(core);
-                    await Task.Delay(200);
+                    if (attempt == 8) return PickerOpenResult.TriggerMissing;
+                    // Keep the pointer stable while Discord mounts its toolbar.
+                    // Retry positioning once if the first render did not expose it.
+                    if (attempt == 0 || attempt == 4) await MovePointerOverUpdate(core);
+                    await Task.Delay(250);
                 }
                 bool measured = false;
                 for (int attempt = 0; attempt < 24; attempt++)
