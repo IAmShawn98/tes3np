@@ -2201,6 +2201,8 @@ ParseNativeMacroListTokens(value, choices)
 ; Read one complete snapshot, rejecting duplicate keys and stale revisions.
 ParseNativeMacroListSnapshot(text, spec, expectedAck)
 {
+    if StrLen(text) > 32767
+        return 0
     sections := Map(), current := ""
     for line in StrSplit(StrReplace(text, Chr(13), ""), Chr(10))
     {
@@ -2324,17 +2326,18 @@ AddNativeMacroListEditorContent(popup, parent, spec, view, contentWidth)
 {
     editor := {Gui: popup, Parent: parent, Spec: spec, Choices: view.Choices,
         ById: view.ById, Lists: view.Lists, Index: 1, Buttons: Map(),
-        Busy: false, DragFrom: 0, DragMessage: 0, DragCallback: 0, ParentWasEnabled: false}
+        Busy: false, Closed: false, DragFrom: 0, DragMessage: 0, DragCallback: 0, ParentWasEnabled: false}
     y := 18
     SetAccessibleTextFont(popup, "s17 Bold cC5A45C", LauncherThemeFont())
     y += 34 + AddGoldPromptCopy(popup, 28, y, contentWidth, 34, spec.Title, true) + 6
     SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
     copy := "Drag a row to its new position. Select a list to edit; changes stay in draft until applied."
     y += 24 + AddGoldPromptCopy(popup, 28, y, contentWidth, 24, copy) + 6
-    SetAccessibleTextFont(popup, "s11 Norm cEDE1C9", LauncherThemeFont())
-    editor.Mode := popup.Add("DropDownList", "x28 y" y " w" contentWidth " Choose1", spec.Names)
+    SetAccessibleTextFont(popup, "s11 Norm c382314", LauncherThemeFont())
+    editor.Mode := popup.Add("DropDownList", "x28 y" y " w" contentWidth " Choose1 BackgroundE0C99D c382314", spec.Names)
     editor.Mode.GetPos(, , , &height)
     y += height + 10
+    SetAccessibleTextFont(popup, "s11 Norm cEDE1C9", LauncherThemeFont())
     editor.Rows := popup.Add("ListBox", "x28 y" y " w" contentWidth " r8 +0x100000 Background241C12 cEDE1C9", [])
     editor.Rows.GetPos(, , , &height)
     y += height + 8
@@ -2342,8 +2345,8 @@ AddNativeMacroListEditorContent(popup, parent, spec, view, contentWidth)
     labels := []
     for choice in view.Choices
         labels.Push(choice.Caption)
-    SetAccessibleTextFont(popup, "s11 Norm cEDE1C9", LauncherThemeFont())
-    editor.Choice := popup.Add("DropDownList", "x28 y" y " w" contentWidth " r10 Choose1", labels)
+    SetAccessibleTextFont(popup, "s11 Norm c382314", LauncherThemeFont())
+    editor.Choice := popup.Add("DropDownList", "x28 y" y " w" contentWidth " r10 Choose1 BackgroundE0C99D c382314", labels)
     editor.Choice.GetPos(, , , &height)
     y += height + 8
     y := AddNativeMacroListButtons(popup, editor, [["add", "Add"], ["replace", "Replace"], ["remove", "Remove"]], y, contentWidth)
@@ -2390,7 +2393,7 @@ NativeMacroListRefreshRows(editor, selected := 0)
 
 NativeMacroListUpdateActions(editor, *)
 {
-    if !DllCall("IsWindow", "Ptr", editor.Gui.Hwnd)
+    if editor.Closed || !DllCall("IsWindow", "Ptr", editor.Gui.Hwnd)
         return
     items := editor.Lists[editor.Index], selected := editor.Rows.Value
     valid := selected >= 1 && selected <= items.Length
@@ -2418,7 +2421,7 @@ NativeMacroListUpdateActions(editor, *)
 
 NativeMacroListSwitch(editor, *)
 {
-    if editor.Busy || editor.Mode.Value < 1 || editor.Mode.Value > editor.Lists.Length
+    if editor.Closed || editor.Busy || editor.Mode.Value < 1 || editor.Mode.Value > editor.Lists.Length
         return
     editor.Index := editor.Mode.Value
     editor.DragFrom := 0
@@ -2428,6 +2431,8 @@ NativeMacroListSwitch(editor, *)
 
 NativeMacroListAction(editor, action, *)
 {
+    if editor.Closed
+        return
     if action = "cancel"
     {
         CloseNativeMacroListEditor(editor.Parent)
@@ -2480,7 +2485,7 @@ NativeMacroListAction(editor, action, *)
 ; final position; leaving the list and releasing cancels the move.
 NativeMacroListDrag(editor, wParam, lParam, msg, hwnd)
 {
-    if !lParam || hwnd != editor.Gui.Hwnd || editor.Busy
+    if editor.Closed || !lParam || hwnd != editor.Gui.Hwnd || editor.Busy
         return
     if NumGet(lParam, A_PtrSize, "Ptr") != editor.Rows.Hwnd
         return
@@ -2581,6 +2586,7 @@ CloseNativeMacroListEditor(panel, *)
         return
     editor := panel.ListEditor
     panel.ListEditor := 0
+    editor.Closed := true
     try DetachNativeMacroListDrag(editor)
     try CloseGoldNativePrompt(editor.Gui)
     if editor.ParentWasEnabled && DllCall("IsWindow", "Ptr", panel.Gui.Hwnd)
@@ -3602,6 +3608,8 @@ SendNativeMacroPanelCommand(action, fieldId := "", eventId := "", listValues := 
             panel.ListEditor.Busy := true
             panel.ListEditor.Feedback.Text := "Applying..."
             NativeMacroListUpdateActions(panel.ListEditor)
+            SetNativeMacroPanelActionsEnabled(panel, false)
+            SetNativeMacroPanelFieldsEnabled(panel, false)
         }
         else if action != "event"
         {

@@ -5651,7 +5651,10 @@ CheckNativeMacroListProtocol()
     finally
     {
         if IsObject(editor)
+        {
+            editor.Closed := true
             DetachNativeMacroListDrag(editor)
+        }
         DestroyScaledMenu(fixtureGui)
     }
 }
