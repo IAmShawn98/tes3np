@@ -120,6 +120,9 @@ CheckCategorizedUpdateNotes()
 
     ; Installed history is grouped by version newest-first. The published
     ; update preview above must retain its category-first formatting.
+    single := BuildInstalledVersionNotes([base])
+    if InStr(single, "Base Release") || SubStr(single, 1, 16) != "### New Features"
+        return false
     installed := BuildInstalledVersionNotes([base, patch])
     latest := InStr(installed, "## Latest Patch — v0.1.21-alpha.1")
     original := InStr(installed, "## Base Release — v0.1.21-alpha")
@@ -4493,9 +4496,53 @@ CheckExpandablePublishedPreviewViewport()
 ; Confirm the real 600px-wide reference composition keeps its notes inside
 ; the reserved upper section, with earlier history pinned beneath it. All
 ; controls and release records are disposable and contain no public update.
+; Measure actual native font widths at the supported compact scales and
+; normal status font. Verify hanging indents and distinct source-entry gaps.
+CheckReleaseNoteReadabilityRows()
+{
+    panel := Gui("-DPIScale", "Release-note readability regression")
+    try
+    {
+        sample := panel.Add("Text", "Hidden w200 h30")
+        content := "### New Features`n- A first entry with enough words to wrap at narrow widths."
+            . "`n- Second entry.`n`n### Bug Fixes`n- Last fix."
+        for compact in [false, true]
+        {
+            for percent in [41, 50, 82, 100]
+            {
+                scale := percent / 100
+                maxWidth := Max(80, Round(125 * scale))
+                rows := BuildStyledReleaseNoteRows(content, sample, maxWidth, false, compact, scale)
+                continued := false, nextBullet := false, nextSection := false
+                for row in rows
+                {
+                    SetAccessibleTextFont(sample, UpdateNoteFont(row.Kind, false, compact, scale), UpdateNoteFontFace(row.Kind))
+                    if !ReleaseNoteFits(sample, row.Text, maxWidth - row.Indent)
+                        throw Error("Release-note readability fixture exceeds measured width.")
+                    if row.Indent > 0
+                    {
+                        continued := true
+                        if row.GapBefore != "" || row.Indent != ReleaseNoteTextWidth(sample, "• ")
+                            throw Error("Wrapped release-note line lost its measured hanging indent.")
+                    }
+                    if row.GapBefore = "bullet"
+                        nextBullet := true
+                    if row.GapBefore = "section"
+                        nextSection := true
+                }
+                if !continued || !nextBullet || !nextSection
+                    throw Error("Release-note spacing or hanging-indent fixture failed.")
+            }
+        }
+    }
+    finally
+        DestroyScaledMenu(panel)
+}
+
 CheckCompactPublishedPreviewViewport()
 {
     global ButtonFaces
+    CheckReleaseNoteReadabilityRows()
     records := [
         {Version: "0.1.21-alpha.3", Label: "v0.1.21-alpha.3",
             Hotfix: true, Notes: "### New Features`n- Red circular 1 update notification.`n`n### Improvements`n- Cleaner update preview layout.`n- Better readability for grouped changes.`n`n### Bug Fixes`n- Fixed Expansion Pack disable flow when verification fails."},

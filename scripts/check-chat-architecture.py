@@ -2005,7 +2005,7 @@ expect(
     and '0x081017' in notes_flicker
     and 'gdi32\\BitBlt' in notes_flicker
     and 'UpdateNoteRowPaintState[row.Hwnd].Kind := entry.Kind' in notes_flicker
-    and 'row.Move(left, y, width, rowHeight)' in notes_flicker
+    and 'row.Move(left + entry.Indent, y, width - entry.Indent, rowHeight)' in notes_flicker
     and 'row.Text := entry.Text' in notes_flicker
     and 'row.Visible := true' in notes_flicker
     and 'cachedRowY' not in notes_flicker
@@ -3101,7 +3101,11 @@ expect(
     and "ReleaseNoteLineHeight(sample)" in update_notes
     and "GetTextMetricsW" in update_notes
     and "if y + rowHeight > bottomY" in update_notes
-    and "sectionGap := compactLayout ? Max(1, px(2)) : Max(1, px(4))" in update_notes
+    and "sectionGap := compactLayout ? Max(2, px(4)) : Max(2, px(8))" in update_notes
+    and 'ReleaseNoteRowGap(lines[lastOffset], sectionGap, paragraphGap, bulletGap)' in update_notes
+    and 'ReleaseNoteRowGap(page.Lines[lastOffset], sectionGap, paragraphGap, bulletGap)' in update_notes
+    and 'ReleaseNoteRowGap(entry, sectionGap, paragraphGap, bulletGap)' in update_notes
+    and 'ReleaseNoteTextWidth(measureRow, "• ")' in update_notes
     and 'Kind: "space"' not in update_notes
     and "96 / A_ScreenDPI" not in update_notes
     and "thumb.Move(thumbX, thumbY, thumbWidth, thumbHeight)" in update_notes,

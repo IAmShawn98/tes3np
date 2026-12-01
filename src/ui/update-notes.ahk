@@ -235,6 +235,9 @@ ReadInstalledCumulativeNotes(version)
 ; scrolling viewport and the published-update preview remain unchanged.
 BuildInstalledVersionNotes(records)
 {
+    ; The build caption already identifies an unpatched base release.
+    if records.Length = 1 && !records[1].Hotfix
+        return BuildCategorizedUpdateNotes(records, false)
     result := ""
     Loop records.Length {
         record := records[records.Length - A_Index + 1]
@@ -326,13 +329,19 @@ GetTes3npOriginalVersion(version)
 
 ReleaseNoteFits(control, text, maxWidth)
 {
+    extent := ReleaseNoteTextWidth(control, text)
+    return extent >= 0 && extent <= maxWidth
+}
+
+ReleaseNoteTextWidth(control, text)
+{
     ; Measure in the label's font so wrapping follows the rendered width.
     if text = ""
-        return true
+        return 0
     hFont := DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x31, "Ptr", 0, "Ptr", 0, "Ptr") ; WM_GETFONT
     dc := DllCall("user32\GetDC", "Ptr", control.Hwnd, "Ptr")
     if !dc
-        return false
+        return -1
     oldFont := hFont ? DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", hFont, "Ptr") : 0
     size := Buffer(8, 0)
     success := DllCall("gdi32\GetTextExtentPoint32W", "Ptr", dc, "Str", text,
@@ -340,7 +349,7 @@ ReleaseNoteFits(control, text, maxWidth)
     if oldFont
         DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", oldFont)
     DllCall("user32\ReleaseDC", "Ptr", control.Hwnd, "Ptr", dc)
-    return success && NumGet(size, 0, "Int") <= maxWidth
+    return success ? NumGet(size, 0, "Int") : -1
 }
 
 WrapReleaseNoteLines(line, control, maxWidth)
@@ -382,31 +391,58 @@ BuildStyledReleaseNoteRows(content, measureRow, maxWidth, premium := false, comp
 {
     rows := []
     paragraphBreak := false
+    previousKind := ""
     for entry in StrSplit(StrReplace(content, "`r", ""), "`n") {
         line := Trim(entry)
         if line = "" {
             paragraphBreak := true
             continue
         }
-        kind := "body"
+        kind := "body", bullet := false
         if RegExMatch(line, "^#{1,6}\s+") {
             line := RegExReplace(line, "^#{1,6}\s+", "")
             kind := "heading"
         } else if RegExMatch(line, "^[-*+]\s+") {
-            line := "• " RegExReplace(line, "^[-*+]\s+", "")
-            line := StrReplace(line, "**", "")
+            bullet := true
+            line := StrReplace(RegExReplace(line, "^[-*+]\s+", ""), "**", "")
         }
         SetAccessibleTextFont(measureRow, UpdateNoteFont(kind, premium, compact, scale), UpdateNoteFontFace(kind, premium))
-        for index, part in WrapReleaseNoteLines(line, measureRow, maxWidth) {
-            gapBefore := index = 1 && rows.Length > 0 && (paragraphBreak || kind != rows[rows.Length].Kind)
-            rows.Push({Text: part, Kind: kind, GapBefore: gapBefore})
+        ; Reserve the actual bullet-prefix width, not guessed spaces. Every
+        ; continuation uses the same text start and remaining measured width.
+        indent := bullet ? Max(0, ReleaseNoteTextWidth(measureRow, "• ")) : 0
+        indent := Min(indent, Max(0, maxWidth - 1))
+        gap := ""
+        if rows.Length {
+            if kind = "heading"
+                gap := "section"
+            else if previousKind = "heading" || paragraphBreak
+                gap := "paragraph"
+            else if bullet
+                gap := "bullet"
         }
+        for index, part in WrapReleaseNoteLines(line, measureRow, Max(1, maxWidth - indent)) {
+            display := bullet && index = 1 ? "• " part : part
+            rows.Push({Text: display, Kind: kind, GapBefore: index = 1 ? gap : "",
+                Indent: bullet && index > 1 ? indent : 0})
+        }
+        previousKind := kind
         paragraphBreak := false
     }
     SetAccessibleTextFont(measureRow, UpdateNoteFont("body", premium, compact, scale), UpdateNoteFontFace("body", premium))
     if !rows.Length
-        rows.Push({Text: "No release notes available.", Kind: "body", GapBefore: false})
+        rows.Push({Text: "No release notes available.", Kind: "body", GapBefore: "", Indent: 0})
     return rows
+}
+
+; The forward painter and reverse last-page calculation share exact gaps.
+ReleaseNoteRowGap(entry, sectionGap, paragraphGap, bulletGap)
+{
+    switch entry.GapBefore {
+        case "section": return sectionGap
+        case "paragraph": return paragraphGap
+        case "bullet": return bulletGap
+    }
+    return 0
 }
 
 UpdateNotesMouseWheel(viewportHwnd, page, refresh, wParam, lParam, msg, hwnd)
@@ -677,7 +713,9 @@ AddUpdateNotesViewport(panel, notes, scale, switcher := 0, topExtra := 0, bottom
     ; style after measuring the heading font, including on empty history tabs.
     SetAccessibleTextFont(sample, UpdateNoteFont("body", premium, compactLayout, scale), UpdateNoteFontFace("body", premium))
     lineGap := compactLayout ? Max(0, px(1)) : Max(1, px(2))
-    sectionGap := compactLayout ? Max(1, px(2)) : Max(1, px(4))
+    sectionGap := compactLayout ? Max(2, px(4)) : Max(2, px(8))
+    paragraphGap := compactLayout ? Max(1, px(2)) : Max(1, px(4))
+    bulletGap := compactLayout ? Max(1, px(2)) : Max(1, px(3))
     stride := rowHeight + lineGap
     lines := BuildStyledReleaseNoteRows(notes, sample, width - Max(2, px(10)), premium, compactLayout, scale)
     capacity := Max(1, (bottomY - firstY + lineGap) // stride)
@@ -685,7 +723,7 @@ AddUpdateNotesViewport(panel, notes, scale, switcher := 0, topExtra := 0, bottom
     lastOffset := lines.Length
     used := rowHeight
     while lastOffset > 1 {
-        nextHeight := used + stride + (lines[lastOffset].GapBefore ? sectionGap : 0)
+        nextHeight := used + stride + ReleaseNoteRowGap(lines[lastOffset], sectionGap, paragraphGap, bulletGap)
         if nextHeight > bottomY - firstY
             break
         used := nextHeight
@@ -725,8 +763,8 @@ AddUpdateNotesViewport(panel, notes, scale, switcher := 0, topExtra := 0, bottom
                 continue
             }
             entry := page.Lines[rowIndex]
-            if index > 1 && entry.GapBefore
-                y += sectionGap
+            if index > 1
+                y += ReleaseNoteRowGap(entry, sectionGap, paragraphGap, bulletGap)
             if y + rowHeight > bottomY {
                 row.Visible := false
                 continue
@@ -736,7 +774,7 @@ AddUpdateNotesViewport(panel, notes, scale, switcher := 0, topExtra := 0, bottom
                 SetAccessibleTextFont(row, UpdateNoteFont(entry.Kind, premium, compactLayout, scale), UpdateNoteFontFace(entry.Kind, premium))
                 rowStyles[index] := entry.Kind
             }
-            row.Move(left, y, width, rowHeight)
+            row.Move(left + entry.Indent, y, width - entry.Indent, rowHeight)
             row.Text := entry.Text
             row.Visible := true
             y += stride
@@ -766,7 +804,7 @@ AddUpdateNotesViewport(panel, notes, scale, switcher := 0, topExtra := 0, bottom
         used := rowHeight
         while lastOffset > 1
         {
-            nextHeight := used + stride + (page.Lines[lastOffset].GapBefore ? sectionGap : 0)
+            nextHeight := used + stride + ReleaseNoteRowGap(page.Lines[lastOffset], sectionGap, paragraphGap, bulletGap)
             if nextHeight > bottomY - firstY
                 break
             used := nextHeight

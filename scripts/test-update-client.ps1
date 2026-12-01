@@ -661,6 +661,7 @@ Require-Source 'previewSections := BuildPublishedPreviewSections\(\[newestMissed
 Require-Source 'CheckExpandablePublishedPreviewViewport\(\)' 'native smoke exercises expanding and collapsing the missed-update viewport' $badgeHarness
 Require-Source 'switcher.Update.Call\(sections.Expanded\)' 'native smoke calls the correct AHK bound callback' $badgeHarness
 Require-Source 'BuildInstalledVersionNotes\(\[base, patch\]\)' 'compiled data smoke exercises grouped installed hotfix notes' $badgeHarness
+Require-Source 'CheckReleaseNoteReadabilityRows\(\)' 'native smoke covers measured hanging indents and entry spacing' $badgeHarness
 Require-Source 'switcher\.Update := updateNotes' 'scrollable viewport still supports safe content refresh' $notesSource
 Require-Source 'Loop capacity - 1' 'short and long categorized notes fill the viewport' $notesSource
 Require-Source 'if !CheckCategorizedUpdateNotes\(\)\s*ExitApp\(234\)' 'compiled --check runs real category formatting smoke tests' $badgeHarness
