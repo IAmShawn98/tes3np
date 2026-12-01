@@ -235,9 +235,6 @@ ReadInstalledCumulativeNotes(version)
 ; scrolling viewport and the published-update preview remain unchanged.
 BuildInstalledVersionNotes(records)
 {
-    ; The build caption already identifies an unpatched base release.
-    if records.Length = 1 && !records[1].Hotfix
-        return BuildCategorizedUpdateNotes(records, false)
     result := ""
     Loop records.Length {
         record := records[records.Length - A_Index + 1]
@@ -415,7 +412,11 @@ BuildStyledReleaseNoteRows(content, measureRow, maxWidth, premium := false, comp
         if rows.Length {
             if kind = "heading"
                 gap := "section"
-            else if previousKind = "heading" || paragraphBreak
+            else if previousKind = "heading"
+                gap := "heading-body"
+            else if bullet && previousKind = "bullet"
+                gap := "bullet"
+            else if paragraphBreak
                 gap := "paragraph"
             else if bullet
                 gap := "bullet"
@@ -425,7 +426,7 @@ BuildStyledReleaseNoteRows(content, measureRow, maxWidth, premium := false, comp
             rows.Push({Text: display, Kind: kind, GapBefore: index = 1 ? gap : "",
                 Indent: bullet && index > 1 ? indent : 0})
         }
-        previousKind := kind
+        previousKind := bullet ? "bullet" : kind
         paragraphBreak := false
     }
     SetAccessibleTextFont(measureRow, UpdateNoteFont("body", premium, compact, scale), UpdateNoteFontFace("body", premium))
@@ -435,14 +436,42 @@ BuildStyledReleaseNoteRows(content, measureRow, maxWidth, premium := false, comp
 }
 
 ; The forward painter and reverse last-page calculation share exact gaps.
-ReleaseNoteRowGap(entry, sectionGap, paragraphGap, bulletGap)
+; One semantic spacing policy for installed and published release notes.
+; Values are logical pixels, scaled once; Markdown needs no layout hacks.
+ReleaseNoteSpacing(scale, compact := false)
+{
+    px := (value) => Round(value * scale)
+    return {Line: compact ? Max(0, px(1)) : Max(1, px(2)),
+        Section: compact ? Max(2, px(8)) : Max(2, px(16)),
+        HeadingBody: compact ? Max(1, px(5)) : Max(1, px(10)),
+        Paragraph: compact ? Max(1, px(2)) : Max(1, px(4)),
+        Bullet: compact ? Max(1, px(2)) : Max(1, px(3))}
+}
+
+ReleaseNoteRowGap(entry, spacing)
 {
     switch entry.GapBefore {
-        case "section": return sectionGap
-        case "paragraph": return paragraphGap
-        case "bullet": return bulletGap
+        case "section": return spacing.Section
+        case "heading-body": return spacing.HeadingBody
+        case "paragraph": return spacing.Paragraph
+        case "bullet": return spacing.Bullet
     }
     return 0
+}
+
+; Both initial and replacement content use exactly the same last-page math.
+ReleaseNoteLastOffset(lines, rowHeight, viewportHeight, spacing)
+{
+    lastOffset := lines.Length
+    used := rowHeight
+    while lastOffset > 1 {
+        nextHeight := used + rowHeight + spacing.Line + ReleaseNoteRowGap(lines[lastOffset], spacing)
+        if nextHeight > viewportHeight
+            break
+        used := nextHeight
+        lastOffset -= 1
+    }
+    return lastOffset
 }
 
 UpdateNotesMouseWheel(viewportHwnd, page, refresh, wParam, lParam, msg, hwnd)
@@ -712,24 +741,14 @@ AddUpdateNotesViewport(panel, notes, scale, switcher := 0, topExtra := 0, bottom
     ; The measurement row becomes the first displayed row. Restore its body
     ; style after measuring the heading font, including on empty history tabs.
     SetAccessibleTextFont(sample, UpdateNoteFont("body", premium, compactLayout, scale), UpdateNoteFontFace("body", premium))
-    lineGap := compactLayout ? Max(0, px(1)) : Max(1, px(2))
-    sectionGap := compactLayout ? Max(2, px(4)) : Max(2, px(8))
-    paragraphGap := compactLayout ? Max(1, px(2)) : Max(1, px(4))
-    bulletGap := compactLayout ? Max(1, px(2)) : Max(1, px(3))
+    spacing := ReleaseNoteSpacing(scale, compactLayout)
+    lineGap := spacing.Line
     stride := rowHeight + lineGap
     lines := BuildStyledReleaseNoteRows(notes, sample, width - Max(2, px(10)), premium, compactLayout, scale)
     capacity := Max(1, (bottomY - firstY + lineGap) // stride)
     ; Find the first row of the last page so the final notes fill the viewport.
-    lastOffset := lines.Length
-    used := rowHeight
-    while lastOffset > 1 {
-        nextHeight := used + stride + ReleaseNoteRowGap(lines[lastOffset], sectionGap, paragraphGap, bulletGap)
-        if nextHeight > bottomY - firstY
-            break
-        used := nextHeight
-        lastOffset -= 1
-    }
-    page := {Offset: 1, Lines: lines, MaxOffset: lastOffset, Closed: false}
+    page := {Offset: 1, Lines: lines,
+        MaxOffset: ReleaseNoteLastOffset(lines, rowHeight, bottomY - firstY, spacing), Closed: false}
     noteRows := [sample]
     rowStyles := ["body"]
     ; Allocate the whole viewport so switching from short to long notes fills it.
@@ -764,7 +783,7 @@ AddUpdateNotesViewport(panel, notes, scale, switcher := 0, topExtra := 0, bottom
             }
             entry := page.Lines[rowIndex]
             if index > 1
-                y += ReleaseNoteRowGap(entry, sectionGap, paragraphGap, bulletGap)
+                y += ReleaseNoteRowGap(entry, spacing)
             if y + rowHeight > bottomY {
                 row.Visible := false
                 continue
@@ -800,17 +819,7 @@ AddUpdateNotesViewport(panel, notes, scale, switcher := 0, topExtra := 0, bottom
         rowStyles[1] := "body"
         UpdateNoteRowPaintState[sample.Hwnd].Kind := "body"
         page.Offset := 1
-        lastOffset := page.Lines.Length
-        used := rowHeight
-        while lastOffset > 1
-        {
-            nextHeight := used + stride + ReleaseNoteRowGap(page.Lines[lastOffset], sectionGap, paragraphGap, bulletGap)
-            if nextHeight > bottomY - firstY
-                break
-            used := nextHeight
-            lastOffset -= 1
-        }
-        page.MaxOffset := lastOffset
+        page.MaxOffset := ReleaseNoteLastOffset(page.Lines, rowHeight, bottomY - firstY, spacing)
         refresh()
     }
     if IsObject(switcher)

@@ -121,7 +121,7 @@ CheckCategorizedUpdateNotes()
     ; Installed history is grouped by version newest-first. The published
     ; update preview above must retain its category-first formatting.
     single := BuildInstalledVersionNotes([base])
-    if InStr(single, "Base Release") || SubStr(single, 1, 16) != "### New Features"
+    if InStr(single, "## Base Release — v0.1.21-alpha`n`n### New Features") != 1
         return false
     installed := BuildInstalledVersionNotes([base, patch])
     latest := InStr(installed, "## Latest Patch — v0.1.21-alpha.1")
@@ -4077,16 +4077,16 @@ CheckDisplaySettingsAndReleaseNotes()
             ; Independently verify the approved spacing in the actual native rows.
             ; Section, paragraph and bullet gaps intentionally differ now.
             lineGap := Max(1, Round(2 * scale))
-            sectionSpacing := lineGap + Max(2, Round(8 * scale))
-            paragraphSpacing := lineGap + Max(1, Round(4 * scale))
+            sectionSpacing := lineGap + Max(2, Round(16 * scale))
+            headingSpacing := lineGap + Max(1, Round(10 * scale))
             bulletSpacing := lineGap + Max(1, Round(3 * scale))
             if !paragraphY || !headingY || !bulletY || !secondBulletY
                 || headingY - paragraphY != rowHeight + sectionSpacing
-                || bulletY - headingY != rowHeight + paragraphSpacing
+                || bulletY - headingY != rowHeight + headingSpacing
                 || secondBulletY - bulletY != rowHeight + bulletSpacing
                 throw Error("Release-note native spacing differs from the approved section, paragraph or bullet gap: scale=" scale
                     . ", section=" (headingY - paragraphY - rowHeight) "/" sectionSpacing
-                    . ", paragraph=" (bulletY - headingY - rowHeight) "/" paragraphSpacing
+                    . ", heading-body=" (bulletY - headingY - rowHeight) "/" headingSpacing
                     . ", bullet=" (secondBulletY - bulletY - rowHeight) "/" bulletSpacing ".")
         }
         finally
@@ -4526,7 +4526,20 @@ CheckReleaseNoteReadabilityRows()
                 scale := percent / 100
                 maxWidth := Max(80, Round(125 * scale))
                 rows := BuildStyledReleaseNoteRows(content, sample, maxWidth, false, compact, scale)
-                continued := false, nextBullet := false, nextSection := false
+                spacing := ReleaseNoteSpacing(scale, compact)
+                if spacing.Section != Max(2, Round((compact ? 8 : 16) * scale))
+                    || spacing.HeadingBody != Max(1, Round((compact ? 5 : 10) * scale))
+                    || spacing.Bullet != Max(1, Round((compact ? 2 : 3) * scale))
+                    throw Error("Shared release-note spacing policy changed.")
+                ; Blank lines between headings and list items cannot alter layout.
+                normalized := BuildStyledReleaseNoteRows(StrReplace(content, "`n", "`n`n`n"), sample, maxWidth, false, compact, scale)
+                plain := rows
+                if normalized.Length != plain.Length
+                    throw Error("Blank lines changed heading layout.")
+                for index, row in plain
+                    if normalized[index].Text != row.Text || normalized[index].GapBefore != row.GapBefore
+                        throw Error("Blank lines changed semantic heading spacing.")
+                continued := false, nextBullet := false, nextSection := false, afterHeading := false
                 for row in rows
                 {
                     SetAccessibleTextFont(sample, UpdateNoteFont(row.Kind, false, compact, scale), UpdateNoteFontFace(row.Kind))
@@ -4542,8 +4555,10 @@ CheckReleaseNoteReadabilityRows()
                         nextBullet := true
                     if row.GapBefore = "section"
                         nextSection := true
+                    if row.GapBefore = "heading-body"
+                        afterHeading := true
                 }
-                if !continued || !nextBullet || !nextSection
+                if !continued || !nextBullet || !nextSection || !afterHeading
                     throw Error("Release-note spacing or hanging-indent fixture failed.")
             }
         }

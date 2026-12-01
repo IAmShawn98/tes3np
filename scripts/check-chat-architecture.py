@@ -3101,10 +3101,12 @@ expect(
     and "ReleaseNoteLineHeight(sample)" in update_notes
     and "GetTextMetricsW" in update_notes
     and "if y + rowHeight > bottomY" in update_notes
-    and "sectionGap := compactLayout ? Max(2, px(4)) : Max(2, px(8))" in update_notes
-    and 'ReleaseNoteRowGap(lines[lastOffset], sectionGap, paragraphGap, bulletGap)' in update_notes
-    and 'ReleaseNoteRowGap(page.Lines[lastOffset], sectionGap, paragraphGap, bulletGap)' in update_notes
-    and 'ReleaseNoteRowGap(entry, sectionGap, paragraphGap, bulletGap)' in update_notes
+    and 'spacing := ReleaseNoteSpacing(scale, compactLayout)' in update_notes
+    and 'Section: compact ? Max(2, px(8)) : Max(2, px(16))' in update_notes
+    and 'HeadingBody: compact ? Max(1, px(5)) : Max(1, px(10))' in update_notes
+    and 'ReleaseNoteLastOffset(lines, rowHeight, bottomY - firstY, spacing)' in update_notes
+    and 'ReleaseNoteLastOffset(page.Lines, rowHeight, bottomY - firstY, spacing)' in update_notes
+    and 'ReleaseNoteRowGap(entry, spacing)' in update_notes
     and 'ReleaseNoteTextWidth(measureRow, "• ")' in update_notes
     and 'Kind: "space"' not in update_notes
     and "96 / A_ScreenDPI" not in update_notes
