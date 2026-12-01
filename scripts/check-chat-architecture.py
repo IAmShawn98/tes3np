@@ -541,6 +541,21 @@ expect(
     and 'discordUsesCacheOptions ? "cache" : "default"' in source,
 )
 expect(
+    "Reaction picker replacement waits asynchronously for the previous process and honors cancellation",
+    "Task serverUpdatePickerExit = Task.CompletedTask;" in source
+    and "if (startingServerUpdatePicker) return null;" in source
+    and in_order(section_between(source, "async Task<string?> ShowServerUpdatePicker(", "async Task ObserveServerUpdatePickerExit("),
+                 "startingServerUpdatePicker = true;", "StopServerUpdatePicker();",
+                 "int generation = serverUpdatePickerGeneration;",
+                 "await serverUpdatePickerExit.WaitAsync(TimeSpan.FromSeconds(5));",
+                 "if (generation != serverUpdatePickerGeneration || !CanOpen()) return null;",
+                 "Process.Start(start)", "serverUpdatePickerExit = ObserveServerUpdatePickerExit(picker);",
+                 "finally { startingServerUpdatePicker = false; }")
+    and in_order(section_between(source, "void StopServerUpdatePicker()", "internal static bool TryRunDiscordReactionPicker("),
+                 "serverUpdatePickerGeneration++;", "serverUpdatePickerProcess = null;", "picker.StandardInput.Close();")
+    and "catch (TimeoutException)" in source,
+)
+expect(
     "Discord renders and manages the reaction picker for the selected update",
     'core.Navigate(target);' in source
     and 'RunServerUpdateAction(core, new("picker-target", postId))' in source

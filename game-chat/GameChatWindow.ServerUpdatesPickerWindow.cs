@@ -10,18 +10,31 @@ internal sealed partial class GameChatWindow
 {
     const string DiscordReactionPickerMode = "--discord-reaction-picker";
     Process? serverUpdatePickerProcess;
+    Task serverUpdatePickerExit = Task.CompletedTask;
+    bool startingServerUpdatePicker;
+    int serverUpdatePickerGeneration;
 
     async Task<string?> ShowServerUpdatePicker(LatestUpdatesPanel panel, string postId)
     {
         await Task.Yield();
-        if (panel != serverUpdatesPanel || !ServerUpdatesBodyExpanded || !CanShowServerUpdates || discordEnvironment == null ||
-            !ulong.TryParse(postId, NumberStyles.None, CultureInfo.InvariantCulture, out ulong messageId) || messageId == 0 ||
-            !displayedServerUpdates.Any(post => post.Id == postId))
-            return "This update is no longer available.";
+        bool CanOpen() => !closingChat && panel == serverUpdatesPanel && ServerUpdatesBodyExpanded &&
+            CanShowServerUpdates && discordEnvironment != null &&
+            ulong.TryParse(postId, NumberStyles.None, CultureInfo.InvariantCulture, out ulong messageId) &&
+            messageId != 0 && displayedServerUpdates.Any(post => post.Id == postId);
+        if (!CanOpen()) return "This update is no longer available.";
+        if (startingServerUpdatePicker) return null;
 
-        StopServerUpdatePicker();
+        startingServerUpdatePicker = true;
         try
         {
+            StopServerUpdatePicker();
+            int generation = serverUpdatePickerGeneration;
+            // Closing stdin asks the previous picker to shut down. Wait for
+            // its actual exit before another process uses the same profile.
+            // The UI thread remains free and panel/sign-out cancellation wins.
+            await serverUpdatePickerExit.WaitAsync(TimeSpan.FromSeconds(5));
+            if (generation != serverUpdatePickerGeneration || !CanOpen()) return null;
+
             // The picker reuses the installed Chat Host executable in a separate process.
             // There is no native parent, synchronous focus call, or shared UI thread.
             var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "tes3np.ChatHost.exe"))
@@ -38,15 +51,21 @@ internal sealed partial class GameChatWindow
 
             var picker = Process.Start(start) ?? throw new InvalidOperationException("Could not start the reaction picker.");
             serverUpdatePickerProcess = picker;
-            _ = ObserveServerUpdatePickerExit(picker);
+            serverUpdatePickerExit = ObserveServerUpdatePickerExit(picker);
             Log("SERVER UPDATES | Discord picker started");
             return null;
+        }
+        catch (TimeoutException)
+        {
+            Log("SERVER UPDATES | Previous picker did not exit");
+            return "Discord’s previous emoji picker is still closing. Try again.";
         }
         catch (Exception ex)
         {
             Log("SERVER UPDATES | Picker startup: " + ex.GetType().Name);
             return "The Discord emoji picker could not open.";
         }
+        finally { startingServerUpdatePicker = false; }
     }
 
     async Task ObserveServerUpdatePickerExit(Process picker)
@@ -68,6 +87,7 @@ internal sealed partial class GameChatWindow
 
     void StopServerUpdatePicker()
     {
+        serverUpdatePickerGeneration++;
         var picker = serverUpdatePickerProcess;
         serverUpdatePickerProcess = null;
         if (picker == null) return;
