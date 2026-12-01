@@ -1746,7 +1746,8 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
             ? " --tes3np-overlay-v1" : ""
         maintenanceArg := IsObject(panelSpec) && panelSpec.HasOwnProp("MaintenanceRestart") && panelSpec.MaintenanceRestart
             ? " --tes3np-maintenance-v1" : ""
-        Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg panelOnlyArg existingArg overlayArg maintenanceArg, directory, , &pid)
+        listArg := NativeMacroListEditorEnabled(panelSpec) ? " --tes3np-list-editor-v1" : ""
+        Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg panelOnlyArg existingArg overlayArg maintenanceArg listArg, directory, , &pid)
         link.Handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", pid, "Ptr")
         if !link.Handle
             throw Error("Macro session process tracking unavailable")
@@ -2139,6 +2140,453 @@ NativeMacroPanelText(value, limit)
     return StrLen(value) <= limit && !RegExMatch(value, "[\x00-\x1F\x7F]")
 }
 
+; Optional native list editor: extensions supply list names, choices and
+; current values. The host owns only a transient, locally editable draft.
+NativeMacroListEditorEnabled(spec)
+{
+    return IsObject(spec) && spec.HasOwnProp("ListEditor") && spec.ListEditor.Enabled
+}
+
+ReadNativeMacroListEditorSpec(path, actions)
+{
+    protocol := IniRead(path, "ListEditor", "Protocol", "")
+    if protocol = ""
+        return {Enabled: false}
+    button := IniRead(path, "ListEditor", "Button", "")
+    title := IniRead(path, "ListEditor", "Title", "")
+    count := IniRead(path, "ListEditor", "Lists", "")
+    if protocol != "1" || title = "" || !NativeMacroPanelText(title, 64)
+        || !RegExMatch(count, "^[1-4]$")
+        return 0
+    found := false
+    for item in actions
+        if item.Id == button && item.Action = "command"
+            found := true
+    if !found
+        return 0
+    names := []
+    Loop count + 0
+    {
+        label := IniRead(path, "ListEditor", "List" A_Index, "")
+        if label = "" || !NativeMacroPanelText(label, 48)
+            return 0
+        names.Push(label)
+    }
+    return {Enabled: true, Button: button, Title: title, Names: names}
+}
+
+NativeMacroListTokenText(items)
+{
+    value := ""
+    for item in items
+        value .= (value = "" ? "" : ",") item
+    return value = "" ? "-" : value
+}
+
+ParseNativeMacroListTokens(value, choices)
+{
+    if value == "-"
+        return []
+    if value = "" || StrLen(value) > 2499
+        return 0
+    items := StrSplit(value, ",")
+    if items.Length > 100
+        return 0
+    for item in items
+        if !choices.Has(item)
+            return 0
+    return items
+}
+
+; Read one complete snapshot, rejecting duplicate keys and stale revisions.
+ParseNativeMacroListSnapshot(text, spec, expectedAck)
+{
+    sections := Map(), current := ""
+    for line in StrSplit(StrReplace(text, Chr(13), ""), Chr(10))
+    {
+        if line = ""
+            continue
+        if RegExMatch(line, "^\[(ListEditor|Choices|Lists)\]$", &heading)
+        {
+            current := heading[1]
+            if sections.Has(current)
+                return 0
+            sections[current] := Map()
+            continue
+        }
+        if current = "" || !RegExMatch(line, "^([A-Za-z][A-Za-z0-9]*)=(.*)$", &entry)
+            return 0
+        if sections[current].Has(entry[1])
+            return 0
+        sections[current][entry[1]] := entry[2]
+    }
+    if sections.Count != 3 || !sections.Has("ListEditor") || !sections.Has("Choices") || !sections.Has("Lists")
+        return 0
+    header := sections["ListEditor"], rawChoices := sections["Choices"], rawLists := sections["Lists"]
+    if header.Count != 2 || !header.Has("Ack") || !header.Has("Choices")
+        || !RegExMatch(header["Ack"], "^(0|[1-9][0-9]{0,8})$") || header["Ack"] + 0 != expectedAck
+        || !RegExMatch(header["Choices"], "^([1-9]|[1-5][0-9]|6[0-4])$")
+        return 0
+    count := header["Choices"] + 0
+    if rawChoices.Count != count * 3 || rawLists.Count != spec.Names.Length
+        return 0
+    choices := [], byId := Map()
+    Loop count
+    {
+        index := A_Index
+        if !rawChoices.Has("Id" index) || !rawChoices.Has("Caption" index) || !rawChoices.Has("Expand" index)
+            return 0
+        id := rawChoices["Id" index], caption := rawChoices["Caption" index]
+        if !RegExMatch(id, "^[a-z][a-z0-9_]{0,23}$") || byId.Has(id)
+            || caption = "" || !NativeMacroPanelText(caption, 64)
+            return 0
+        choice := {Id: id, Caption: caption, Expansion: 0}
+        choices.Push(choice)
+        byId[id] := choice
+    }
+    for index, choice in choices
+    {
+        value := rawChoices["Expand" index]
+        if value != ""
+        {
+            choice.Expansion := ParseNativeMacroListTokens(value, byId)
+            if !IsObject(choice.Expansion)
+                return 0
+        }
+    }
+    lists := []
+    Loop spec.Names.Length
+    {
+        if !rawLists.Has("List" A_Index)
+            return 0
+        items := ParseNativeMacroListTokens(rawLists["List" A_Index], byId)
+        if !IsObject(items)
+            return 0
+        lists.Push(items)
+    }
+    return {Choices: choices, ById: byId, Lists: lists}
+}
+
+ReadNativeMacroListView(link, spec)
+{
+    try
+    {
+        path := link.Folder "\list-view.ini"
+        if !FileExist(path) || InStr(FileExist(path), "L") || FileGetSize(path) > 65536
+            return 0
+        return ParseNativeMacroListSnapshot(FileRead(path), spec, link.PanelSerial)
+    }
+    catch
+        return 0
+}
+
+NativeMacroListMove(items, from, target)
+{
+    if from < 1 || from > items.Length || target < 1 || target > items.Length || from = target
+        return false
+    item := items.RemoveAt(from)
+    items.InsertAt(target, item)
+    return true
+}
+
+AddNativeMacroListButtons(popup, editor, definitions, y, contentWidth)
+{
+    global ButtonFaces
+    controls := [], minWidth := 0, height := 36
+    for definition in definitions
+    {
+        button := AddStyledButton(popup, 28, y, 100, height, definition[2],
+            NativeMacroListAction.Bind(editor, definition[1]))
+        editor.Buttons[definition[1]] := button
+        controls.Push(button)
+        extent := MeasureAccessibleSingleLineText(button, button.Text)
+        minWidth := Max(minWidth, extent.Width + 20)
+        height := Max(height, extent.Height + 12)
+    }
+    plan := NativeMacroPanelActionPlan(controls.Length, contentWidth, minWidth, height)
+    for index, button in controls
+    {
+        position := plan.Positions[index]
+        if minWidth > position.Width
+            ButtonFaces[button.Hwnd].AccessibleWrappedButton := true
+        height := Max(height, MeasureAccessibleWrappedText(button, button.Text, Max(1, position.Width - 20)) + 12)
+    }
+    plan := NativeMacroPanelActionPlan(controls.Length, contentWidth, minWidth, height)
+    for index, button in controls
+    {
+        position := plan.Positions[index]
+        MoveStyledButton(button, position.X, y + position.Y, position.Width, position.Height)
+    }
+    return y + plan.Height + 8
+}
+
+AddNativeMacroListEditorContent(popup, parent, spec, view, contentWidth)
+{
+    editor := {Gui: popup, Parent: parent, Spec: spec, Choices: view.Choices,
+        ById: view.ById, Lists: view.Lists, Index: 1, Buttons: Map(),
+        Busy: false, DragFrom: 0, DragMessage: 0, DragCallback: 0, ParentWasEnabled: false}
+    y := 18
+    SetAccessibleTextFont(popup, "s17 Bold cC5A45C", LauncherThemeFont())
+    y += 34 + AddGoldPromptCopy(popup, 28, y, contentWidth, 34, spec.Title, true) + 6
+    SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+    copy := "Drag a row to its new position. Select a list to edit; changes stay in draft until applied."
+    y += 24 + AddGoldPromptCopy(popup, 28, y, contentWidth, 24, copy) + 6
+    SetAccessibleTextFont(popup, "s11 Norm cEDE1C9", LauncherThemeFont())
+    editor.Mode := popup.Add("DropDownList", "x28 y" y " w" contentWidth " Choose1", spec.Names)
+    editor.Mode.GetPos(, , , &height)
+    y += height + 10
+    editor.Rows := popup.Add("ListBox", "x28 y" y " w" contentWidth " r8 +0x100000 Background241C12 cEDE1C9", [])
+    editor.Rows.GetPos(, , , &height)
+    y += height + 8
+    y := AddNativeMacroListButtons(popup, editor, [["up", "Move up"], ["down", "Move down"]], y, contentWidth)
+    labels := []
+    for choice in view.Choices
+        labels.Push(choice.Caption)
+    SetAccessibleTextFont(popup, "s11 Norm cEDE1C9", LauncherThemeFont())
+    editor.Choice := popup.Add("DropDownList", "x28 y" y " w" contentWidth " r10 Choose1", labels)
+    editor.Choice.GetPos(, , , &height)
+    y += height + 8
+    y := AddNativeMacroListButtons(popup, editor, [["add", "Add"], ["replace", "Replace"], ["remove", "Remove"]], y, contentWidth)
+    y := AddNativeMacroListButtons(popup, editor, [["duplicate", "Duplicate"], ["expand", "Expand selected"]], y, contentWidth)
+    SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+    editor.Feedback := AddGoldPromptText(popup, "x28 y" y " w" contentWidth " BackgroundTrans +Wrap", "", true)
+    height := Max(MeasureAccessibleWrappedText(editor.Feedback,
+        "Changes are not saved. Check the selected list and its events before applying.", contentWidth),
+        MeasureAccessibleSingleLineText(editor.Feedback, "Ag").Height * 2) + 6
+    editor.Feedback.Move(, , , height)
+    y += height + 6
+    y := AddNativeMacroListButtons(popup, editor, [["apply", "Apply"], ["cancel", "Cancel"]], y, contentWidth)
+    editor.Height := y + 16
+    editor.Mode.OnEvent("Change", NativeMacroListSwitch.Bind(editor))
+    editor.Rows.OnEvent("Change", NativeMacroListUpdateActions.Bind(editor))
+    NativeMacroListRefreshRows(editor, 1)
+    return editor
+}
+
+NativeMacroListRefreshRows(editor, selected := 0)
+{
+    items := editor.Lists[editor.Index], captions := [], extent := 0
+    for index, id in items
+    {
+        caption := Format("{:02}", index) "    " editor.ById[id].Caption
+        captions.Push(caption)
+        extent := Max(extent, MeasureAccessibleSingleLineText(editor.Rows, caption).Width)
+    }
+    top := DllCall("SendMessageW", "Ptr", editor.Rows.Hwnd, "UInt", 0x018E, "Ptr", 0, "Ptr", 0, "Ptr")
+    editor.Rows.Delete()
+    if captions.Length
+    {
+        editor.Rows.Add(captions)
+        DllCall("SendMessageW", "Ptr", editor.Rows.Hwnd, "UInt", 0x0197,
+            "Ptr", Max(0, Min(top, captions.Length - 1)), "Ptr", 0)
+        if selected
+            editor.Rows.Choose(Min(selected, captions.Length))
+    }
+    ; Keep long captions readable without increasing the popup width.
+    DllCall("SendMessageW", "Ptr", editor.Rows.Hwnd, "UInt", 0x0194,
+        "Ptr", extent + 16, "Ptr", 0)
+    NativeMacroListUpdateActions(editor)
+}
+
+NativeMacroListUpdateActions(editor, *)
+{
+    if !DllCall("IsWindow", "Ptr", editor.Gui.Hwnd)
+        return
+    items := editor.Lists[editor.Index], selected := editor.Rows.Value
+    valid := selected >= 1 && selected <= items.Length
+    editor.Mode.Enabled := !editor.Busy
+    editor.Rows.Enabled := !editor.Busy
+    editor.Choice.Enabled := !editor.Busy
+    for id, button in editor.Buttons
+    {
+        allowed := !editor.Busy
+        switch id
+        {
+            case "add": allowed := allowed && items.Length < 100
+            case "replace", "remove": allowed := allowed && valid
+            case "duplicate": allowed := allowed && valid && items.Length < 100
+            case "expand": allowed := allowed && valid && IsObject(editor.ById[items[selected]].Expansion)
+                && items.Length - 1 + editor.ById[items[selected]].Expansion.Length <= 100
+            case "up": allowed := allowed && valid && selected > 1
+            case "down": allowed := allowed && valid && selected < items.Length
+            case "cancel": allowed := true
+        }
+        button.Enabled := !!allowed
+    }
+    editor.Buttons["cancel"].Text := editor.Busy ? "Close" : "Cancel"
+}
+
+NativeMacroListSwitch(editor, *)
+{
+    if editor.Busy || editor.Mode.Value < 1 || editor.Mode.Value > editor.Lists.Length
+        return
+    editor.Index := editor.Mode.Value
+    editor.DragFrom := 0
+    editor.Feedback.Text := ""
+    NativeMacroListRefreshRows(editor, 1)
+}
+
+NativeMacroListAction(editor, action, *)
+{
+    if action = "cancel"
+    {
+        CloseNativeMacroListEditor(editor.Parent)
+        return
+    }
+    if editor.Busy || !editor.Buttons[action].Enabled
+        return
+    if action = "apply"
+    {
+        SendNativeMacroPanelCommand("list-save", "", "", editor.Lists)
+        return
+    }
+    items := editor.Lists[editor.Index], selected := editor.Rows.Value
+    if action = "add"
+    {
+        if items.Length >= 100 || !editor.Choice.Value
+            return
+        selected := selected ? selected + 1 : items.Length + 1
+        items.InsertAt(selected, editor.Choices[editor.Choice.Value].Id)
+    }
+    else
+    {
+        if selected < 1 || selected > items.Length
+            return
+        switch action
+        {
+            case "replace": items[selected] := editor.Choices[editor.Choice.Value].Id
+            case "remove": items.RemoveAt(selected)
+            case "duplicate":
+                items.InsertAt(selected + 1, items[selected])
+                selected += 1
+            case "expand":
+                expanded := editor.ById[items[selected]].Expansion
+                if !IsObject(expanded) || items.Length - 1 + expanded.Length > 100
+                    return
+                items.RemoveAt(selected)
+                for offset, item in expanded
+                    items.InsertAt(selected + offset - 1, item)
+            case "up", "down":
+                target := selected + (action = "up" ? -1 : 1)
+                if NativeMacroListMove(items, selected, target)
+                    selected := target
+        }
+    }
+    editor.Feedback.Text := ""
+    NativeMacroListRefreshRows(editor, selected)
+}
+
+; Native common-control drag list. The highlighted target row is the
+; final position; leaving the list and releasing cancels the move.
+NativeMacroListDrag(editor, wParam, lParam, msg, hwnd)
+{
+    if !lParam || hwnd != editor.Gui.Hwnd || editor.Busy
+        return
+    if NumGet(lParam, A_PtrSize, "Ptr") != editor.Rows.Hwnd
+        return
+    notification := NumGet(lParam, 0, "UInt")
+    point := NumGet(lParam, A_PtrSize * 2, "Int64")
+    index := DllCall("comctl32\LBItemFromPt", "Ptr", editor.Rows.Hwnd,
+        "Int64", point, "Int", notification = 1158, "Int") + 1
+    items := editor.Lists[editor.Index]
+    switch notification
+    {
+        case 1157: ; DL_BEGINDRAG
+            editor.DragFrom := index >= 1 && index <= items.Length ? index : 0
+            return editor.DragFrom ? 1 : 0
+        case 1158: ; DL_DRAGGING
+            if editor.DragFrom && index >= 1 && index <= items.Length
+            {
+                editor.Rows.Choose(index)
+                return 3 ; DL_MOVECURSOR
+            }
+            return 1 ; DL_STOPCURSOR
+        case 1159: ; DL_DROPPED
+            from := editor.DragFrom, editor.DragFrom := 0
+            if NativeMacroListMove(items, from, index)
+                NativeMacroListRefreshRows(editor, index)
+            else if from
+                editor.Rows.Choose(from)
+            NativeMacroListUpdateActions(editor)
+            return 0
+        case 1160: ; DL_CANCELDRAG
+            if editor.DragFrom
+                editor.Rows.Choose(editor.DragFrom)
+            editor.DragFrom := 0
+            NativeMacroListUpdateActions(editor)
+            return 0
+    }
+}
+
+AttachNativeMacroListDrag(editor)
+{
+    if !DllCall("comctl32\MakeDragList", "Ptr", editor.Rows.Hwnd, "Int")
+        return false
+    editor.DragMessage := DllCall("user32\RegisterWindowMessageW", "WStr", "commctrl_DragListMsg", "UInt")
+    if !editor.DragMessage
+        return false
+    editor.DragCallback := NativeMacroListDrag.Bind(editor)
+    OnMessage(editor.DragMessage, editor.DragCallback, 1)
+    return true
+}
+
+DetachNativeMacroListDrag(editor)
+{
+    if editor.DragMessage && IsObject(editor.DragCallback)
+        OnMessage(editor.DragMessage, editor.DragCallback, 0)
+    editor.DragMessage := 0, editor.DragCallback := 0, editor.DragFrom := 0
+}
+
+OpenNativeMacroListEditor(panel)
+{
+    if !panel.Loaded || panel.PendingAction != "" || IsObject(panel.ListEditor)
+        return
+    spec := panel.Link.PanelSpec.ListEditor
+    view := ReadNativeMacroListView(panel.Link, spec)
+    if !IsObject(view)
+    {
+        UpdateNativeMacroPanelFeedback(panel, "The list is not ready. Try opening it again.")
+        return
+    }
+    popup := 0
+    try
+    {
+        popup := CreateGoldNativePrompt(panel.Gui, "tes3np - " spec.Title, 660, 620)
+        editor := AddNativeMacroListEditorContent(popup, panel, spec, view, 604)
+        panel.ListEditor := editor
+        if !AttachNativeMacroListDrag(editor)
+            throw Error("Could not initialize the native drag list.")
+        popup.NativePromptHeight := editor.Height
+        popup.NativePromptBackground.Move(, , , editor.Height - 4)
+        popup.OnEvent("Escape", CloseNativeMacroListEditor.Bind(panel))
+        popup.OnEvent("Close", CloseNativeMacroListEditor.Bind(panel))
+        editor.ParentWasEnabled := !!DllCall("IsWindowEnabled", "Ptr", panel.Gui.Hwnd)
+        DllCall("EnableWindow", "Ptr", panel.Gui.Hwnd, "Int", 0)
+        ShowGoldNativePrompt(popup)
+        NativeMacroListRefreshRows(editor, 1)
+    }
+    catch
+    {
+        if IsObject(panel.ListEditor)
+            CloseNativeMacroListEditor(panel)
+        else if IsObject(popup)
+            try CloseGoldNativePrompt(popup)
+        UpdateNativeMacroPanelFeedback(panel, "Could not open the list editor. Close and reopen the extension.")
+    }
+}
+
+CloseNativeMacroListEditor(panel, *)
+{
+    if !panel.HasOwnProp("ListEditor") || !IsObject(panel.ListEditor)
+        return
+    editor := panel.ListEditor
+    panel.ListEditor := 0
+    try DetachNativeMacroListDrag(editor)
+    try CloseGoldNativePrompt(editor.Gui)
+    if editor.ParentWasEnabled && DllCall("IsWindow", "Ptr", panel.Gui.Hwnd)
+        DllCall("EnableWindow", "Ptr", panel.Gui.Hwnd, "Int", 1)
+}
+
 ReadNativeMacroPanelSpec(folder)
 {
     try
@@ -2229,6 +2677,9 @@ ReadNativeMacroPanelSpec(folder)
         actionSpec := ReadNativeMacroPanelActions(path, extra, !fields.Length)
         if !IsObject(actionSpec)
             return 0
+        listEditor := ReadNativeMacroListEditorSpec(path, actionSpec.Items)
+        if !IsObject(listEditor)
+            return 0
         buttonLayout := IniRead(path, "Panel", "ButtonLayout", "fill")
         buttonWidth := IniRead(path, "Panel", "ButtonWidth", "96")
         buttonHeight := IniRead(path, "Panel", "ButtonHeight", "44")
@@ -2258,7 +2709,7 @@ ReadNativeMacroPanelSpec(folder)
             WindowTitle: windowTitle, WindowHeading: windowHeading, WindowWidth: windowWidth + 0,
             MinHeight: minHeight, ButtonLayout: buttonLayout, ButtonWidth: buttonWidth + 0, ButtonHeight: buttonHeight + 0,
             Actions: actionSpec.Items, LegacyActions: actionSpec.Legacy, BodySpec: bodySpec, OverlaySpec: overlaySpec,
-            MaintenanceRestart: maintenance = "1"}
+            MaintenanceRestart: maintenance = "1", ListEditor: listEditor}
     }
     catch
         return 0
@@ -2760,6 +3211,12 @@ DispatchNativeMacroPanelAction(id, *)
     if !actionButton.Control.Enabled
         return
     action := actionButton.Spec.Action
+    if action = "command" && NativeMacroListEditorEnabled(NativeMacroPanel.Link.PanelSpec)
+        && id == NativeMacroPanel.Link.PanelSpec.ListEditor.Button
+    {
+        OpenNativeMacroListEditor(NativeMacroPanel)
+        return
+    }
     if action = "close"
         CloseNativeMacroPanel()
     else if action = "command"
@@ -2941,7 +3398,7 @@ OpenNativeMacroPanel(item, link)
         feedbackBody := NativeMacroFollowingControls(panel, feedback)
         NativeMacroPanel := {Gui: panel, Link: link, Status: status, Feedback: feedback,
             Body: body, FeedbackBody: feedbackBody, Actions: footer.Controls, ActionButtons: footer.ById,
-            Edits: edits, Pickers: pickers,
+            Edits: edits, Pickers: pickers, ListEditor: 0,
             Loaded: false, Waiting: link.PanelSerial,
             PendingAction: "", PendingSince: A_TickCount}
         panel.OnEvent("Escape", CloseNativeMacroPanel)
@@ -2969,6 +3426,7 @@ CloseNativeMacroPanel(*)
     SetTimer(RefreshNativeMacroPanel, 0)
     if !IsObject(NativeMacroPanel)
         return
+    CloseNativeMacroListEditor(NativeMacroPanel)
     panel := NativeMacroPanel.Gui
     NativeMacroPanel := 0
     try CloseGoldNativePrompt(panel)
@@ -3002,18 +3460,29 @@ RefreshNativeMacroPanel(*)
     if !IsObject(view)
     {
         if A_TickCount - panel.PendingSince > 10000
-            UpdateNativeMacroPanelFeedback(panel, "Waiting for extension status. Close and reopen, or Stop and Run if needed.")
+        {
+            if IsObject(panel.ListEditor)
+                panel.ListEditor.Feedback.Text := "Waiting for extension status. Close and reopen if needed."
+            else
+                UpdateNativeMacroPanelFeedback(panel, "Waiting for extension status. Close and reopen, or Stop and Run if needed.")
+        }
         SetNativeMacroPanelActionsEnabled(panel, false)
         SetNativeMacroPanelFieldsEnabled(panel, false)
         return
     }
     if NativeMacroPanel != panel
         return
-    UpdateNativeMacroPanelStatus(panel, view.Status)
+    if !IsObject(panel.ListEditor)
+        UpdateNativeMacroPanelStatus(panel, view.Status)
     if view.Ack < panel.Waiting
     {
         if A_TickCount - panel.PendingSince > 10000
-            UpdateNativeMacroPanelFeedback(panel, "Extension has not acknowledged the request. Close, or Stop and Run if needed.")
+        {
+            if IsObject(panel.ListEditor)
+                panel.ListEditor.Feedback.Text := "Request pending. Close and reopen, or Stop and Run if needed."
+            else
+                UpdateNativeMacroPanelFeedback(panel, "Extension has not acknowledged the request. Close, or Stop and Run if needed.")
+        }
         return
     }
     if !panel.Loaded || panel.PendingAction != ""
@@ -3029,7 +3498,22 @@ RefreshNativeMacroPanel(*)
         action := panel.PendingAction
         panel.PendingAction := ""
         caption := action = "save" && view.Message = "Saved" ? "Settings saved" : view.Message
-        UpdateNativeMacroPanelFeedback(panel, caption)
+        if action = "list-save"
+        {
+            if view.Message == "ListApplied"
+            {
+                CloseNativeMacroListEditor(panel)
+                caption := "Lists updated. Save settings to apply."
+            }
+            else if IsObject(panel.ListEditor)
+            {
+                panel.ListEditor.Busy := false
+                panel.ListEditor.Feedback.Text := view.Message
+                NativeMacroListUpdateActions(panel.ListEditor)
+            }
+        }
+        if !IsObject(panel.ListEditor)
+            UpdateNativeMacroPanelFeedback(panel, caption)
         if action = "extra" && view.Message = "Opened"
         {
             CloseNativeMacroPanel()
@@ -3043,7 +3527,7 @@ RefreshNativeMacroPanel(*)
     SetNativeMacroPanelActionsEnabled(panel, true)
 }
 
-SendNativeMacroPanelCommand(action, fieldId := "", eventId := "", *)
+SendNativeMacroPanelCommand(action, fieldId := "", eventId := "", listValues := 0, *)
 {
     global NativeMacroPanel
     if !IsObject(NativeMacroPanel)
@@ -3051,8 +3535,17 @@ SendNativeMacroPanelCommand(action, fieldId := "", eventId := "", *)
     panel := NativeMacroPanel, link := panel.Link
     if !panel.Loaded || panel.PendingAction != "" || !MacroSessionLinkAlive(link)
         return
-    if action != "save" && action != "extra" && action != "event" && action != "button"
+    if action != "save" && action != "extra" && action != "event" && action != "button" && action != "list-save"
         return
+    if action = "list-save"
+    {
+        if !NativeMacroListEditorEnabled(link.PanelSpec) || !IsObject(panel.ListEditor)
+            || panel.ListEditor.Busy || !IsObject(listValues) || listValues.Length != panel.ListEditor.Spec.Names.Length
+            return
+        for items in listValues
+            if !IsObject(ParseNativeMacroListTokens(NativeMacroListTokenText(items), panel.ListEditor.ById))
+                return
+    }
     if action = "button" && (!panel.ActionButtons.Has(eventId)
         || panel.ActionButtons[eventId].Spec.Action != "command" || !panel.ActionButtons[eventId].Control.Enabled)
         return
@@ -3087,9 +3580,14 @@ SendNativeMacroPanelCommand(action, fieldId := "", eventId := "", *)
         }
         if action = "button"
             IniWrite(eventId, path, "Command", "Event")
+        if action = "list-save"
+            for index, items in listValues
+                IniWrite(NativeMacroListTokenText(items), path, "Lists", "List" index)
         if action = "save" || action = "button"
             for id, edit in panel.Edits
                 IniWrite(edit.Value, path, "Values", id)
+        if action = "list-save" && FileGetSize(path) > 32768
+            throw Error("List command exceeds the protocol limit.")
         ; Publish only a complete request; don't overwrite an unacknowledged
         ; command even if the user closes and reopens this panel.
         FileMove(path, link.Folder "\panel-command.ini", true)
@@ -3099,7 +3597,13 @@ SendNativeMacroPanelCommand(action, fieldId := "", eventId := "", *)
         panel.PendingSince := A_TickCount
         ; Event requests are serialized by PendingAction. Keep the current
         ; presentation stable until the acknowledged state arrives.
-        if action != "event"
+        if action = "list-save"
+        {
+            panel.ListEditor.Busy := true
+            panel.ListEditor.Feedback.Text := "Applying..."
+            NativeMacroListUpdateActions(panel.ListEditor)
+        }
+        else if action != "event"
         {
             UpdateNativeMacroPanelFeedback(panel, action = "save" ? "Saving..." : (action = "extra" ? "Opening..." : "Working..."))
             SetNativeMacroPanelActionsEnabled(panel, false)
@@ -3107,7 +3611,12 @@ SendNativeMacroPanelCommand(action, fieldId := "", eventId := "", *)
         }
     }
     catch
-        UpdateNativeMacroPanelFeedback(panel, "Could not send the request. Try again.")
+    {
+        if IsObject(panel.ListEditor)
+            panel.ListEditor.Feedback.Text := "Could not send the request. Try again."
+        else
+            UpdateNativeMacroPanelFeedback(panel, "Could not send the request. Try again.")
+    }
 }
 
 ; Bounded declarative grid. Extensions own labels, actions and state.

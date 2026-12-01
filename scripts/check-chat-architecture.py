@@ -2531,6 +2531,13 @@ expect(
     and 'panel.ActionButtons[eventId].Spec.Action != "command"' in macro_menu_ui
     and 'if action = "save" || action = "button"' in macro_menu_ui
     and 'CheckNativeMacroCustomActions()' in launcher_smoke_tests
+    and 'CheckNativeMacroListProtocol()' in launcher_smoke_tests
+    and 'ReadNativeMacroListEditorSpec(path, actionSpec.Items)' in macro_menu_ui
+    and 'ParseNativeMacroListSnapshot(FileRead(path), spec, link.PanelSerial)' in macro_menu_ui
+    and 'comctl32\\MakeDragList' in macro_menu_ui
+    and 'NativeMacroListMove(items, from, index)' in macro_menu_ui
+    and 'SendNativeMacroPanelCommand("list-save", "", "", editor.Lists)' in macro_menu_ui
+    and 'CloseNativeMacroListEditor(NativeMacroPanel)' in macro_menu_ui
     and '"Update Extensions", UpdateInstalledMacros)' in macro_menu_ui
     and 'digest := SHA256File(A_LoopFileFullPath)' in macro_menu_ui
     and 'item.SourceChanged := baseline != snapshot.Text' in macro_menu_ui

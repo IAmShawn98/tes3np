@@ -639,7 +639,7 @@ CheckMacroRegressionFixtures()
         ExitApp(243)
     if !CheckNativeMacroEventGrid()
         ExitApp(244)
-    if !CheckNativeMacroCustomActions()
+    if !CheckNativeMacroCustomActions() || !CheckNativeMacroListProtocol()
         ExitApp(245)
     if !CheckMacroSourceRefresh() || !CheckMacroOpenFolderPath()
         ExitApp(246)
@@ -5593,6 +5593,67 @@ CheckMacroSourceRefresh()
         return false
     finally
         try DirDelete(folder, true)
+}
+
+CheckNativeMacroListProtocol()
+{
+    spec := {Title: "Order items", Names: ["First list", "Second list"]}
+    source := "[ListEditor]" Chr(10) "Ack=7" Chr(10) "Choices=3" Chr(10)
+        . "[Choices]" Chr(10) "Id1=one" Chr(10) "Caption1=One" Chr(10) "Expand1=" Chr(10)
+        . "Id2=two" Chr(10) "Caption2=Two" Chr(10) "Expand2=" Chr(10)
+        . "Id3=group" Chr(10) "Caption3=Group" Chr(10) "Expand3=two,one" Chr(10)
+        . "[Lists]" Chr(10) "List1=one,group,two" Chr(10) "List2=-"
+    view := ParseNativeMacroListSnapshot(source, spec, 7)
+    if !IsObject(view) || view.Lists.Length != 2 || view.Lists[2].Length
+        || IsObject(ParseNativeMacroListSnapshot(source, spec, 6))
+        || IsObject(ParseNativeMacroListSnapshot(source Chr(10) "List2=one", spec, 7))
+        || IsObject(ParseNativeMacroListSnapshot(StrReplace(source, "List2=-", "List2=unknown"), spec, 7))
+        return false
+    items := view.Lists[1]
+    if !NativeMacroListMove(items, 1, 3) || NativeMacroListTokenText(items) != "group,two,one"
+        || !NativeMacroListMove(items, 3, 1) || NativeMacroListTokenText(items) != "one,group,two"
+        || NativeMacroListMove(items, 0, 2) || NativeMacroListMove(items, 1, 4)
+        return false
+    if !IsObject(view.ById["group"].Expansion) || NativeMacroListTokenText(view.ById["group"].Expansion) != "two,one"
+        return false
+    fixtureGui := Gui("-DPIScale", "Native list editor fixture")
+    editor := 0
+    try
+    {
+        editor := AddNativeMacroListEditorContent(fixtureGui, {}, spec, view, 604)
+        if !AttachNativeMacroListDrag(editor)
+            return false
+        ; Exercise the same action handlers as the actual popup without
+        ; publishing commands or interacting with a live extension.
+        editor.Rows.Choose(1)
+        NativeMacroListUpdateActions(editor)
+        NativeMacroListAction(editor, "down")
+        if NativeMacroListTokenText(view.Lists[1]) != "group,one,two"
+            return false
+        editor.Rows.Choose(1)
+        NativeMacroListUpdateActions(editor)
+        NativeMacroListAction(editor, "expand")
+        if NativeMacroListTokenText(view.Lists[1]) != "two,one,one,two"
+            return false
+        editor.Mode.Choose(2)
+        NativeMacroListSwitch(editor)
+        NativeMacroListAction(editor, "add")
+        if NativeMacroListTokenText(view.Lists[2]) != "one"
+            return false
+        for control in fixtureGui
+        {
+            control.GetPos(&x, &y, &width, &height)
+            if x < 0 || y < 0 || x + width > 660 || y + height > editor.Height
+                return false
+        }
+        return true
+    }
+    finally
+    {
+        if IsObject(editor)
+            DetachNativeMacroListDrag(editor)
+        DestroyScaledMenu(fixtureGui)
+    }
 }
 
 CheckNativeMacroCustomActions()
