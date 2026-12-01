@@ -1648,7 +1648,13 @@ expect(
     and '[IO.FileAttributes]::ReparsePoint' in expansion_worker
     and 'AllowedAsset $relative' in expansion_worker
     and "'^Sound/tes3mp_np/[^:]+$'" in expansion_worker
+    and "'^Music/tes3mp_np/[^:]+$'" in expansion_worker
     and "return $extension -in @('.wav','.ogg','.mp3')" in expansion_worker
+    and "Music\\tes3mp_np\\jiubmas\\Frostfall Lights.mp3" in expansion_fixture
+    and "Music/other_mod/foreign.mp3" in expansion_fixture
+    and "Music/tes3mp_np/jiubmas/unapproved.exe" in expansion_fixture
+    and "CheckWorker $badMusicZip ('reject-zip-' + $caseName)" in expansion_fixture
+    and "Recovery did not remove new music and restore replaced music" in expansion_fixture
     and "CheckWorker $packageRoot 'reject-foreign-sound'" in expansion_fixture
     and "CheckWorker $packageRoot 'reject-non-audio-sound'" in expansion_fixture
     and '$seen.Add($relative)' in expansion_worker

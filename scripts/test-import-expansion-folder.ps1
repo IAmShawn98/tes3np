@@ -183,6 +183,10 @@ function AssertGameClosed {
     WriteFixture $mesh 'sample-mesh'
     # The official updated ZIP previously failed on this sound effect.
     WriteFixture $sound 'sample-contact-audio'
+    $musicRelative = 'Music\tes3mp_np\jiubmas\Frostfall Lights.mp3'
+    $music = Join-Path $payload $musicRelative
+    $installedMusic = Join-Path $data $musicRelative
+    WriteFixture $music 'sample-seasonal-music'
     WriteFixture (Join-Path $packageRoot 'README.txt') 'this is outside Data Files'
 
     # Windows PowerShell 5.1 does not necessarily load ZipArchiveMode
@@ -231,7 +235,7 @@ function AssertGameClosed {
     WriteFixture (Join-Path $data 'NP Expansion Pack.esp') 'previous before progress lock'
     # Retest while the launcher-like progress reader holds the INI open.
     CheckWorker $zip 'zip-progress-reader-lock' $true '' $true
-    foreach ($relative in @('NP Expansion Pack.esp','Icons\tes3mp_np\test.tga','Meshes\tes3mp_np\test.nif','Sound\tes3mp_np\mnts\contact.wav')) {
+    foreach ($relative in @('NP Expansion Pack.esp','Icons\tes3mp_np\test.tga','Meshes\tes3mp_np\test.nif','Sound\tes3mp_np\mnts\contact.wav',$musicRelative)) {
         $installed = Join-Path $data $relative
         $source = Join-Path $payload $relative
         AssertFixture ([IO.File]::ReadAllText($installed) -ceq [IO.File]::ReadAllText($source)) "ZIP did not install $relative"
@@ -271,12 +275,16 @@ function AssertGameClosed {
 
     WriteFixture (Join-Path $data 'NP Expansion Pack.esp') 'previous ESP'
     WriteFixture $config $originalConfig
+    WriteFixture $installedMusic 'old music before folder import'
     CheckWorker $packageRoot 'folder-parent' $true
+    AssertFixture ([IO.File]::ReadAllText($installedMusic) -ceq 'sample-seasonal-music') 'Parent-folder import did not replace music'
     AssertFixture ([IO.File]::ReadAllText((Join-Path $data 'NP Expansion Pack.esp')) -ceq 'new official sample ESP') 'Parent-folder import did not update ESP'
     AssertFixture ([IO.File]::ReadAllText($unrelated) -ceq 'do not modify') 'Parent-folder import touched unrelated mod'
 
     WriteFixture (Join-Path $data 'NP Expansion Pack.esp') 'previous again'
+    WriteFixture $installedMusic 'old music before direct Data Files import'
     CheckWorker $payload 'folder-data-files' $true
+    AssertFixture ([IO.File]::ReadAllText($installedMusic) -ceq 'sample-seasonal-music') 'Data Files import did not replace music'
     AssertFixture ([IO.File]::ReadAllText((Join-Path $data 'NP Expansion Pack.esp')) -ceq 'new official sample ESP') 'Data Files selection did not update ESP'
     AssertFixture ([IO.File]::ReadAllText((Join-Path $data 'Sound\tes3mp_np\mnts\contact.wav')) -ceq 'sample-contact-audio') 'Folder import did not retain sound'
 
@@ -294,6 +302,30 @@ function AssertGameClosed {
     CheckWorker $packageRoot 'reject-non-audio-sound' $false 'Unexpected file in Expansion Pack Data Files'
     AssertFixture ([IO.File]::ReadAllText((Join-Path $data 'NP Expansion Pack.esp')) -ceq 'pre-sound-rejection') 'Invalid sound changed installed ESP'
     Remove-Item -LiteralPath $invalidAudio -Force
+
+    # Both source types must reject foreign music and nonaudio files in the
+    # NP music namespace before committing any game-file replacement.
+    foreach ($badMusicRelative in @('Music/other_mod/foreign.mp3','Music/tes3mp_np/jiubmas/unapproved.exe')) {
+        $badMusic = Join-Path $payload ($badMusicRelative.Replace('/', '\'))
+        WriteFixture $badMusic 'unapproved music fixture'
+        try {
+            $caseName = if ($badMusicRelative -like '*.exe') { 'non-audio-music' } else { 'foreign-music' }
+            $beforeMusicHash = (Get-FileHash -LiteralPath $installedMusic -Algorithm SHA256).Hash
+            $beforeEspHash = (Get-FileHash -LiteralPath (Join-Path $data 'NP Expansion Pack.esp') -Algorithm SHA256).Hash
+            CheckWorker $packageRoot ('reject-folder-' + $caseName) $false 'Unexpected file in Expansion Pack Data Files'
+            $badMusicZip = Join-Path $root ($caseName + '.zip')
+            $badMusicArchive = [IO.Compression.ZipFile]::Open($badMusicZip, [IO.Compression.ZipArchiveMode]::Create)
+            try {
+                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($badMusicArchive, $esp, 'Data Files/NP Expansion Pack.esp') | Out-Null
+                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($badMusicArchive, $badMusic, ('Data Files/' + $badMusicRelative)) | Out-Null
+            }
+            finally { $badMusicArchive.Dispose() }
+            CheckWorker $badMusicZip ('reject-zip-' + $caseName) $false 'Unexpected file in Expansion Pack Data Files'
+            AssertFixture ((Get-FileHash -LiteralPath $installedMusic -Algorithm SHA256).Hash -ceq $beforeMusicHash) 'Rejected music package changed installed music'
+            AssertFixture ((Get-FileHash -LiteralPath (Join-Path $data 'NP Expansion Pack.esp') -Algorithm SHA256).Hash -ceq $beforeEspHash) 'Rejected music package changed installed ESP'
+        }
+        finally { Remove-Item -LiteralPath $badMusic -Force }
+    }
 
     $badFile = Join-Path $payload 'unapproved.exe'
     WriteFixture $badFile 'malicious fixture'
@@ -341,6 +373,10 @@ function AssertGameClosed {
     [IO.File]::WriteAllText($killWorker, $existingWorker.Replace($checkpoint, "$pause`n$checkpoint"))
     $newAsset = Join-Path $data 'Icons\tes3mp_np\interrupted.tga'
     WriteFixture (Join-Path $payload 'Icons\tes3mp_np\interrupted.tga') 'new fixture asset'
+    $newMusicRelative = 'Music\tes3mp_np\jiubmas\interrupted.ogg'
+    $newMusic = Join-Path $data $newMusicRelative
+    WriteFixture (Join-Path $payload $newMusicRelative) 'new interrupted music'
+    WriteFixture $installedMusic 'original music before interruption'
     WriteFixture $lockedAsset 'original ESP before interruption'
     WriteFixture $config $originalConfig
     $arguments = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass',
@@ -364,12 +400,16 @@ function AssertGameClosed {
     }
     AssertFixture ([IO.File]::Exists($newAsset) -and [IO.File]::ReadAllText($lockedAsset) -ceq 'new official sample ESP' -and
         [IO.File]::ReadAllText($config) -cne $originalConfig) 'Interruption fixture did not install the expected files'
+    AssertFixture ([IO.File]::ReadAllText($newMusic) -ceq 'new interrupted music' -and
+        [IO.File]::ReadAllText($installedMusic) -ceq 'sample-seasonal-music') 'Interruption fixture did not install both music files'
     WriteFixture $newAsset 'later external edit'
     & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $worker -RecoverHistory $recoveryHistory
     AssertFixture ($LASTEXITCODE -eq 3) 'Recovery must report the later external edit'
     AssertFixture ([IO.File]::ReadAllText($config) -ceq $originalConfig -and
         [IO.File]::ReadAllText($lockedAsset) -ceq 'original ESP before interruption') 'Recovery did not restore the original config and ESP'
     AssertFixture ([IO.File]::ReadAllText($newAsset) -ceq 'later external edit') 'Recovery overwrote the later edit'
+    AssertFixture (![IO.File]::Exists($newMusic) -and
+        [IO.File]::ReadAllText($installedMusic) -ceq 'original music before interruption') 'Recovery did not remove new music and restore replaced music'
     WriteFixture $newAsset 'new fixture asset'
     & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $worker -RecoverHistory $recoveryHistory
     AssertFixture ($LASTEXITCODE -eq 2 -and ![IO.File]::Exists($newAsset)) 'Recovery did not remove the new file on retry'

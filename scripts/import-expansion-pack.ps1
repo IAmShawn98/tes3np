@@ -278,6 +278,10 @@ function AllowedAsset([string]$Relative) {
     if ($Relative -match '^Sound/tes3mp_np/[^:]+$') {
         return $extension -in @('.wav','.ogg','.mp3')
     }
+    # NP seasonal music uses the same restricted audio formats as Sound.
+    if ($Relative -match '^Music/tes3mp_np/[^:]+$') {
+        return $extension -in @('.wav','.ogg','.mp3')
+    }
     # Existing artwork allowlist and unchanged ZIP/folder safety checks.
     if ($Relative -notmatch '^(Icons|Meshes|Textures)/tes3mp_np/[^:]+$') { return $false }
     return $extension -in @('.tga','.dds','.nif','.kf','.png','.jpg','.jpeg','.bmp','.wav','.ogg','.mp3','.txt','.xml','.bsa')
