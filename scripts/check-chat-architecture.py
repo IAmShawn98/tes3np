@@ -2532,6 +2532,7 @@ expect(
     and 'if action = "save" || action = "button"' in macro_menu_ui
     and 'CheckNativeMacroCustomActions()' in launcher_smoke_tests
     and 'CheckNativeMacroListProtocol()' in launcher_smoke_tests
+    and 'if !CheckNativeMacroListWindow()' in launcher_smoke_tests
     and 'ReadNativeMacroListEditorSpec(path, actionSpec.Items)' in macro_menu_ui
     and 'ParseNativeMacroListSnapshot(FileRead(path), spec, link.PanelSerial)' in macro_menu_ui
     and 'comctl32\\MakeDragList' in macro_menu_ui
@@ -2928,6 +2929,23 @@ expect(
     and "-expansion-ui" not in theme_probe.split("return (!A_IsCompiled", 1)[-1]
     and in_order(theme_dispatch, "if LauncherCheckUsesThemeFont(args)", "InitializeLauncherMorrowindFont()")
     and "if LauncherCheckUsesThemeFont(A_Args)\n    PrepareBundledResources()\nRunLauncherChecks(A_Args)" in windows_build,
+)
+list_data_probe = section_between(launcher_smoke_tests, "\nCheckNativeMacroListProtocol()\n{", "\nCheckNativeMacroListWindow()")
+list_window_probe = section_between(launcher_smoke_tests, "\nCheckNativeMacroListWindow()\n{", "\nCheckNativeMacroCustomActions()")
+macro_data_dispatch = section_between(launcher_smoke_tests, "\nCheckMacroRegressionFixtures()\n{", "\nCheckCrashRecoveryProfiles()")
+native_menu_dispatch = section_between(launcher_smoke_tests, "\nCheckOwnedMenuScaling()\n{", "\nNativeInterfaceFontHeight(")
+expect(
+    "Ordered list data checks stay resource-free; themed editor smoke runs after resource initialization",
+    'CheckNativeMacroListProtocol()' in macro_data_dispatch
+    and 'CheckNativeMacroListWindow()' not in macro_data_dispatch
+    and 'ParseNativeMacroListSnapshot(' in list_data_probe
+    and 'NativeMacroListMove(' in list_data_probe
+    and not any(token in list_data_probe for token in ['Gui(', 'InitButtonPainter(', 'AddNativeMacroListEditorContent('])
+    and 'CheckNativeMacroListWindow()' in native_menu_dispatch
+    and in_order(list_window_probe, 'InitButtonPainter()', 'AddNativeMacroListEditorContent(', 'AttachNativeMacroListDrag(')
+    and 'NativeMacroListAction(editor, "down")' in list_window_probe
+    and 'NativeMacroListAction(editor, "expand")' in list_window_probe
+    and 'NativeMacroListAction(editor, "add")' in list_window_probe,
 )
 expect(
     "Compiled menu smoke failures retain their sanitized assertion in a disposable build receipt",

@@ -1025,6 +1025,10 @@ CheckOwnedMenuScaling()
         CheckPlayTogetherInfoCardFit()
         CheckLauncherMapShell()
         CheckDisplaySettingsAndReleaseNotes()
+        ; This fixture constructs themed buttons, so it belongs only in
+        ; the resource-aware native menu probe, not the early data checks.
+        if !CheckNativeMacroListWindow()
+            throw Error("Native ordered-list editor geometry or actions failed.")
         ; A compiled GUI launch can lack console streams. Preserve the real result.
         try FileAppend("PASS: menus follow moved owner, stay onscreen, scale 50-100 percent and release generated fonts" Chr(10), "*")
     }
@@ -5595,7 +5599,7 @@ CheckMacroSourceRefresh()
         try DirDelete(folder, true)
 }
 
-CheckNativeMacroListProtocol()
+NativeMacroListFixture()
 {
     spec := {Title: "Order items", Names: ["First list", "Second list"]}
     source := "[ListEditor]" Chr(10) "Ack=7" Chr(10) "Choices=3" Chr(10)
@@ -5603,6 +5607,14 @@ CheckNativeMacroListProtocol()
         . "Id2=two" Chr(10) "Caption2=Two" Chr(10) "Expand2=" Chr(10)
         . "Id3=group" Chr(10) "Caption3=Group" Chr(10) "Expand3=two,one" Chr(10)
         . "[Lists]" Chr(10) "List1=one,group,two" Chr(10) "List2=-"
+    return {Spec: spec, Source: source}
+}
+
+; Keep this fixture resource-free: compiled --check runs before extraction.
+CheckNativeMacroListProtocol()
+{
+    fixture := NativeMacroListFixture()
+    spec := fixture.Spec, source := fixture.Source
     view := ParseNativeMacroListSnapshot(source, spec, 7)
     if !IsObject(view) || view.Lists.Length != 2 || view.Lists[2].Length
         || IsObject(ParseNativeMacroListSnapshot(source, spec, 6))
@@ -5616,6 +5628,17 @@ CheckNativeMacroListProtocol()
         return false
     if !IsObject(view.ById["group"].Expansion) || NativeMacroListTokenText(view.ById["group"].Expansion) != "two,one"
         return false
+    return true
+}
+
+CheckNativeMacroListWindow()
+{
+    fixture := NativeMacroListFixture()
+    spec := fixture.Spec
+    view := ParseNativeMacroListSnapshot(fixture.Source, spec, 7)
+    if !IsObject(view)
+        return false
+    InitButtonPainter()
     fixtureGui := Gui("-DPIScale", "Native list editor fixture")
     editor := 0
     try
