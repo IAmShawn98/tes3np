@@ -6,6 +6,7 @@ OpenBugReportPage(settings, *)
     BeginInterfaceUpdate(settings, "Opening Report A Bug...", false)
     try
     {
+        SetV016SettingsScroll(settings)
         if !settings.HasOwnProp("ReportControls")
             BuildBugReportPage(settings)
         for control in V016SettingsDataControls
@@ -84,6 +85,7 @@ CloseBugReportPage(settings, *)
     BeginInterfaceUpdate(settings, "Returning to Launcher Data...", false)
     try
     {
+        SetV016SettingsScroll(settings)
         settings.ReportMessage.Value := ""
         settings.ReportScreenshots := []
         settings.ReportStatus.Text := ""

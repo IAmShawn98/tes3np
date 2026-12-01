@@ -1543,6 +1543,118 @@ CheckV016AutoMaximizeOption()
     }
 }
 
+; Measure the production page without changing the user's display settings.
+CheckV016MainSettingsCompatibility()
+{
+    global AccessibilityTextSize, V016SettingsScale, V016ReadabilityState, V016FollowWindowsState
+    global DataFile, ButtonFaces, V016SettingsGuiHwnd
+    oldSettingsHwnd := V016SettingsGuiHwnd
+    oldMode := AccessibilityTextSize, oldScale := V016SettingsScale
+    oldReadability := V016ReadabilityState, oldFollow := V016FollowWindowsState
+    oldDataFile := DataFile
+    DataFile := A_Temp "\tes3np-settings-layout-" NewLauncherFileId() ".ini"
+    try
+    {
+        for scale in [0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+        {
+            V016SettingsScale := scale
+            for mode in ["Normal", "Large", "Extra Large"]
+            {
+                AccessibilityTextSize := mode
+                V016ReadabilityState := 0
+                panel := CreateAccessibleLayoutGui("-Caption -Border")
+                panel.MenuButtonScale := scale
+                panel.Parchment := panel.Add("Text", "x0 y0 w1 h1", "")
+                panel.ParchmentExtra := 0
+                panel.SavedReadability := 0, panel.SavedReduceMotion := 0
+                try
+                {
+                    layout := BuildV016MainSettingsRows(panel)
+                    if layout.Rows.Length != 15
+                        throw Error("Settings compatibility fixture lost a control.")
+                    panel.ParchmentExtra := layout.Extra
+                    rects := [], selectors := 0
+                    for control in layout.Rows
+                    {
+                        control.GetPos(&x, &y, &w, &h)
+                        if IsV016SettingsSelector(control)
+                        {
+                            selectors += 1
+                            rect := Buffer(16, 0)
+                            if !DllCall("GetWindowRect", "Ptr", control.Hwnd, "Ptr", rect)
+                                throw Error("Could not measure native Settings selector.")
+                            h := Ceil((NumGet(rect, 12, "Int") - NumGet(rect, 4, "Int")) / AccessibleLayoutDpi(control))
+                            arrow := Ceil(DllCall("GetSystemMetrics", "Int", 2, "Int") / AccessibleLayoutDpi(control))
+                            selected := control.Value
+                            count := DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x146, "Ptr", 0, "Ptr", 0, "Ptr") ; CB_GETCOUNT
+                            Loop count
+                            {
+                                control.Choose(A_Index)
+                                if MeasureAccessibleSingleLineText(control, control.Text).Width + arrow > w
+                                    throw Error("Settings selector text clips at " scale " / " mode ".")
+                            }
+                            control.Choose(selected)
+                        }
+                        else if h < MeasureAccessibleWrappedText(control, control.Text, Max(1, w - V016S(4)))
+                            throw Error("Settings text clips at " scale " / " mode ": " control.Text)
+                        if x < 0 || y < 0 || w < 1 || h < 1 || x + w > V016S(512)
+                            || y + h > V016S(590) + layout.Extra
+                            throw Error("Settings control exceeds measured page bounds.")
+                        for prior in rects
+                            if x < prior.X + prior.W && prior.X < x + w
+                                && y < prior.Y + prior.H && prior.Y < y + h
+                                throw Error("Settings controls overlap at " scale " / " mode ".")
+                        rects.Push({X: x, Y: y, W: w, H: h})
+                    }
+                    if selectors != 2
+                        throw Error("Settings dropdowns were not recognized as native selectors.")
+                    fullHeight := V016S(590) + layout.Extra
+                    available := Max(1, Floor(fullHeight * 0.65))
+                    ShowV016SettingsViewport(panel, "Hide", available)
+                    if panel.V016ViewportHeight != available || panel.V016ScrollLimit != fullHeight - available
+                        throw Error("Settings viewport did not honor constrained height.")
+                    last := layout.Rows[layout.Rows.Length]
+                    last.GetPos(, &before, , &lastHeight)
+                    V016SettingsGuiHwnd := panel.Hwnd
+                    info := Buffer(28, 0)
+                    NumPut("UInt", info.Size, "UInt", 7, info)
+                    if !DllCall("GetScrollInfo", "Ptr", panel.Hwnd, "Int", 1, "Ptr", info, "Int")
+                        || NumGet(info, 12, "Int") != fullHeight - 1 || NumGet(info, 16, "UInt") != available
+                        throw Error("Native Settings scrollbar range is incorrect.")
+                    HandleV016SettingsScroll(7, 0, 0x115, panel.Hwnd)
+                    last.GetPos(, &after)
+                    if after != before - panel.V016ScrollLimit || after + lastHeight > available
+                        throw Error("Settings footer is not reachable in constrained viewport.")
+                    HandleV016SettingsScroll(6, 0, 0x115, panel.Hwnd)
+                    last.GetPos(, &restored)
+                    if restored != before || DllCall("IsWindowVisible", "Ptr", panel.Hwnd)
+                        throw Error("Settings scroll origin/hidden fixture was not restored.")
+                    for index, control in layout.Rows
+                    {
+                        control.GetPos(&rx, &ry)
+                        if rx != rects[index].X || ry != rects[index].Y
+                            throw Error("Settings scroll displaced a cached control.")
+                    }
+                }
+                finally
+                {
+                    for control in panel
+                        UnregisterThemedControl(control)
+                    panel.Destroy()
+                }
+            }
+        }
+    }
+    finally
+    {
+        DataFile := oldDataFile
+        V016SettingsGuiHwnd := oldSettingsHwnd
+        AccessibilityTextSize := oldMode, V016SettingsScale := oldScale
+        V016ReadabilityState := oldReadability, V016FollowWindowsState := oldFollow
+    }
+    try FileAppend("PASS: complete Settings native layout, 18 scale/text combinations and constrained viewport" Chr(10), "*")
+}
+
 ; Check the ACTUAL Macro Book empty-state mover with real GDI fonts.
 ; This fixture never creates/imports/runs a macro or changes launcher data.
 CheckMeasuredEmptyMacroBook()
@@ -2793,6 +2905,7 @@ CheckInterfaceTextAccessibility()
     try FileAppend("CHECK: CheckMeasuredV016SettingsCopy (DPI=" A_ScreenDPI ")" Chr(10), "*")
     CheckMeasuredV016SettingsCopy()
     CheckV016AutoMaximizeOption()
+    CheckV016MainSettingsCompatibility()
     try FileAppend("CHECK: CheckMeasuredV016ActionRows (DPI=" A_ScreenDPI ")" Chr(10), "*")
     CheckMeasuredV016ActionRows()
     CheckV016DiagnosticsSpacing()

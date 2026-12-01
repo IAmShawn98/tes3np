@@ -321,8 +321,9 @@ def check(allow_missing_payload: bool = False) -> None:
     client_detection = (ROOT / "src/app/client-detection.ahk").read_text(encoding="utf-8-sig")
     portable_backup = (ROOT / "src/data/backup.ahk").read_text(encoding="utf-8-sig")
     # Settings rows move when compact layouts need more room for wrapped text.
-    settings_page = refinements.partition("\nOpenLauncherSettingsV016(*)\n{")[2].partition("\n}")[0]
-    if not re.search(
+    settings_page = refinements.partition("\nBuildV016MainSettingsRows(settings)\n{")[2].partition("\n}")[0]
+    settings_open = refinements.partition("\nOpenLauncherSettingsV016(*)\n{")[2].partition("\n}")[0]
+    if "layout := BuildV016MainSettingsRows(settings)" not in settings_open or not re.search(
         r'^[ \t]*AddStyledButton\(\s*settings,[^"\r\n]*,\s*"TES3MP Setup",'
         r'\s*OpenClientSelectionSettings\)[ \t]*$',
         settings_page,

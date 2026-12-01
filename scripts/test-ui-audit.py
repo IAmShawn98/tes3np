@@ -281,6 +281,11 @@ class InventoryCoverageTests(unittest.TestCase):
         renderer = (root / "renderer.ahk").read_text(encoding="utf-8-sig")
         self.assertIn("PlanV016MeasuredRows(groups)", settings)
         self.assertIn("copyExtra += ApplyV016MeasuredRows([[mainRows[1]]", settings)
+        self.assertIn("[mainRows[15]]], true)", settings)
+        self.assertIn("layout := BuildV016MainSettingsRows(settings)", settings)
+        self.assertIn("FitV016SettingsSelector(scaleLabel, scaleList, choices)", settings)
+        self.assertIn('ShowV016SettingsViewport(settings, "Hide")', settings)
+        self.assertIn("SetV016SettingsScroll(settings)", settings)
         data = settings[settings.index("BuildV016LauncherDataRows(settings)\n{"):
                         settings.index("\nOpenAppDataSettingsV016(settings, *)")]
         self.assertIn("ApplyV016MeasuredRows([[rows[1]], [rows[2]], [rows[3]],\n"

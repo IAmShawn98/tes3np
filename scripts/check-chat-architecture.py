@@ -1872,6 +1872,7 @@ expect(
                  'SetBookTick(EditorReconnectTick, EditorFields["AutoReconnect"])')
     and 'AutoReconnect: fields["AutoReconnect"]' in characters_ui,
 )
+settings_main = section_between(settings_ui, "\nBuildV016MainSettingsRows(settings)", "\nOpenLauncherSettingsV016(*)")
 settings_open = section_between(
     settings_ui,
     "OpenLauncherSettingsV016(*)",
@@ -2084,8 +2085,14 @@ expect(
     and 'return Max(0, measuredHeight - reserved)' in settings_ui
     and 'if extra <= settings.ParchmentExtra' in settings_ui
     and 'settings.Parchment.Value := A_ScriptDir' in settings_ui
-    and 'AddV016SettingsCopy(settings, 32, V016S(196), 448, 40,' in settings_open
-    and 'AddV016SettingsCopy(settings, 32, V016S(269) + copyExtra, 448, 30,' in settings_open
+    and 'AddV016SettingsCopy(settings, 32, V016S(196), 448, 40,' in settings_main
+    and 'AddV016SettingsCopy(settings, 32, V016S(269) + copyExtra, 448, 30,' in settings_main
+    and in_order(settings_open, "layout := BuildV016MainSettingsRows(settings)", "GrowV016SettingsParchment(settings, copyExtra)", "staged := SetPageCompositorCloak(settings, true)")
+    and "FitV016SettingsSelector(scaleLabel, scaleList, choices)" in settings_main
+    and "FitV016SettingsSelector(textLabel, textList, textChoices)" in settings_main
+    and "[mainRows[15]]], true)" in settings_main
+    and 'ShowV016SettingsViewport(settings, "Hide")' in settings_open
+    and "CheckV016MainSettingsCompatibility()" in launcher_smoke_tests
     and 'AddV016SettingsCopy(settings, 32, V016S(150), 448, 0,' in settings_ui,
 )
 expect(

@@ -29,6 +29,7 @@ InitializeV016UiRefinements()
     ; refreshed. Do not wake the launcher four times per second just to discover
     ; that the layout has already been applied.
     OnMessage(0x84, HandleV016SettingsHitTest)
+    OnMessage(0x115, HandleV016SettingsScroll)
 }
 
 V016S(value)
@@ -63,6 +64,11 @@ AddV016SettingsCopy(settings, x, y, width, reservedHeight, text)
 
 ; Reflow existing controls in ordered rows after building the measured
 ; explanatory copy. Normal retains its original positions and dimensions.
+IsV016SettingsSelector(control)
+{
+    return control.Type = "DDL" || control.Type = "DropDownList"
+}
+
 PlanV016MeasuredRows(groups)
 {
     global ButtonFaces
@@ -74,7 +80,7 @@ PlanV016MeasuredRows(groups)
         for control in group
         {
             control.GetPos(&x, &y, &w, &h)
-            combo := control.Type = "DropDownList"
+            combo := IsV016SettingsSelector(control)
             if combo
             {
                 rect := Buffer(16, 0)
@@ -114,10 +120,10 @@ PlanV016MeasuredRows(groups)
     return {Entries: placements, Extra: Max(0, offset)}
 }
 
-ApplyV016MeasuredRows(groups)
+ApplyV016MeasuredRows(groups, measureNormal := false)
 {
     global AccessibilityTextSize, ButtonFaces
-    if AccessibilityTextSize = "Normal"
+    if AccessibilityTextSize = "Normal" && !measureNormal
         return 0
     plan := PlanV016MeasuredRows(groups)
     for entry in plan.Entries
@@ -160,13 +166,146 @@ GetV016SettingsFitScale(requiredHeight := 626)
     dpi := A_ScreenDPI / 96
     fit := Min(1.0, (right - left - 24) / (512 * dpi),
         (bottom - top - 24) / (requiredHeight * dpi))
+    ; Reserve space for the native scrollbar. Prefer a readable half-size
+    ; layout to indefinite shrinking solely to fit the available height.
+    scrollWidth := DllCall("GetSystemMetrics", "Int", 2, "Int")
+    widthFit := Min(1.0, (right - left - 24 - scrollWidth) / (512 * dpi))
+    fit := Min(widthFit, Max(fit, Min(0.5, widthFit)))
     return Max(0.1, Min(GetOwnedMenuScale(), fit))
+}
+
+V016SettingsWorkHeight()
+{
+    global LauncherGui
+    WinGetPos(&x, &y, &w, &h, "ahk_id " LauncherGui.Hwnd)
+    monitor := MonitorFromPoint(x + w // 2, y + h // 2)
+    MonitorGetWorkArea(monitor, &left, &top, &right, &bottom)
+    return Max(1, Floor((bottom - top - 24) / (A_ScreenDPI / 96)))
+}
+
+PlanV016SettingsViewport(contentHeight, availableHeight)
+{
+    height := Max(1, Min(contentHeight, availableHeight))
+    return {Height: height, Limit: Max(0, contentHeight - height)}
+}
+
+UpdateV016SettingsScrollInfo(settings)
+{
+    if !settings.HasOwnProp("V016ScrollLimit") || !settings.V016ScrollLimit
+        return
+    info := Buffer(28, 0) ; SCROLLINFO
+    NumPut("UInt", info.Size, "UInt", 7, "Int", 0,
+        "Int", settings.V016ContentHeight - 1, "UInt", settings.V016ViewportHeight,
+        "Int", settings.V016ScrollOffset, info)
+    DllCall("SetScrollInfo", "Ptr", settings.Hwnd, "Int", 1, "Ptr", info, "Int", 1)
+}
+
+SetV016SettingsScroll(settings, position := 0)
+{
+    global ButtonFaces
+    if !settings.HasOwnProp("V016ScrollLimit")
+        return
+    target := Max(0, Min(settings.V016ScrollLimit, position))
+    delta := settings.V016ScrollOffset - target
+    if !delta
+        return
+    ; Keep the layered parent visible. Store absolute logical origins so
+    ; repeated scrolling at fractional DPI never accumulates rounding drift.
+    global InterfaceUpdating
+    previous := Critical("On")
+    try
+    {
+        if !settings.V016ScrollOffset
+        {
+            settings.V016ScrollOrigins := Map()
+            for control in settings
+            {
+                control.GetPos(, &y)
+                settings.V016ScrollOrigins[control.Hwnd] := y
+            }
+        }
+        for control in settings
+        {
+            y := settings.V016ScrollOrigins[control.Hwnd] - target
+            control.Move(, y)
+            if ButtonFaces.Has(control.Hwnd)
+                ButtonFaces[control.Hwnd].Y := y
+        }
+        settings.V016ScrollOffset := target
+        if !target
+            settings.V016ScrollOrigins := Map()
+        UpdateV016SettingsScrollInfo(settings)
+        if !InterfaceUpdating && DllCall("IsWindowVisible", "Ptr", settings.Hwnd)
+            DllCall("RedrawWindow", "Ptr", settings.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x0185)
+    }
+    finally Critical(previous)
+}
+
+ShowV016SettingsViewport(settings, options, availableHeight := unset)
+{
+    SetV016SettingsScroll(settings)
+    if !IsSet(availableHeight)
+        availableHeight := V016SettingsWorkHeight()
+    contentHeight := V016S(590) + settings.ParchmentExtra
+    viewport := PlanV016SettingsViewport(contentHeight, availableHeight)
+    settings.V016ContentHeight := contentHeight
+    settings.V016ViewportHeight := viewport.Height
+    settings.V016ScrollLimit := viewport.Limit
+    settings.V016ScrollOffset := 0
+    if viewport.Limit
+        settings.Opt("+0x200000") ; WS_VSCROLL
+    else
+        settings.Opt("-0x200000")
+    settings.Show(options " w" V016S(512) " h" viewport.Height)
+    UpdateV016SettingsScrollInfo(settings)
+}
+
+HandleV016SettingsScroll(wParam, lParam, msg, hwnd)
+{
+    global V016SettingsGuiHwnd
+    if lParam || hwnd != V016SettingsGuiHwnd || !hwnd
+        return
+    settings := GuiFromHwnd(hwnd)
+    if !IsObject(settings) || !settings.HasOwnProp("V016ScrollLimit") || !settings.V016ScrollLimit
+        return
+    request := wParam & 0xFFFF
+    position := settings.V016ScrollOffset
+    step := Max(12, V016S(28))
+    if request = 0
+        position -= step
+    else if request = 1
+        position += step
+    else if request = 2
+        position -= settings.V016ViewportHeight
+    else if request = 3
+        position += settings.V016ViewportHeight
+    else if request = 4
+        position := (wParam >> 16) & 0xFFFF
+    else if request = 5
+    {
+        info := Buffer(28, 0)
+        NumPut("UInt", info.Size, "UInt", 0x10, info) ; SIF_TRACKPOS
+        if !DllCall("GetScrollInfo", "Ptr", hwnd, "Int", 1, "Ptr", info, "Int")
+            return 0
+        position := NumGet(info, 24, "Int")
+    }
+    else if request = 6
+        position := 0
+    else if request = 7
+        position := settings.V016ScrollLimit
+    else
+        return 0
+    SetV016SettingsScroll(settings, position)
+    return 0
 }
 
 HandleV016SettingsHitTest(wParam, lParam, msg, hwnd)
 {
     global V016SettingsGuiHwnd
     if !V016SettingsGuiHwnd || hwnd != V016SettingsGuiHwnd || !DllCall("IsWindow", "Ptr", V016SettingsGuiHwnd, "Int")
+        return
+    settings := GuiFromHwnd(hwnd)
+    if IsObject(settings) && settings.HasOwnProp("V016ScrollOffset") && settings.V016ScrollOffset
         return
     pt := Buffer(8, 0)
     NumPut("Int", (lParam & 0xFFFF) << 48 >> 48, pt, 0)
@@ -241,6 +380,105 @@ ReleaseLauncherMorrowindFont()
     LauncherMorrowindFontLoaded := false
 }
 
+; Measure the selectors with the installed native font. When the two-column
+; form is too narrow, use a full-width label and selector in the same row.
+FitV016SettingsSelector(label, combo, choices)
+{
+    label.GetPos(&x, &y, &width, &height)
+    combo.GetPos(, &comboY, &comboWidth)
+    labelNeeded := MeasureAccessibleSingleLineText(label, label.Text).Width + V016S(4)
+    arrow := Ceil(DllCall("GetSystemMetrics", "Int", 2, "Int") / AccessibleLayoutDpi(combo))
+    comboNeeded := 0
+    for caption in choices
+        comboNeeded := Max(comboNeeded, MeasureAccessibleSingleLineText(combo, caption).Width + arrow + V016S(8))
+    if labelNeeded <= width && comboNeeded <= comboWidth
+        return
+    top := Min(y, comboY), fullWidth := V016S(448)
+    height := Max(height, MeasureAccessibleWrappedText(label, label.Text, Max(1, fullWidth - V016S(4))) + Max(2, V016S(4)))
+    label.Move(x, top, fullWidth, height)
+    combo.Move(x, top + height + Max(2, V016S(4)), fullWidth)
+    ; The recommendation is already explained in the help copy. Keep its
+    ; selection index and avoid truncation on especially narrow displays.
+    if comboNeeded > fullWidth && choices[1] = "Automatic (Recommended)"
+    {
+        selected := combo.Value
+        choices[1] := "Automatic"
+        combo.Delete()
+        combo.Add(choices)
+        combo.Choose(selected)
+    }
+}
+
+BuildV016MainSettingsRows(settings)
+{
+    global LauncherRequestedScale, LauncherScaleMode, AccessibilityTextSize, FollowWindowsAccessibility, LauncherMorrowindFont
+    global V016ReadabilityState, V016FollowWindowsState
+    SetAccessibleTextFont(settings, "s" V016Font(19) " Norm c241408", LauncherMorrowindFont)
+    settings.Add("Text", "x" V016S(70) " y" V016S(121) " w" V016S(370) " h" V016S(34) " Center BackgroundTrans", "Launcher Settings")
+
+    SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherMorrowindFont)
+    scaleLabel := settings.Add("Text", "x" V016S(32) " y" V016S(169) " w" V016S(145) " h" V016S(24) " BackgroundTrans +Wrap", "Launcher size")
+    ; Native dropdowns cannot display the proprietary bitmap face directly.
+    ; Keep their interactive chrome native, but use a neutral system font so
+    ; they no longer inherit the old Georgia/MysticCards approximation.
+    SetAccessibleTextFont(settings, "s" V016Font(12) " Norm c241408", LauncherMorrowindFont)
+    choices := ["Automatic (Recommended)", "50%", "60%", "70%", "80%", "90%", "100%"]
+    choice := LauncherScaleMode = "Auto" ? 1 : ScaleChoiceIndex(LauncherRequestedScale) + 1
+    scaleList := settings.Add("DropDownList", "x" V016S(184) " y" V016S(164) " w" V016S(296) " Choose" choice, choices)
+    FitV016SettingsSelector(scaleLabel, scaleList, choices)
+    SetAccessibleTextFont(settings, "s" V016Font(11) " Norm c382314", LauncherMorrowindFont)
+    copyExtra := AddV016SettingsCopy(settings, 32, V016S(196), 448, 40,
+        "Automatic scaling is recommended. tes3np stays at full size when possible and shrinks only when needed.")
+
+    SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherMorrowindFont)
+    textLabel := settings.Add("Text", "x" V016S(32) " y" (V016S(242) + copyExtra) " w" V016S(145) " h" V016S(24) " BackgroundTrans +Wrap", "Interface text")
+    SetAccessibleTextFont(settings, "s" V016Font(12) " Norm c241408", LauncherMorrowindFont)
+    textChoices := ["Normal", "Large", "Extra Large"]
+    textChoice := AccessibilityTextSize = "Large" ? 2 : AccessibilityTextSize = "Extra Large" ? 3 : 1
+    textList := settings.Add("DropDownList", "x" V016S(184) " y" (V016S(237) + copyExtra) " w" V016S(296) " Choose" textChoice, textChoices)
+    FitV016SettingsSelector(textLabel, textList, textChoices)
+    SetAccessibleTextFont(settings, "s" V016Font(11) " Norm c382314", LauncherMorrowindFont)
+    copyExtra += AddV016SettingsCopy(settings, 32, V016S(269) + copyExtra, 448, 30,
+        "Choose how big or small the launcher interface is for you.")
+
+    ; The game preference takes effect on the next character launch; it is
+    ; independent of the reversible launcher display preview.
+    copyExtra += AddV016AutoMaximizeOption(settings, V016S(305) + copyExtra, GameAutoMaximizeEnabled())
+
+    SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherMorrowindFont)
+    readabilityPrefix := V016ReadabilityState ? "☑" : "■"
+    readability := settings.Add("Text", "x" V016S(32) " y" (V016S(305) + copyExtra) " w" V016S(448) " h" V016S(32) " +0x100 +Wrap BackgroundTrans", readabilityPrefix "  Enhanced readability")
+    readability.OnEvent("Click", ToggleV016ReadabilityControl.Bind(readability))
+    settings.ReadabilityControl := readability
+    SetAccessibleTextFont(settings, "s" V016Font(11) " Norm c382314", LauncherMorrowindFont)
+    copyExtra += AddV016SettingsCopy(settings, 70, V016S(341) + copyExtra, 410, 42,
+        "Improves readability by providing stronger contrast and brighter button text.")
+    readabilityValue := {Value: V016ReadabilityState}
+    followWindowsValue := {Value: FollowWindowsAccessibility ? 1 : 0}
+    reduceMotionBox := {Value: settings.SavedReduceMotion}
+
+    AddStyledButton(settings, V016S(32), V016S(387) + copyExtra, V016S(214), V016S(30), "Preview Changes", ApplyV016LauncherSettings.Bind(settings, scaleList, textList, readabilityValue, reduceMotionBox, followWindowsValue))
+    AddStyledButton(settings, V016S(266), V016S(387) + copyExtra, V016S(214), V016S(30), "Reset Changes", ResetLauncherSettingsV016.Bind(settings, scaleList, textList, readability, readabilityValue, reduceMotionBox, followWindowsValue))
+    AddStyledButton(settings, V016S(32), V016S(435) + copyExtra, V016S(214), V016S(30), "Launcher Data", OpenAppDataSettingsV016.Bind(settings))
+    AddStyledButton(settings, V016S(266), V016S(435) + copyExtra, V016S(214), V016S(30), "TES3MP Setup", OpenClientSelectionSettings)
+    ; Restore the original full-width Close Settings button exactly as it
+    ; appeared before the desktop-shortcut button divided this row.
+    AddStyledButton(settings, V016S(32), V016S(483) + copyExtra, V016S(448), V016S(30),
+        "Close Settings", CloseLauncherSettingsV016.Bind(settings))
+
+    ; Group the existing native controls in construction order. The only
+    ; non-content control is the shared parchment Picture.
+    mainRows := []
+    for control in settings
+        if control != settings.Parchment
+            mainRows.Push(control)
+    copyExtra += ApplyV016MeasuredRows([[mainRows[1]], [mainRows[2], mainRows[3]],
+        [mainRows[4]], [mainRows[5], mainRows[6]], [mainRows[7]],
+        [mainRows[8]], [mainRows[9]], [mainRows[10]],
+        [mainRows[11], mainRows[12]], [mainRows[13], mainRows[14]], [mainRows[15]]], true)
+    return {Rows: mainRows, Extra: copyExtra}
+}
+
 OpenLauncherSettingsV016(*)
 {
     global LauncherGui, LauncherRequestedScale, LauncherScaleMode, AccessibilityTextSize, FollowWindowsAccessibility, LauncherMorrowindFont, DataFile
@@ -272,67 +510,8 @@ OpenLauncherSettingsV016(*)
         settings.Parchment := settings.Add("Picture", "x" V016S(-12) " y" V016S(-20) " w" V016S(544) " h" V016S(650), A_ScriptDir "\\assets\\controls\\scroll-panel.png")
         settings.ParchmentExtra := 0
 
-        SetAccessibleTextFont(settings, "s" V016Font(19) " Norm c241408", LauncherMorrowindFont)
-        settings.Add("Text", "x" V016S(70) " y" V016S(121) " w" V016S(370) " h" V016S(34) " Center BackgroundTrans", "Launcher Settings")
-
-        SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherMorrowindFont)
-        settings.Add("Text", "x" V016S(32) " y" V016S(169) " w" V016S(145) " h" V016S(24) " BackgroundTrans", "Launcher size")
-        ; Native dropdowns cannot display the proprietary bitmap face directly.
-        ; Keep their interactive chrome native, but use a neutral system font so
-        ; they no longer inherit the old Georgia/MysticCards approximation.
-        SetAccessibleTextFont(settings, "s" V016Font(12) " Norm c241408", LauncherMorrowindFont)
-        choices := ["Automatic (Recommended)", "50%", "60%", "70%", "80%", "90%", "100%"]
-        choice := LauncherScaleMode = "Auto" ? 1 : ScaleChoiceIndex(LauncherRequestedScale) + 1
-        scaleList := settings.Add("DropDownList", "x" V016S(184) " y" V016S(164) " w" V016S(296) " Choose" choice, choices)
-        SetAccessibleTextFont(settings, "s" V016Font(11) " Norm c382314", LauncherMorrowindFont)
-        copyExtra := AddV016SettingsCopy(settings, 32, V016S(196), 448, 40,
-            "Automatic scaling is recommended. tes3np stays at full size when possible and shrinks only when needed.")
-
-        SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherMorrowindFont)
-        settings.Add("Text", "x" V016S(32) " y" (V016S(242) + copyExtra) " w" V016S(145) " h" V016S(24) " BackgroundTrans", "Interface text")
-        SetAccessibleTextFont(settings, "s" V016Font(12) " Norm c241408", LauncherMorrowindFont)
-        textChoices := ["Normal", "Large", "Extra Large"]
-        textChoice := AccessibilityTextSize = "Large" ? 2 : AccessibilityTextSize = "Extra Large" ? 3 : 1
-        textList := settings.Add("DropDownList", "x" V016S(184) " y" (V016S(237) + copyExtra) " w" V016S(296) " Choose" textChoice, textChoices)
-        SetAccessibleTextFont(settings, "s" V016Font(11) " Norm c382314", LauncherMorrowindFont)
-        copyExtra += AddV016SettingsCopy(settings, 32, V016S(269) + copyExtra, 448, 30,
-            "Choose how big or small the launcher interface is for you.")
-
-        ; The game preference takes effect on the next character launch; it is
-        ; independent of the reversible launcher display preview.
-        copyExtra += AddV016AutoMaximizeOption(settings, V016S(305) + copyExtra, GameAutoMaximizeEnabled())
-
-        SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherMorrowindFont)
-        readabilityPrefix := V016ReadabilityState ? "☑" : "■"
-        readability := settings.Add("Text", "x" V016S(32) " y" (V016S(305) + copyExtra) " w" V016S(448) " h" V016S(32) " +0x100 BackgroundTrans", readabilityPrefix "  Enhanced readability")
-        readability.OnEvent("Click", ToggleV016ReadabilityControl.Bind(readability))
-        settings.ReadabilityControl := readability
-        SetAccessibleTextFont(settings, "s" V016Font(11) " Norm c382314", LauncherMorrowindFont)
-        copyExtra += AddV016SettingsCopy(settings, 70, V016S(341) + copyExtra, 410, 42,
-            "Improves readability by providing stronger contrast and brighter button text.")
-        readabilityValue := {Value: V016ReadabilityState}
-        followWindowsValue := {Value: FollowWindowsAccessibility ? 1 : 0}
-        reduceMotionBox := {Value: settings.SavedReduceMotion}
-
-        AddStyledButton(settings, V016S(32), V016S(387) + copyExtra, V016S(214), V016S(30), "Preview Changes", ApplyV016LauncherSettings.Bind(settings, scaleList, textList, readabilityValue, reduceMotionBox, followWindowsValue))
-        AddStyledButton(settings, V016S(266), V016S(387) + copyExtra, V016S(214), V016S(30), "Reset Changes", ResetLauncherSettingsV016.Bind(settings, scaleList, textList, readability, readabilityValue, reduceMotionBox, followWindowsValue))
-        AddStyledButton(settings, V016S(32), V016S(435) + copyExtra, V016S(214), V016S(30), "Launcher Data", OpenAppDataSettingsV016.Bind(settings))
-        AddStyledButton(settings, V016S(266), V016S(435) + copyExtra, V016S(214), V016S(30), "TES3MP Setup", OpenClientSelectionSettings)
-        ; Restore the original full-width Close Settings button exactly as it
-        ; appeared before the desktop-shortcut button divided this row.
-        AddStyledButton(settings, V016S(32), V016S(483) + copyExtra, V016S(448), V016S(30),
-            "Close Settings", CloseLauncherSettingsV016.Bind(settings))
-
-        ; Group the existing native controls in construction order. The only
-        ; non-content control is the shared parchment Picture.
-        mainRows := []
-        for control in settings
-            if control != settings.Parchment
-                mainRows.Push(control)
-        copyExtra += ApplyV016MeasuredRows([[mainRows[1]], [mainRows[2], mainRows[3]],
-            [mainRows[4]], [mainRows[5], mainRows[6]], [mainRows[7]],
-            [mainRows[8]], [mainRows[9]], [mainRows[10]],
-            [mainRows[11], mainRows[12]], [mainRows[13], mainRows[14]], [mainRows[15]]])
+        layout := BuildV016MainSettingsRows(settings)
+        copyExtra := layout.Extra
         GrowV016SettingsParchment(settings, copyExtra)
         ; Use the measured height, including wrapped text and accessibility
         ; reflow, before showing the parchment on a smaller monitor.
@@ -365,7 +544,10 @@ OpenLauncherSettingsV016(*)
     staged := SetPageCompositorCloak(settings, true)
     try
     {
-        settings.Show("Hide w" V016S(512) " h" (V016S(590) + settings.ParchmentExtra))
+        if V016S(590) + settings.ParchmentExtra > V016SettingsWorkHeight()
+            ShowV016SettingsViewport(settings, "Hide")
+        else
+            settings.Show("Hide w" V016S(512) " h" (V016S(590) + settings.ParchmentExtra))
         ; Anchor after sizing, while still DWM-cloaked, to the actual current
         ; launcher HWND instead of Windows' stale/default page position.
         PositionOwnedMenuAtParent(settings, LauncherGui)
@@ -554,6 +736,7 @@ OpenAppDataSettingsV016(settings, *)
     BeginInterfaceUpdate(settings, "Opening Launcher Data...", false)
     try
     {
+    SetV016SettingsScroll(settings)
     ; Create the second view once. A return visit simply toggles visibility.
     if V016SettingsDataControls.Length = 0
     {
@@ -561,7 +744,12 @@ OpenAppDataSettingsV016(settings, *)
         V016SettingsDataControls := layout.Rows
         copyExtra := layout.Extra
         if GrowV016SettingsParchment(settings, copyExtra)
-            settings.Show("NA h" (V016S(590) + settings.ParchmentExtra))
+        {
+            if settings.HasOwnProp("V016ScrollLimit") || V016S(590) + settings.ParchmentExtra > V016SettingsWorkHeight()
+                ShowV016SettingsViewport(settings, "NA")
+            else
+                settings.Show("NA h" (V016S(590) + settings.ParchmentExtra))
+        }
     }
     ; Hide only the main view; keep the shared parchment picture visible.
     V016SettingsDataActive := true
@@ -583,6 +771,7 @@ CloseLauncherDataV016(settings, *)
     BeginInterfaceUpdate(settings, "Returning to Launcher Settings...", false)
     try
     {
+    SetV016SettingsScroll(settings)
     for control in V016SettingsDataControls
         SetBookControlVisible(control, false)
     for index, control in V016SettingsMainControls
