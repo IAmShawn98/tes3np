@@ -284,6 +284,26 @@ internal sealed partial class GameChatWindow
                     button = "none", buttons = 0, pointerType = "mouse" }))
                 .WaitAsync(TimeSpan.FromSeconds(3));
             hoverDispatched = true;
+
+            // A native enter at one coordinate is not always followed by a
+            // mousemove. Give Discord a distinct in-message motion, using a
+            // freshly hit-tested point instead of repeating the first location.
+            await Task.Delay(100);
+            if (IsDisposed || !IsPickerWindowActive() ||
+                (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))) return;
+            result = await RunServerUpdateAction(core, new("picker-hover-next", postId));
+            if (IsDisposed || !IsPickerWindowActive() ||
+                (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source)) ||
+                result.Length == 0 || result[0] != '{') return;
+            var next = JsonSerializer.Deserialize<PickerHoverPoint>(result);
+            if (next is not { IsValid: true } || next.ViewWidth != point.ViewWidth ||
+                next.ViewHeight != point.ViewHeight ||
+                Math.Abs(next.X - point.X) + Math.Abs(next.Y - point.Y) < 8) return;
+            await core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",
+                JsonSerializer.Serialize(new { type = "mouseMoved", x = next.X, y = next.Y,
+                    button = "none", buttons = 0, pointerType = "mouse" }))
+                .WaitAsync(TimeSpan.FromSeconds(3));
+            lastHoverPoint = next;
         }
 
         async Task CapturePickerProbe(CoreWebView2 core, int attempt)

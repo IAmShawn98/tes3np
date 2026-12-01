@@ -104,7 +104,7 @@
   // establish that the message component received an enter event.
   const hoverTraceKey = '__tes3npPickerHoverTrace';
   const hoverEvents = ['pointerover', 'pointerenter', 'pointermove', 'mouseover', 'mouseenter', 'mousemove'];
-  function beginPickerHoverTrace(row) {
+  function beginPickerHoverTrace(row, point) {
     window[hoverTraceKey]?.stop();
     const counts = new Array(hoverEvents.length + 2).fill(0);
     const message = row.querySelector('[class^="message_"], [class*=" message_"]') ?? row;
@@ -121,8 +121,29 @@
       for (const type of hoverEvents) document.removeEventListener(type, observe, true);
     }
     for (const type of hoverEvents) document.addEventListener(type, observe, true);
-    window[hoverTraceKey] = { row, counts, stop };
+    window[hoverTraceKey] = { row, point, counts, stop };
     window.setTimeout(stop, 3000);
+  }
+
+  // The first native move may produce only enter events. Resolve a second
+  // distinct point without scrolling or resetting the trace; re-hit-test
+  // against the same row after the first move has had time to render.
+  function pickerHoverNext(row) {
+    const trace = window[hoverTraceKey];
+    if (trace?.row !== row) return null;
+    const point = trace.point;
+    if (point.ViewWidth !== window.innerWidth || point.ViewHeight !== window.innerHeight) return null;
+    const message = row.querySelector('[class^="message_"], [class*=" message_"]') ?? row;
+    const bounds = message.getBoundingClientRect();
+    for (const [dx, dy] of [[16, 0], [-16, 0], [0, 16], [0, -16], [8, 8], [-8, 8]]) {
+      const x = point.X + dx, y = point.Y + dy;
+      if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight ||
+          x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) continue;
+      const hit = document.elementFromPoint(x, y);
+      if (hit && row.contains(hit))
+        return { X: x, Y: y, ViewWidth: window.innerWidth, ViewHeight: window.innerHeight };
+    }
+    return null;
   }
 
   // Read-only failure evidence: fixed numeric fields, no message text, labels,
@@ -191,9 +212,10 @@
     if (request.Kind === 'picker-probe') return pickerProbe(row);
     if (request.Kind === 'picker-hover') {
       const point = pickerHoverPoint(row);
-      if (point) beginPickerHoverTrace(row);
+      if (point) beginPickerHoverTrace(row, point);
       return point;
     }
+    if (request.Kind === 'picker-hover-next') return pickerHoverNext(row);
     if (request.Kind === 'picker')
       return clickAddReaction(row) ? 'clicked' : 'unavailable';
     return 'unavailable';

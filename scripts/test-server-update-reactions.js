@@ -8,7 +8,7 @@ const script = new vm.Script(code);
 function fixture({ inline = true, other = false, disabled = false, ariaDisabled = false,
   hidden = false, covered = false, nonbutton = false, offscreen = false,
   longPost = false } = {}) {
-  let clicks = 0, scrolls = 0, toolbarMounted = inline, alignment;
+  let clicks = 0, scrolls = 0, toolbarMounted = inline, alignment, nextBlocked = false;
   const listeners = new Map();
   const scrollport = { scrollHeight: 2400, clientHeight: 300, scrollTop: 500 };
   const body = {
@@ -57,7 +57,7 @@ function fixture({ inline = true, other = false, disabled = false, ariaDisabled 
     removeEventListener(type, fn) { if (listeners.get(type) === fn) listeners.delete(type); },
     querySelector() { return { querySelectorAll() { return [row]; } }; },
     elementFromPoint(x, y) {
-      if (covered) return {};
+      if (covered || nextBlocked) return {};
       const bounds = button.getBoundingClientRect();
       return x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom ? button : body;
     }
@@ -70,6 +70,7 @@ function fixture({ inline = true, other = false, disabled = false, ariaDisabled 
   return {
     call(kind, id = '123') { return run({ Kind: kind, Id: id }); },
     mountToolbar() { toolbarMounted = true; },
+    blockNext() { nextBlocked = true; },
     event(type, trusted = true, target = 'body') {
       listeners.get(type)?.({ type, isTrusted: trusted, target: target === 'row' ? row : target === 'other' ? {} : body });
     },
@@ -91,6 +92,8 @@ assert.equal(test.call('picker'), 'unavailable');
 const point = test.call('picker-hover');
 assert.deepEqual({ ...point }, { X: 155, Y: 54, ViewWidth: 400, ViewHeight: 300 });
 assert.equal(test.scrolls, 1);
+assert.deepEqual({ ...test.call('picker-hover-next') }, { X: 171, Y: 54, ViewWidth: 400, ViewHeight: 300 });
+assert.equal(test.scrolls, 1);
 assert.equal(test.clicks, 0);
 test.mountToolbar();
 assert.equal(test.call('picker'), 'clicked');
@@ -103,6 +106,8 @@ assert.equal(test.call('picker'), 'unavailable');
 assert.deepEqual({ ...test.call('picker-hover') }, { X: 155, Y: 72, ViewWidth: 400, ViewHeight: 300 });
 assert.equal(test.alignment, 'start');
 assert.equal(test.scrollTop, 452);
+assert.deepEqual({ ...test.call('picker-hover-next') }, { X: 171, Y: 72, ViewWidth: 400, ViewHeight: 300 });
+assert.equal(test.scrolls, 1);
 assert.equal(test.clicks, 0);
 test.mountToolbar();
 assert.equal(test.call('picker'), 'clicked');
@@ -167,4 +172,16 @@ assert.equal(test.call('picker-probe')[26], 0);
 test = fixture({ other: true });
 assert.equal(test.call('picker-probe')[22], 1);
 assert.equal(test.clicks, 0);
-console.log('PASS: reaction discovery, bounded diagnostic probes and trusted hover event counts');
+test = fixture({ inline: false });
+assert.equal(test.call('picker-hover-next'), null);
+test.call('picker-hover');
+test.event('pointerenter', true, 'row');
+const next = test.call('picker-hover-next');
+assert.equal(next.X, 171);
+assert.equal(test.call('picker-probe')[27], 1, 'second point preserves trace');
+assert.equal(test.call('picker-hover-next', '456'), 'missing');
+test.blockNext();
+assert.equal(test.call('picker-hover-next'), null);
+assert.equal(test.scrolls, 1);
+assert.equal(test.clicks, 0);
+console.log('PASS: reaction discovery, distinct hit-tested hover points, and trusted event counters');
