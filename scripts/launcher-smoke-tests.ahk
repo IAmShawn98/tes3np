@@ -1501,6 +1501,48 @@ CheckMeasuredV016SettingsCopy()
     }
 }
 
+CheckV016AutoMaximizeOption()
+{
+    global AccessibilityTextSize, V016SettingsScale
+    previousMode := AccessibilityTextSize, previousScale := V016SettingsScale
+    try
+    {
+        for scale in [0.5, 0.7, 1.0]
+        {
+            V016SettingsScale := scale
+            for mode in ["Normal", "Large", "Extra Large"]
+            {
+                AccessibilityTextSize := mode
+                for enabled in [false, true]
+                {
+                    panel := CreateAccessibleLayoutGui()
+                    try
+                    {
+                        y := V016S(305)
+                        occupied := AddV016AutoMaximizeOption(panel, y, enabled)
+                        control := 0
+                        for item in panel
+                            control := item
+                        if !IsObject(control) || control.Text != V016CheckLabel(enabled, "Auto-maximize game on launch")
+                            throw Error("Game maximize option lost its saved state.")
+                        control.GetPos(&x, &top, &width, &height)
+                        needed := MeasureAccessibleWrappedText(control, control.Text, Max(1, width - V016S(4))) + V016S(4)
+                        if x != V016S(32) || top != y || width != V016S(448)
+                            || height < needed || occupied != height + V016S(4)
+                            throw Error("Game maximize option does not fit its measured row.")
+                    }
+                    finally panel.Destroy()
+                }
+            }
+        }
+    }
+    finally
+    {
+        AccessibilityTextSize := previousMode
+        V016SettingsScale := previousScale
+    }
+}
+
 ; Check the ACTUAL Macro Book empty-state mover with real GDI fonts.
 ; This fixture never creates/imports/runs a macro or changes launcher data.
 CheckMeasuredEmptyMacroBook()
@@ -2750,6 +2792,7 @@ CheckInterfaceTextAccessibility()
     CheckMeasuredAccessibleBookPreflight()
     try FileAppend("CHECK: CheckMeasuredV016SettingsCopy (DPI=" A_ScreenDPI ")" Chr(10), "*")
     CheckMeasuredV016SettingsCopy()
+    CheckV016AutoMaximizeOption()
     try FileAppend("CHECK: CheckMeasuredV016ActionRows (DPI=" A_ScreenDPI ")" Chr(10), "*")
     CheckMeasuredV016ActionRows()
     CheckV016DiagnosticsSpacing()

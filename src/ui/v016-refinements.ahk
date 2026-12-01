@@ -148,7 +148,7 @@ GrowV016SettingsParchment(settings, extra)
     return true
 }
 
-GetV016SettingsFitScale()
+GetV016SettingsFitScale(requiredHeight := 626)
 {
     global LauncherGui
     ; Match the active launcher percentage, bounded by owner work-area fit.
@@ -159,7 +159,7 @@ GetV016SettingsFitScale()
     MonitorGetWorkArea(monitor, &left, &top, &right, &bottom)
     dpi := A_ScreenDPI / 96
     fit := Min(1.0, (right - left - 24) / (512 * dpi),
-        (bottom - top - 24) / (590 * dpi))
+        (bottom - top - 24) / (requiredHeight * dpi))
     return Max(0.1, Min(GetOwnedMenuScale(), fit))
 }
 
@@ -258,76 +258,93 @@ OpenLauncherSettingsV016(*)
     ; Match the existing launcher scale, with the monitor as an upper bound.
     V016SettingsScale := GetV016SettingsFitScale()
 
-    settings := CreateAccessibleLayoutGui("+Owner" LauncherGui.Hwnd " -Caption -Border -MinimizeBox -MaximizeBox +ToolWindow", "tes3np — Launcher Settings")
-    settings.MarginX := 0, settings.MarginY := 0
-    settings.BackColor := "010101"
-    settings.MenuButtonScale := V016SettingsScale
-    settings.SavedReadability := IniRead(DataFile, "Accessibility", "EnhancedReadability", "0") = "1" ? 1 : 0
-    settings.SavedReduceMotion := IniRead(DataFile, "Accessibility", "ReduceMotion", "0") = "1" ? 1 : 0
-    V016ReadabilityState := settings.SavedReadability
-    V016FollowWindowsState := FollowWindowsAccessibility ? 1 : 0
+    Loop 5
+    {
+        settings := CreateAccessibleLayoutGui("+Owner" LauncherGui.Hwnd " -Caption -Border -MinimizeBox -MaximizeBox +ToolWindow", "tes3np — Launcher Settings")
+        settings.MarginX := 0, settings.MarginY := 0
+        settings.BackColor := "010101"
+        settings.MenuButtonScale := V016SettingsScale
+        settings.SavedReadability := IniRead(DataFile, "Accessibility", "EnhancedReadability", "0") = "1" ? 1 : 0
+        settings.SavedReduceMotion := IniRead(DataFile, "Accessibility", "ReduceMotion", "0") = "1" ? 1 : 0
+        V016ReadabilityState := settings.SavedReadability
+        V016FollowWindowsState := FollowWindowsAccessibility ? 1 : 0
 
-    settings.Parchment := settings.Add("Picture", "x" V016S(-12) " y" V016S(-20) " w" V016S(544) " h" V016S(650), A_ScriptDir "\\assets\\controls\\scroll-panel.png")
-    settings.ParchmentExtra := 0
+        settings.Parchment := settings.Add("Picture", "x" V016S(-12) " y" V016S(-20) " w" V016S(544) " h" V016S(650), A_ScriptDir "\\assets\\controls\\scroll-panel.png")
+        settings.ParchmentExtra := 0
 
-    SetAccessibleTextFont(settings, "s" V016Font(19) " Norm c241408", LauncherMorrowindFont)
-    settings.Add("Text", "x" V016S(70) " y" V016S(121) " w" V016S(370) " h" V016S(34) " Center BackgroundTrans", "Launcher Settings")
+        SetAccessibleTextFont(settings, "s" V016Font(19) " Norm c241408", LauncherMorrowindFont)
+        settings.Add("Text", "x" V016S(70) " y" V016S(121) " w" V016S(370) " h" V016S(34) " Center BackgroundTrans", "Launcher Settings")
 
-    SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherMorrowindFont)
-    settings.Add("Text", "x" V016S(32) " y" V016S(169) " w" V016S(145) " h" V016S(24) " BackgroundTrans", "Launcher size")
-    ; Native dropdowns cannot display the proprietary bitmap face directly.
-    ; Keep their interactive chrome native, but use a neutral system font so
-    ; they no longer inherit the old Georgia/MysticCards approximation.
-    SetAccessibleTextFont(settings, "s" V016Font(12) " Norm c241408", LauncherMorrowindFont)
-    choices := ["Automatic (Recommended)", "50%", "60%", "70%", "80%", "90%", "100%"]
-    choice := LauncherScaleMode = "Auto" ? 1 : ScaleChoiceIndex(LauncherRequestedScale) + 1
-    scaleList := settings.Add("DropDownList", "x" V016S(184) " y" V016S(164) " w" V016S(296) " Choose" choice, choices)
-    SetAccessibleTextFont(settings, "s" V016Font(11) " Norm c382314", LauncherMorrowindFont)
-    copyExtra := AddV016SettingsCopy(settings, 32, V016S(196), 448, 40,
-        "Automatic scaling is recommended. tes3np stays at full size when possible and shrinks only when needed.")
+        SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherMorrowindFont)
+        settings.Add("Text", "x" V016S(32) " y" V016S(169) " w" V016S(145) " h" V016S(24) " BackgroundTrans", "Launcher size")
+        ; Native dropdowns cannot display the proprietary bitmap face directly.
+        ; Keep their interactive chrome native, but use a neutral system font so
+        ; they no longer inherit the old Georgia/MysticCards approximation.
+        SetAccessibleTextFont(settings, "s" V016Font(12) " Norm c241408", LauncherMorrowindFont)
+        choices := ["Automatic (Recommended)", "50%", "60%", "70%", "80%", "90%", "100%"]
+        choice := LauncherScaleMode = "Auto" ? 1 : ScaleChoiceIndex(LauncherRequestedScale) + 1
+        scaleList := settings.Add("DropDownList", "x" V016S(184) " y" V016S(164) " w" V016S(296) " Choose" choice, choices)
+        SetAccessibleTextFont(settings, "s" V016Font(11) " Norm c382314", LauncherMorrowindFont)
+        copyExtra := AddV016SettingsCopy(settings, 32, V016S(196), 448, 40,
+            "Automatic scaling is recommended. tes3np stays at full size when possible and shrinks only when needed.")
 
-    SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherMorrowindFont)
-    settings.Add("Text", "x" V016S(32) " y" (V016S(242) + copyExtra) " w" V016S(145) " h" V016S(24) " BackgroundTrans", "Interface text")
-    SetAccessibleTextFont(settings, "s" V016Font(12) " Norm c241408", LauncherMorrowindFont)
-    textChoices := ["Normal", "Large", "Extra Large"]
-    textChoice := AccessibilityTextSize = "Large" ? 2 : AccessibilityTextSize = "Extra Large" ? 3 : 1
-    textList := settings.Add("DropDownList", "x" V016S(184) " y" (V016S(237) + copyExtra) " w" V016S(296) " Choose" textChoice, textChoices)
-    SetAccessibleTextFont(settings, "s" V016Font(11) " Norm c382314", LauncherMorrowindFont)
-    copyExtra += AddV016SettingsCopy(settings, 32, V016S(269) + copyExtra, 448, 30,
-        "Choose how big or small the launcher interface is for you.")
+        SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherMorrowindFont)
+        settings.Add("Text", "x" V016S(32) " y" (V016S(242) + copyExtra) " w" V016S(145) " h" V016S(24) " BackgroundTrans", "Interface text")
+        SetAccessibleTextFont(settings, "s" V016Font(12) " Norm c241408", LauncherMorrowindFont)
+        textChoices := ["Normal", "Large", "Extra Large"]
+        textChoice := AccessibilityTextSize = "Large" ? 2 : AccessibilityTextSize = "Extra Large" ? 3 : 1
+        textList := settings.Add("DropDownList", "x" V016S(184) " y" (V016S(237) + copyExtra) " w" V016S(296) " Choose" textChoice, textChoices)
+        SetAccessibleTextFont(settings, "s" V016Font(11) " Norm c382314", LauncherMorrowindFont)
+        copyExtra += AddV016SettingsCopy(settings, 32, V016S(269) + copyExtra, 448, 30,
+            "Choose how big or small the launcher interface is for you.")
 
-    SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherMorrowindFont)
-    readabilityPrefix := V016ReadabilityState ? "☑" : "■"
-    readability := settings.Add("Text", "x" V016S(32) " y" (V016S(305) + copyExtra) " w" V016S(448) " h" V016S(32) " +0x100 BackgroundTrans", readabilityPrefix "  Enhanced readability")
-    readability.OnEvent("Click", ToggleV016ReadabilityControl.Bind(readability))
-    settings.ReadabilityControl := readability
-    SetAccessibleTextFont(settings, "s" V016Font(11) " Norm c382314", LauncherMorrowindFont)
-    copyExtra += AddV016SettingsCopy(settings, 70, V016S(335) + copyExtra, 410, 42,
-        "Improves readability by providing stronger contrast and brighter button text.")
-    readabilityValue := {Value: V016ReadabilityState}
-    followWindowsValue := {Value: FollowWindowsAccessibility ? 1 : 0}
-    reduceMotionBox := {Value: settings.SavedReduceMotion}
+        ; The game preference takes effect on the next character launch; it is
+        ; independent of the reversible launcher display preview.
+        copyExtra += AddV016AutoMaximizeOption(settings, V016S(305) + copyExtra, GameAutoMaximizeEnabled())
 
-    AddStyledButton(settings, V016S(32), V016S(387) + copyExtra, V016S(214), V016S(30), "Preview Changes", ApplyV016LauncherSettings.Bind(settings, scaleList, textList, readabilityValue, reduceMotionBox, followWindowsValue))
-    AddStyledButton(settings, V016S(266), V016S(387) + copyExtra, V016S(214), V016S(30), "Reset Changes", ResetLauncherSettingsV016.Bind(settings, scaleList, textList, readability, readabilityValue, reduceMotionBox, followWindowsValue))
-    AddStyledButton(settings, V016S(32), V016S(435) + copyExtra, V016S(214), V016S(30), "Launcher Data", OpenAppDataSettingsV016.Bind(settings))
-    AddStyledButton(settings, V016S(266), V016S(435) + copyExtra, V016S(214), V016S(30), "TES3MP Setup", OpenClientSelectionSettings)
-    ; Restore the original full-width Close Settings button exactly as it
-    ; appeared before the desktop-shortcut button divided this row.
-    AddStyledButton(settings, V016S(32), V016S(483) + copyExtra, V016S(448), V016S(30),
-        "Close Settings", CloseLauncherSettingsV016.Bind(settings))
+        SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherMorrowindFont)
+        readabilityPrefix := V016ReadabilityState ? "☑" : "■"
+        readability := settings.Add("Text", "x" V016S(32) " y" (V016S(305) + copyExtra) " w" V016S(448) " h" V016S(32) " +0x100 BackgroundTrans", readabilityPrefix "  Enhanced readability")
+        readability.OnEvent("Click", ToggleV016ReadabilityControl.Bind(readability))
+        settings.ReadabilityControl := readability
+        SetAccessibleTextFont(settings, "s" V016Font(11) " Norm c382314", LauncherMorrowindFont)
+        copyExtra += AddV016SettingsCopy(settings, 70, V016S(341) + copyExtra, 410, 42,
+            "Improves readability by providing stronger contrast and brighter button text.")
+        readabilityValue := {Value: V016ReadabilityState}
+        followWindowsValue := {Value: FollowWindowsAccessibility ? 1 : 0}
+        reduceMotionBox := {Value: settings.SavedReduceMotion}
 
-    ; Group the existing native controls in construction order. The only
-    ; non-content control is the shared parchment Picture.
-    mainRows := []
-    for control in settings
-        if control != settings.Parchment
-            mainRows.Push(control)
-    copyExtra += ApplyV016MeasuredRows([[mainRows[1]], [mainRows[2], mainRows[3]],
-        [mainRows[4]], [mainRows[5], mainRows[6]], [mainRows[7]],
-        [mainRows[8]], [mainRows[9]], [mainRows[10], mainRows[11]],
-        [mainRows[12], mainRows[13]], [mainRows[14]]])
-    GrowV016SettingsParchment(settings, copyExtra)
+        AddStyledButton(settings, V016S(32), V016S(387) + copyExtra, V016S(214), V016S(30), "Preview Changes", ApplyV016LauncherSettings.Bind(settings, scaleList, textList, readabilityValue, reduceMotionBox, followWindowsValue))
+        AddStyledButton(settings, V016S(266), V016S(387) + copyExtra, V016S(214), V016S(30), "Reset Changes", ResetLauncherSettingsV016.Bind(settings, scaleList, textList, readability, readabilityValue, reduceMotionBox, followWindowsValue))
+        AddStyledButton(settings, V016S(32), V016S(435) + copyExtra, V016S(214), V016S(30), "Launcher Data", OpenAppDataSettingsV016.Bind(settings))
+        AddStyledButton(settings, V016S(266), V016S(435) + copyExtra, V016S(214), V016S(30), "TES3MP Setup", OpenClientSelectionSettings)
+        ; Restore the original full-width Close Settings button exactly as it
+        ; appeared before the desktop-shortcut button divided this row.
+        AddStyledButton(settings, V016S(32), V016S(483) + copyExtra, V016S(448), V016S(30),
+            "Close Settings", CloseLauncherSettingsV016.Bind(settings))
+
+        ; Group the existing native controls in construction order. The only
+        ; non-content control is the shared parchment Picture.
+        mainRows := []
+        for control in settings
+            if control != settings.Parchment
+                mainRows.Push(control)
+        copyExtra += ApplyV016MeasuredRows([[mainRows[1]], [mainRows[2], mainRows[3]],
+            [mainRows[4]], [mainRows[5], mainRows[6]], [mainRows[7]],
+            [mainRows[8]], [mainRows[9]], [mainRows[10]],
+            [mainRows[11], mainRows[12]], [mainRows[13], mainRows[14]], [mainRows[15]]])
+        GrowV016SettingsParchment(settings, copyExtra)
+        ; Use the measured height, including wrapped text and accessibility
+        ; reflow, before showing the parchment on a smaller monitor.
+        requiredHeight := (V016S(590) + settings.ParchmentExtra + 4) / V016SettingsScale
+        fittedScale := GetV016SettingsFitScale(requiredHeight)
+        if A_Index = 5 || fittedScale >= V016SettingsScale - 0.001
+            break
+        for control in settings
+            UnregisterThemedControl(control)
+        settings.Destroy()
+        V016SettingsScale := fittedScale
+    }
 
     ; Keep both parchment views in the same GUI. The common backdrop is never
     ; destroyed, and all data controls are created only once per settings window.
@@ -420,6 +437,35 @@ CloseLauncherSettingsV016(settings, *)
 V016CheckLabel(state, label)
 {
     return (state ? "☑" : "■") "  " label
+}
+
+AddV016AutoMaximizeOption(settings, y, enabled)
+{
+    SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherThemeFont())
+    caption := V016CheckLabel(enabled, "Auto-maximize game on launch")
+    width := V016S(448)
+    control := settings.Add("Text", "x" V016S(32) " y" y " w" width " +0x100 +Wrap BackgroundTrans", caption)
+    availableWidth := Max(1, width - V016S(4))
+    height := Max(V016S(32),
+        MeasureAccessibleWrappedText(control, V016CheckLabel(true, "Auto-maximize game on launch"), availableWidth) + V016S(4),
+        MeasureAccessibleWrappedText(control, V016CheckLabel(false, "Auto-maximize game on launch"), availableWidth) + V016S(4))
+    control.Move(, , , height)
+    control.OnEvent("Click", ToggleV016AutoMaximizeControl)
+    return height + V016S(4)
+}
+
+ToggleV016AutoMaximizeControl(control, *)
+{
+    global DataFile
+    enabled := !GameAutoMaximizeEnabled()
+    try
+        IniWrite(enabled ? "1" : "0", DataFile, "Launch", "AutoMaximizeGame")
+    catch
+    {
+        MsgBox("Could not save the game window preference.", "tes3np — Launcher Settings", "Icon!")
+        return
+    }
+    control.Text := V016CheckLabel(enabled, "Auto-maximize game on launch")
 }
 
 ToggleV016ReadabilityControl(control, *)
@@ -779,7 +825,6 @@ OpenClientSelectionSettings(*)
     ; launcher. A compact card is sized from its actual visible actions.
     ownerHwnd := V016SettingsGuiHwnd && DllCall("IsWindow", "Ptr", V016SettingsGuiHwnd) ? V016SettingsGuiHwnd : LauncherGui.Hwnd
     initialHeight := saved ? 460 : 412
-    initialHeight += 48
     menu := CreateGoldNativePrompt(ownerHwnd, "tes3np — TES3MP Setup", 680, initialHeight)
     SetAccessibleTextFont(menu, "s17 Bold cC5A45C", LauncherThemeFont())
     heading := menu.Add("Text", "x30 y25 w620 BackgroundTrans +Wrap", "TES3MP Setup")
@@ -793,7 +838,7 @@ OpenClientSelectionSettings(*)
     SetAccessibleTextFont(menu, "s10 Norm cEDE1C9", LauncherThemeFont())
     details := menu.Add("Text", "x30 y" detailsY " w620 BackgroundTrans +Wrap",
         "Choose which copy of TES3MP opens when you launch the game. "
-        . "TES3NP comes with a setup that's ready to play. Auto-maximize opens characters in a bordered window. Turn it off to use your own video settings.")
+        . "TES3NP comes with a setup that's ready to play.")
     textOffset := FitGameClientPromptCopyV016(menu, details, detailsY, 190)
     customize := AddStyledButton(menu, 30, 190 + textOffset, 620, 40, "Choose a Custom EXE", (*) => ConfigureCustomClientV016(menu))
     reactivate := AddStyledButton(menu, 30, 238 + textOffset, 620, 40, "Use Custom Setup", (*) => ActivateSavedCustomClientV016(menu))
@@ -805,11 +850,9 @@ OpenClientSelectionSettings(*)
     statusY := (saved ? 339 : 291) + textOffset
     statusLabel := menu.Add("Text", "x30 y" statusY " w620 h48 BackgroundTrans +Wrap", "")
     closeY := (saved ? 399 : 351) + textOffset
-    maximize := AddStyledButton(menu, 30, closeY, 620, 38, GameAutoMaximizeCaptionV016(), ToggleGameAutoMaximizeV016.Bind(menu))
-    closeY += 48
     close := AddStyledButton(menu, 231, closeY, 218, 38, "Close", CloseGameClientSettingsV016.Bind(menu))
     menu.ClientFeedback := {Active: activeLabel, Status: statusLabel, Reactivate: reactivate,
-        Restore: restore, Maximize: maximize, Close: close, SavedVisible: saved, TextOffset: textOffset}
+        Restore: restore, Close: close, SavedVisible: saved, TextOffset: textOffset}
     menu.OnEvent("Escape", CloseGameClientSettingsV016.Bind(menu))
     menu.OnEvent("Close", CloseGameClientSettingsV016.Bind(menu))
     ShowGoldNativePrompt(menu)
@@ -849,35 +892,14 @@ RefreshGameClientSettingsLayoutV016(menu)
         Round(620 * scale), Round(40 * scale))
     state.Status.Move(Round(30 * scale), Round(((saved ? 339 : 291) + offset) * scale),
         Round(620 * scale), Round(48 * scale))
-    MoveStyledButton(state.Maximize, Round(30 * scale), Round(((saved ? 399 : 351) + offset) * scale),
-        Round(620 * scale), Round(38 * scale))
-    MoveStyledButton(state.Close, Round(231 * scale), Round(((saved ? 399 : 351) + offset + 48) * scale),
+    MoveStyledButton(state.Close, Round(231 * scale), Round(((saved ? 399 : 351) + offset) * scale),
         Round(218 * scale), Round(38 * scale))
-    menu.NativePromptHeight := (saved ? 460 : 412) + offset + 48
+    menu.NativePromptHeight := (saved ? 460 : 412) + offset
     menu.NativePromptBackground.Move(Round(2 * scale), Round(2 * scale),
         Round(676 * scale), Round((menu.NativePromptHeight - 4) * scale))
     ShowCenteredGoldPrompt(menu, menu.NativePromptBackdrop,
         Round(680 * scale), Round(menu.NativePromptHeight * scale))
     DllCall("RedrawWindow", "Ptr", menu.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x0185)
-}
-
-GameAutoMaximizeCaptionV016()
-{
-    return "Auto-maximize game: " (GameAutoMaximizeEnabled() ? "On" : "Off")
-}
-
-ToggleGameAutoMaximizeV016(menu, *)
-{
-    global DataFile
-    enabled := !GameAutoMaximizeEnabled()
-    try
-    {
-        IniWrite(enabled ? "1" : "0", DataFile, "Launch", "AutoMaximizeGame")
-        SetPaintedLabelText(menu.ClientFeedback.Maximize, GameAutoMaximizeCaptionV016())
-        menu.ClientFeedback.Status.Text := "Applies on the next launch after games close."
-    }
-    catch
-        menu.ClientFeedback.Status.Text := "Could not save the game window preference."
 }
 
 RestoreBundledClientV016(menu, *)
