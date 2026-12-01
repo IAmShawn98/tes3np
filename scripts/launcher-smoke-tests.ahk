@@ -5048,6 +5048,16 @@ CheckNativeMacroPanelProtocol()
         if spec.Intro.Heading != "" || spec.Intro.Paragraphs.Length
             return false
         introPath := folder "\panel.ini"
+        if spec.Fields[1].Suffix != ""
+            return false
+        IniWrite("min / 0 = Off", introPath, "Field1", "Suffix")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || spec.Fields[1].Suffix != "min / 0 = Off"
+            return false
+        IniWrite("1234567890123456789012345", introPath, "Field1", "Suffix")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniDelete(introPath, "Field1", "Suffix")
         IniWrite("Instructions", introPath, "Intro", "Heading")
         IniWrite("2", introPath, "Intro", "Paragraphs")
         IniWrite("First paragraph.", introPath, "Intro", "Paragraph1")
@@ -5650,6 +5660,20 @@ CheckNativeMacroInputReadability()
             edit.Value := "3000"
             readOnly := AddNativeMacroPanelEdit(fixtureGui, 150, 34, true)
             readOnly.Value := "A, B"
+            edits := Map(), pickers := Map()
+            nextY := AddNativeMacroBodyField(fixtureGui, {Id: "minutes", Label: "Fishing reboot", Kind: "text", Suffix: "min / 0 = Off"}, 230, 624, edits, pickers)
+            timed := edits["minutes"], suffix := timed.NativeMacroSuffixControl
+            timed.Value := "1440"
+            if nextY <= 230
+                return false
+            narrow := AddNativeMacroPanelEdit(fixtureGui, nextY, 34, false, 120)
+            narrow.Value := "0"
+            narrowHeight := AddNativeMacroFieldSuffix(fixtureGui, narrow, "min / 0 = Off")
+            narrowSuffix := narrow.NativeMacroSuffixControl
+            narrow.GetPos(, &ny, , &nh)
+            narrowSuffix.GetPos(, &nsy, , &nsh)
+            if nsy != ny + nh || narrowHeight != nh + nsh || narrow.Value != "0"
+                return false
             for scale in [1.0, 0.7, 0.5]
             {
                 ScaleOwnedMenuContent(fixtureGui, scale)
@@ -5662,6 +5686,14 @@ CheckNativeMacroInputReadability()
                 if newExtent.Height <= oldExtent.Height || newExtent.Width <= oldExtent.Width
                     || height < glyph.Height + 2 || readHeight < readGlyph.Height + 2
                     || edit.Value != "3000" || readOnly.Value != "A, B"
+                    return false
+                timed.GetPos(&tx, &ty, &tw, &th)
+                suffix.GetPos(&sx, &sy, &sw, &sh)
+                if timed.Value != "1440" || suffix.Text != "min / 0 = Off"
+                    || tw < MeasureAccessibleSingleLineText(timed, "1440").Width + 2
+                    || sh < MeasureAccessibleWrappedText(suffix, suffix.Text, Max(1, sw - 4))
+                    || (sx < tx + tw - 1 && sy < ty + th - 1)
+                    || sx + sw > Round(652 * scale) + 3 || sy + sh > Round(nextY * scale) + 3
                     return false
             }
             DestroyScaledMenu(fixtureGui)

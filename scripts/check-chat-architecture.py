@@ -2504,6 +2504,10 @@ expect(
     and 'spec.Intro.Paragraphs.Length != 5' in launcher_smoke_tests
     and 'spec.FieldsHeading != "Settings"' in launcher_smoke_tests
     and 'AddNativeMacroPanelEdit(panel, y, height, field.Kind = "ordered-choice", contentWidth)' in macro_menu_ui
+    and 'suffix := IniRead(path, section, "Suffix", "")' in macro_menu_ui
+    and 'NativeMacroPanelText(suffix, 24)' in macro_menu_ui
+    and 'height := AddNativeMacroFieldSuffix(panel, edit, field.Suffix)' in macro_menu_ui
+    and 'timed.Value != "1440" || suffix.Text != "min / 0 = Off"' in launcher_smoke_tests
     and 'SetAccessibleTextFont(edit, "s14 Norm c382314", LauncherThemeFont())' in macro_menu_ui
     and 'MeasureAccessibleSingleLineText(edit, "Ag").Height + 10' in macro_menu_ui
     and 'if !CheckNativeMacroInputReadability()' in launcher_smoke_tests

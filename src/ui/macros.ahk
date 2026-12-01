@@ -2163,7 +2163,10 @@ ReadNativeMacroPanelSpec(folder)
                 return 0
             seen[id] := true
             kind := IniRead(path, section, "Type", "text")
-            field := {Id: id, Label: label, Kind: kind}
+            suffix := IniRead(path, section, "Suffix", "")
+            if !NativeMacroPanelText(suffix, 24) || (suffix != "" && kind != "text")
+                return 0
+            field := {Id: id, Label: label, Kind: kind, Suffix: suffix}
             if kind = "ordered-choice"
             {
                 orderedCount += 1
@@ -2637,6 +2640,38 @@ AddNativeMacroPanelEdit(panel, y, minHeight, readOnly := false, contentWidth := 
     return edit
 }
 
+; Optional fixed suffix: native static text shares the input's parchment
+; palette, but is not editable, serialized, or included in panel requests.
+AddNativeMacroFieldSuffix(panel, edit, caption)
+{
+    edit.GetPos(&x, &y, &width, &height)
+    SetAccessibleTextFont(panel, "s10 Norm c382314", LauncherThemeFont())
+    suffix := AddGoldPromptText(panel, "x" x " y" y " w" width " h" height " BackgroundE2CEA2 +0x200 +Border", caption, true)
+    extent := MeasureAccessibleSingleLineText(suffix, caption)
+    suffixWidth := extent.Width + 16
+    minEditWidth := Max(MeasureAccessibleSingleLineText(edit, "0000").Width,
+        MeasureAccessibleSingleLineText(edit, "1440").Width) + 20
+    if width >= suffixWidth + minEditWidth
+    {
+        height := Max(height, extent.Height + 10)
+        edit.Move(x, y, width - suffixWidth, height)
+        suffix.Move(x + width - suffixWidth, y, suffixWidth, height)
+    }
+    else
+    {
+        ; Very large accessibility fonts may need a second, attached row.
+        ; Keep the edit's full width rather than clipping either caption.
+        suffixHeight := Max(extent.Height + 10, MeasureAccessibleWrappedText(suffix, caption, Max(1, width - 12)) + 10)
+        ; SS_CENTERIMAGE would force a single line; allow wrapping here.
+        style := DllCall("GetWindowLongW", "Ptr", suffix.Hwnd, "Int", -16, "Int")
+        DllCall("SetWindowLongW", "Ptr", suffix.Hwnd, "Int", -16, "Int", style & ~0x200)
+        suffix.Move(x, y + height, width, suffixHeight)
+        height += suffixHeight
+    }
+    edit.NativeMacroSuffixControl := suffix
+    return height
+}
+
 NativeMacroPanelActionPlan(count, contentWidth, minWidth, buttonHeight, legacy := false, layout := "fill", preferredWidth := 96)
 {
     if !count
@@ -2755,6 +2790,8 @@ AddNativeMacroBodyField(panel, field, y, contentWidth, edits, pickers, centered 
     edit.Enabled := false
     edits[field.Id] := edit
     edit.GetPos(, , , &height)
+    if field.HasOwnProp("Suffix") && field.Suffix != ""
+        height := AddNativeMacroFieldSuffix(panel, edit, field.Suffix)
     y += height + 10
     if field.Kind = "ordered-choice"
     {
