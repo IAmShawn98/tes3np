@@ -2947,6 +2947,20 @@ expect(
     and 'NativeMacroListAction(editor, "expand")' in list_window_probe
     and 'NativeMacroListAction(editor, "add")' in list_window_probe,
 )
+v2_data_probe = section_between(launcher_smoke_tests, "\nCheckNativeListV2Data()\n{", "\nCheckNativeListV2Window()")
+expect(
+    "List instance protocol uses separate bounded transport and resource-aware native tests",
+    'CheckNativeListV2Data()' in macro_data_dispatch
+    and 'CheckNativeListV2Window()' not in macro_data_dispatch
+    and 'ListV2ParseView(' in v2_data_probe
+    and 'ListV2ParseCommand(' in v2_data_probe
+    and not any(token in v2_data_probe for token in ['Gui(', 'InitButtonPainter(', 'NativeListV2Content('])
+    and 'CheckNativeListV2Window()' in native_menu_dispatch
+    and '--tes3np-list-editor-v2' in macro_menu_ui
+    and 'ListV2CommandText(serial, listValues)' in macro_menu_ui
+    and 'FileGetSize(path) > 8192' in macro_menu_ui
+    and 'PaintNativeListV2(wParam, lParam)' in native_renderer,
+)
 expect(
     "Compiled menu smoke failures retain their sanitized assertion in a disposable build receipt",
     'A_Args[1] = "--check-owned-menu-scaling"' in launcher_smoke_tests

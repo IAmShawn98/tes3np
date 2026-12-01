@@ -641,6 +641,8 @@ CheckMacroRegressionFixtures()
         ExitApp(244)
     if !CheckNativeMacroCustomActions() || !CheckNativeMacroListProtocol()
         ExitApp(245)
+    if !CheckNativeListV2Data()
+        ExitApp(245)
     if !CheckMacroSourceRefresh() || !CheckMacroOpenFolderPath()
         ExitApp(246)
     if !CheckNativeMacroBody() || !CheckNativeFieldFreeContainer()
@@ -1029,6 +1031,8 @@ CheckOwnedMenuScaling()
         ; the resource-aware native menu probe, not the early data checks.
         if !CheckNativeMacroListWindow()
             throw Error("Native ordered-list editor geometry or actions failed.")
+        if !CheckNativeListV2Window()
+            throw Error("Native list instance editor geometry or actions failed.")
         ; A compiled GUI launch can lack console streams. Preserve the real result.
         try FileAppend("PASS: menus follow moved owner, stay onscreen, scale 50-100 percent and release generated fonts" Chr(10), "*")
     }
@@ -6089,4 +6093,147 @@ CheckNativeMacroMaintenanceProtocol()
         return false
     finally
         try DirDelete(folder, true)
+}
+
+; Resource-free parser fixture. Invoke from the existing data-only regression
+; path; native construction belongs exclusively to the resource-aware smoke.
+NativeListV2Fixture()
+{
+    source := ListV2Line("LIST2", 7, 2, 2, 3, 3, 1)
+    source .= ListV2Line("G", "main", ListV2Hex("General")) ListV2Line("G", "other", ListV2Hex("Other"))
+    source .= ListV2Line("T", "note", "text", 1, ListV2Hex("Text"), ListV2Hex("Note "), "", 80)
+    source .= ListV2Line("T", "group", "order", 1, ListV2Hex("Order"), ListV2Hex("Run group"), "", 3000)
+    source .= ListV2Line("T", "fixed", "none", 1, "", ListV2Hex("Fixed"), "", 0)
+    source .= ListV2Line("C", "main", "note", ListV2Hex("Note"), "")
+    source .= ListV2Line("C", "main", "group", ListV2Hex("Group"), "")
+    source .= ListV2Line("C", "other", "fixed", ListV2Hex("Fixed"), "")
+    source .= ListV2Line("O", "group", ListV2Hex("context"), 2)
+    source .= ListV2Line("S", "one", ListV2Hex("First")) ListV2Line("S", "two", ListV2Hex("Second"))
+    rows := [{Id: 1, Kind: "note", Value: "a:b, café 雪", Name: "Custom"}, {Id: 2, Kind: "group", Value: "", Name: ""}]
+    source .= ListV2Line("L", ListV2RowText(rows)) ListV2Line("L", "v2|")
+    return {Source: source, Spec: {Version: 2, Title: "Order items", Names: ["First list", "Second list"]}}
+}
+
+CheckNativeListV2Data()
+{
+    fixture := NativeListV2Fixture(), source := fixture.Source
+    view := ListV2ParseView(source, 7, 2)
+    if !IsObject(view) || view.Groups.Length != 2 || view.Choices.Length != 3 || view.Lists[1][1].Value != "a:b, café 雪"
+        return false
+    if IsObject(ListV2ParseView(source, 6, 2)) || IsObject(ListV2ParseView(source "extra" Chr(10), 7, 2))
+        return false
+    if ListV2RowCaption(view.Lists[1][1], view) != "Custom" || ListV2RowCaption(view.Lists[1][1], view, false) != "Note a:b, café 雪"
+        return false
+    clone := ListV2CloneRows(view.Lists[1]), clone[1].Name := "Different"
+    if view.Lists[1][1].Name != "Custom"
+        return false
+    view.Lists[1][2].Value := ListV2OrderValue(["two", "one"], view.Routes["group"])
+    if !IsObject(ListV2OrderTokens(view.Lists[1][2], view))
+        return false
+    command := ListV2CommandText(8, view.Lists)
+    if !IsObject(ListV2ParseCommand(command, 8, 2)) || IsObject(ListV2ParseCommand(command, 7, 2))
+        return false
+    view.Lists[1][2].Value := "old-context#one,two"
+    if IsObject(ListV2OrderTokens(view.Lists[1][2], view))
+        return false
+    return true
+}
+
+; Resource-aware only. Construct the actual controls and invoke the same
+; action handlers, without publishing an extension command or sending keys.
+CheckNativeListV2Window()
+{
+    fixture := NativeListV2Fixture(), view := ListV2ParseView(fixture.Source, 7, 2)
+    if !IsObject(view)
+        return false
+    InitButtonPainter()
+    fixtureGui := Gui("-DPIScale", "Native list instance fixture")
+    editor := 0
+    try
+    {
+        editor := NativeListV2Content(fixtureGui, {}, fixture.Spec, view, 604)
+        if !AttachNativeMacroListDrag(editor) || !NativeListV2AttachControls(editor)
+            return false
+        if NativeListV2IsChoice(editor, 1) || NativeListV2IsChoice(editor, 4)
+            || NativeListV2NextChoice(editor, 3, 1) != 5 || NativeListV2NextChoice(editor, 5, -1) != 3
+            return false
+        NativeListV2Choose(editor, 1)
+        if editor.Choice.Value != 2
+            return false
+        editor.Choice.Choose(4)
+        NativeListV2ChoiceChanged(editor)
+        if editor.Choice.Value != 2
+            return false
+        editor.Rows.Choose(1)
+        NativeListV2UpdateActions(editor)
+        NativeListV2Action(editor, "duplicate")
+        if editor.Lists[1].Length != 3 || editor.Lists[1][2].Id = editor.Lists[1][1].Id
+            || editor.Lists[1][2].Name != "Custom"
+            return false
+        duplicate := editor.Lists[1][2], id := duplicate.Id
+        edited := {Id: id, Kind: duplicate.Kind, Value: "Independent", Name: "Renamed"}
+        if !NativeListV2CommitRow(editor, "replace", 2, edited) || editor.Lists[1][1].Name != "Custom"
+            return false
+        NativeListV2Action(editor, "down")
+        if editor.Lists[1][3].Id != id || editor.Lists[1][3].Value != "Independent"
+            return false
+        NativeListV2Action(editor, "remove")
+        if editor.Lists[1].Length != 2 || editor.Lists[1][1].Id != 1 || editor.Lists[1][2].Id != 2
+            return false
+        editor.Mode.Choose(2), NativeMacroListSwitch(editor)
+        NativeListV2Choose(editor, 5), NativeListV2Action(editor, "add")
+        if editor.Lists[2].Length != 1 || editor.Lists[2][1].Kind != "fixed" || editor.Lists[1].Length != 2
+            return false
+        for scale in [1.0, 0.75, 0.5]
+        {
+            ScaleOwnedMenuContent(fixtureGui, scale)
+            NativeListV2SetItemHeights(editor)
+            if DllCall("SendMessageW", "Ptr", editor.Rows.Hwnd, "UInt", 0x01A1, "Ptr", 0, "Ptr", 0, "Int") != Max(12, Round(editor.RowHeight * scale))
+                return false
+            for control in fixtureGui
+            {
+                control.GetPos(&x, &y, &width, &height)
+                if x < 0 || y < 0 || x + width > Round(660 * scale) + 2 || y + height > Round(editor.Height * scale) + 2
+                    return false
+            }
+        }
+        ; Verify real owned child controls and cancellation. Parent can be
+        ; shown for this isolated smoke; no extension link is present.
+        ScaleOwnedMenuContent(fixtureGui, 1.0)
+        NativeListV2SetItemHeights(editor)
+        fixtureGui.Show("NA w660 h" editor.Height)
+        editor.Mode.Choose(1), NativeMacroListSwitch(editor)
+        editor.Rows.Choose(2), NativeListV2UpdateActions(editor)
+        NativeListV2Action(editor, "edit")
+        if !IsObject(editor.Child) || !editor.Child.HasOwnProp("Rows")
+            return false
+        child := editor.Child
+        if DllCall("IsWindowEnabled", "Ptr", fixtureGui.Hwnd) || child.Steps.Length != 2
+            return false
+        child.Rows.Choose(1), NativeListV2RouteSelection(child)
+        NativeListV2PropertyAction(child, "route-down")
+        if child.Steps[1] != "two" || child.UseDefault || child.Row.Value != ""
+            return false
+        NativeListV2PropertyAction(child, "reset-route")
+        if child.Steps[1] != "one" || !child.UseDefault
+            return false
+        NativeListV2PropertyAction(child, "cancel")
+        if IsObject(editor.Child) || !DllCall("IsWindowEnabled", "Ptr", fixtureGui.Hwnd) || editor.Lists[1][2].Value != ""
+            return false
+        return true
+    }
+    finally
+    {
+        if IsObject(editor)
+        {
+            editor.Closed := true
+            if IsObject(editor.Child)
+                CloseNativeListV2Property(editor.Child)
+            NativeListV2DetachControls(editor)
+            DetachNativeMacroListDrag(editor)
+        }
+        DestroyScaledMenu(fixtureGui)
+        if IsObject(editor)
+            NativeListV2ReleaseCallback(editor)
+    }
 }

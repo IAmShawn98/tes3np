@@ -1746,7 +1746,8 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
             ? " --tes3np-overlay-v1" : ""
         maintenanceArg := IsObject(panelSpec) && panelSpec.HasOwnProp("MaintenanceRestart") && panelSpec.MaintenanceRestart
             ? " --tes3np-maintenance-v1" : ""
-        listArg := NativeMacroListEditorEnabled(panelSpec) ? " --tes3np-list-editor-v1" : ""
+        listArg := NativeMacroListEditorEnabled(panelSpec)
+            ? (panelSpec.ListEditor.Version = 2 ? " --tes3np-list-editor-v2" : " --tes3np-list-editor-v1") : ""
         Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg panelOnlyArg existingArg overlayArg maintenanceArg listArg, directory, , &pid)
         link.Handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", pid, "Ptr")
         if !link.Handle
@@ -2155,7 +2156,7 @@ ReadNativeMacroListEditorSpec(path, actions)
     button := IniRead(path, "ListEditor", "Button", "")
     title := IniRead(path, "ListEditor", "Title", "")
     count := IniRead(path, "ListEditor", "Lists", "")
-    if protocol != "1" || title = "" || !NativeMacroPanelText(title, 64)
+    if (protocol != "1" && protocol != "2") || title = "" || !NativeMacroPanelText(title, 64)
         || !RegExMatch(count, "^[1-4]$")
         return 0
     found := false
@@ -2172,7 +2173,7 @@ ReadNativeMacroListEditorSpec(path, actions)
             return 0
         names.Push(label)
     }
-    return {Enabled: true, Button: button, Title: title, Names: names}
+    return {Enabled: true, Version: protocol + 0, Button: button, Title: title, Names: names}
 }
 
 NativeMacroListTokenText(items)
@@ -2368,6 +2369,8 @@ AddNativeMacroListEditorContent(popup, parent, spec, view, contentWidth)
 
 NativeMacroListRefreshRows(editor, selected := 0)
 {
+    if editor.HasOwnProp("Version") && editor.Version = 2
+        return NativeListV2RefreshRows(editor, selected)
     items := editor.Lists[editor.Index], captions := [], extent := 0
     for index, id in items
     {
@@ -2393,6 +2396,8 @@ NativeMacroListRefreshRows(editor, selected := 0)
 
 NativeMacroListUpdateActions(editor, *)
 {
+    if editor.HasOwnProp("Version") && editor.Version = 2
+        return NativeListV2UpdateActions(editor)
     if editor.Closed || !DllCall("IsWindow", "Ptr", editor.Gui.Hwnd)
         return
     items := editor.Lists[editor.Index], selected := editor.Rows.Value
@@ -2431,6 +2436,12 @@ NativeMacroListSwitch(editor, *)
 
 NativeMacroListAction(editor, action, *)
 {
+    if editor.HasOwnProp("Version") && editor.Version = 2
+    {
+        if editor.HasOwnProp("IsChild") && editor.IsChild
+            return NativeListV2PropertyAction(editor, action)
+        return NativeListV2Action(editor, action)
+    }
     if editor.Closed
         return
     if action = "cancel"
@@ -2486,6 +2497,7 @@ NativeMacroListAction(editor, action, *)
 NativeMacroListDrag(editor, wParam, lParam, msg, hwnd)
 {
     if editor.Closed || !lParam || hwnd != editor.Gui.Hwnd || editor.Busy
+        || (editor.HasOwnProp("Child") && IsObject(editor.Child))
         return
     if NumGet(lParam, A_PtrSize, "Ptr") != editor.Rows.Hwnd
         return
@@ -2547,6 +2559,8 @@ OpenNativeMacroListEditor(panel)
     if !panel.Loaded || panel.PendingAction != "" || IsObject(panel.ListEditor)
         return
     spec := panel.Link.PanelSpec.ListEditor
+    if spec.Version = 2
+        return OpenNativeListV2Editor(panel)
     view := ReadNativeMacroListView(panel.Link, spec)
     if !IsObject(view)
     {
@@ -2586,6 +2600,8 @@ CloseNativeMacroListEditor(panel, *)
         return
     editor := panel.ListEditor
     panel.ListEditor := 0
+    if editor.HasOwnProp("Version") && editor.Version = 2
+        return CloseNativeListV2Editor(editor)
     editor.Closed := true
     try DetachNativeMacroListDrag(editor)
     try CloseGoldNativePrompt(editor.Gui)
@@ -3504,7 +3520,7 @@ RefreshNativeMacroPanel(*)
         action := panel.PendingAction
         panel.PendingAction := ""
         caption := action = "save" && view.Message = "Saved" ? "Settings saved" : view.Message
-        if action = "list-save"
+        if action = "list-save" || action = "list-save-v2"
         {
             if view.Message == "ListApplied"
             {
@@ -3541,12 +3557,20 @@ SendNativeMacroPanelCommand(action, fieldId := "", eventId := "", listValues := 
     panel := NativeMacroPanel, link := panel.Link
     if !panel.Loaded || panel.PendingAction != "" || !MacroSessionLinkAlive(link)
         return
-    if action != "save" && action != "extra" && action != "event" && action != "button" && action != "list-save"
+    if action != "save" && action != "extra" && action != "event" && action != "button" && action != "list-save" && action != "list-save-v2"
         return
+    if action = "list-save-v2"
+    {
+        if !NativeMacroListEditorEnabled(link.PanelSpec) || link.PanelSpec.ListEditor.Version != 2
+            || !IsObject(panel.ListEditor) || panel.ListEditor.Busy || !IsObject(listValues)
+            || listValues.Length != panel.ListEditor.Spec.Names.Length
+            return
+    }
     if action = "list-save"
     {
         if !NativeMacroListEditorEnabled(link.PanelSpec) || !IsObject(panel.ListEditor)
-            || panel.ListEditor.Busy || !IsObject(listValues) || listValues.Length != panel.ListEditor.Spec.Names.Length
+            || link.PanelSpec.ListEditor.Version != 1 || panel.ListEditor.Busy
+            || !IsObject(listValues) || listValues.Length != panel.ListEditor.Spec.Names.Length
             return
         for items in listValues
             if !IsObject(ParseNativeMacroListTokens(NativeMacroListTokenText(items), panel.ListEditor.ById))
@@ -3579,6 +3603,23 @@ SendNativeMacroPanelCommand(action, fieldId := "", eventId := "", listValues := 
         serial := link.PanelSerial + 1
         IniWrite(serial, path, "Command", "Serial")
         IniWrite(action, path, "Command", "Action")
+        if action = "list-save-v2"
+        {
+            payload := ListV2CommandText(serial, listValues)
+            sidecar := link.Folder "\list-command-v2.tmp"
+            try
+            {
+                if FileExist(sidecar)
+                    FileDelete(sidecar)
+                FileAppend(payload, sidecar, "UTF-8-RAW")
+                FileMove(sidecar, link.Folder "\list-command-v2.txt", true)
+            }
+            finally
+            {
+                if FileExist(sidecar)
+                    try FileDelete(sidecar)
+            }
+        }
         if action = "event"
         {
             IniWrite(fieldId, path, "Command", "Field")
@@ -3594,6 +3635,8 @@ SendNativeMacroPanelCommand(action, fieldId := "", eventId := "", listValues := 
                 IniWrite(edit.Value, path, "Values", id)
         if action = "list-save" && FileGetSize(path) > 32768
             throw Error("List command exceeds the protocol limit.")
+        if action = "list-save-v2" && FileGetSize(path) > 8192
+            throw Error("List command header exceeds the protocol limit.")
         ; Publish only a complete request; don't overwrite an unacknowledged
         ; command even if the user closes and reopens this panel.
         FileMove(path, link.Folder "\panel-command.ini", true)
@@ -3603,7 +3646,7 @@ SendNativeMacroPanelCommand(action, fieldId := "", eventId := "", listValues := 
         panel.PendingSince := A_TickCount
         ; Event requests are serialized by PendingAction. Keep the current
         ; presentation stable until the acknowledged state arrives.
-        if action = "list-save"
+        if action = "list-save" || action = "list-save-v2"
         {
             panel.ListEditor.Busy := true
             panel.ListEditor.Feedback.Text := "Applying..."
@@ -4416,5 +4459,1155 @@ RefreshNativeMacroOverlay(link)
     {
         if IsObject(candidate) && candidate.HasOwnProp("Window")
             try candidate.Window.Destroy()
+    }
+}
+
+; Optional native ordered-list protocol v2, pure data helpers shared by the
+; extension and host. The host has no knowledge of the extension's actions.
+; All arbitrary strings are canonical UTF-8 hex, including empty strings.
+ListV2Text(value, limit)
+{
+    return Type(value) = "String" && StrLen(value) <= limit
+        && !RegExMatch(value, "[\x00-\x1F\x7F-\x9F\x{2028}\x{2029}]")
+}
+
+ListV2Hex(value)
+{
+    bytes := StrPut(value, "UTF-8"), data := Buffer(bytes, 0)
+    StrPut(value, data, "UTF-8")
+    result := ""
+    Loop bytes - 1
+        result .= Format("{:02X}", NumGet(data, A_Index - 1, "UChar"))
+    return result
+}
+
+ListV2Unhex(value, limit)
+{
+    if StrLen(value) > limit * 8 || Mod(StrLen(value), 2) || !RegExMatch(value, "^[0-9A-F]*$")
+        throw Error("Invalid list text encoding.")
+    count := StrLen(value) // 2
+    if !count
+        return ""
+    data := Buffer(count + 1, 0)
+    Loop count
+    {
+        byte := Integer("0x" SubStr(value, A_Index * 2 - 1, 2))
+        if !byte
+            throw Error("Invalid null in list text.")
+        NumPut("UChar", byte, data, A_Index - 1)
+    }
+    decoded := StrGet(data, count, "UTF-8")
+    if !ListV2Text(decoded, limit) || ListV2Hex(decoded) != value
+        throw Error("Invalid list text.")
+    return decoded
+}
+
+ListV2Id(value)
+{
+    return !!RegExMatch(value, "^[a-z][a-z0-9_]{0,23}$")
+}
+
+ListV2Number(value, low, high)
+{
+    if !RegExMatch(value, "^(0|[1-9][0-9]{0,8})$") || value + 0 < low || value + 0 > high
+        throw Error("Invalid list number.")
+    return value + 0
+}
+
+; Generic row values are UI properties, not domain-specific storage values.
+ListV2RowText(rows)
+{
+    if !(rows is Array) || rows.Length > 100
+        throw Error("Too many list rows.")
+    seen := Map(), result := "v2|"
+    for index, row in rows
+    {
+        if !IsObject(row) || Type(row.Id) != "Integer" || row.Id < 1 || row.Id > 999999999
+            || seen.Has(row.Id) || !ListV2Id(row.Kind) || !ListV2Text(row.Name, 64) || !ListV2Text(row.Value, 3000)
+            throw Error("Invalid list row.")
+        seen[row.Id] := true
+        result .= (index = 1 ? "" : ",") row.Id ":" row.Kind ":" ListV2Hex(row.Value) ":" ListV2Hex(row.Name)
+    }
+    if StrLen(result) > 30000
+        throw Error("List row data exceeds limit.")
+    return result
+}
+
+ListV2ParseRows(value)
+{
+    if StrLen(value) > 30000 || SubStr(value, 1, 3) != "v2|"
+        throw Error("Invalid row format.")
+    rows := [], body := SubStr(value, 4)
+    if body != ""
+        for record in StrSplit(body, ",")
+        {
+            bits := StrSplit(record, ":")
+            if bits.Length != 4 || rows.Length >= 100 || !ListV2Id(bits[2])
+                throw Error("Invalid row record.")
+            rows.Push({Id: ListV2Number(bits[1], 1, 999999999), Kind: bits[2],
+                Value: ListV2Unhex(bits[3], 3000), Name: ListV2Unhex(bits[4], 64)})
+        }
+    if !(ListV2RowText(rows) == value)
+        throw Error("Noncanonical list rows.")
+    return rows
+}
+
+; Wire values are length-bounded and record-separated; no IniRead truncation
+; or quote/whitespace interpretation for user-entered names or properties.
+ListV2Line(fields*)
+{
+    result := ""
+    for index, field in fields
+        result .= (index = 1 ? "" : Chr(9)) field
+    return result Chr(10)
+}
+
+ListV2Lines(text, limit)
+{
+    if StrLen(text) > limit || !RegExMatch(text, "^[\x09\x0A\x20-\x7E]*$") || StrLen(text) = 0 || SubStr(text, StrLen(text), 1) != Chr(10)
+        throw Error("Invalid list wire text.")
+    lines := StrSplit(SubStr(text, 1, StrLen(text) - 1), Chr(10))
+    return lines
+}
+
+; V2 snapshot records: header, ordered groups, types, choices, ordered-route
+; context/default steps, then lists. Exact record order is significant.
+ListV2ParseView(text, expectedAck, expectedLists)
+{
+    try
+    {
+        lines := ListV2Lines(text, 262144), head := StrSplit(lines[1], Chr(9))
+        if head.Length != 7 || head[1] != "LIST2" || ListV2Number(head[2], 0, 999999999) != expectedAck
+            return 0
+        listCount := ListV2Number(head[3], 1, 4), groupCount := ListV2Number(head[4], 1, 16)
+        typeCount := ListV2Number(head[5], 1, 64), choiceCount := ListV2Number(head[6], 1, 64)
+        routeCount := ListV2Number(head[7], 0, 64)
+        if listCount != expectedLists
+            return 0
+        offset := 2, groups := [], groupIds := Map(), types := Map(), choices := [], routes := Map(), lists := []
+        Loop groupCount
+        {
+            bits := StrSplit(lines[offset++], Chr(9))
+            if bits.Length != 3 || bits[1] != "G" || !ListV2Id(bits[2]) || groupIds.Has(bits[2])
+                return 0
+            caption := ListV2Unhex(bits[3], 64)
+            if caption = ""
+                return 0
+            groups.Push({Id: bits[2], Caption: caption, Choices: []}), groupIds[bits[2]] := groups[groups.Length]
+        }
+        Loop typeCount
+        {
+            bits := StrSplit(lines[offset++], Chr(9))
+            if bits.Length != 8 || bits[1] != "T" || !ListV2Id(bits[2]) || types.Has(bits[2])
+                || !RegExMatch(bits[3], "^(none|text|order)$") || !RegExMatch(bits[4], "^[01]$")
+                return 0
+            ; Hidden/saved-only types remain displayable but cannot be added.
+            types[bits[2]] := {Id: bits[2], Editor: bits[3], Addable: bits[4] = "1",
+                Label: ListV2Unhex(bits[5], 64), Prefix: ListV2Unhex(bits[6], 120), Suffix: ListV2Unhex(bits[7], 120),
+                MaxLength: ListV2Number(bits[8], 0, 3000)}
+        }
+        Loop choiceCount
+        {
+            bits := StrSplit(lines[offset++], Chr(9))
+            if bits.Length != 5 || bits[1] != "C" || !groupIds.Has(bits[2]) || !types.Has(bits[3]) || !types[bits[3]].Addable
+                return 0
+            caption := ListV2Unhex(bits[4], 120), value := ListV2Unhex(bits[5], types[bits[3]].MaxLength)
+            if caption = ""
+                return 0
+            choice := {Group: bits[2], Kind: bits[3], Caption: caption, Value: value}
+            choices.Push(choice), groupIds[bits[2]].Choices.Push(choice)
+        }
+        for group in groups
+            if !group.Choices.Length
+                return 0
+        Loop routeCount
+        {
+            bits := StrSplit(lines[offset++], Chr(9))
+            if bits.Length != 4 || bits[1] != "O" || !types.Has(bits[2]) || types[bits[2]].Editor != "order" || routes.Has(bits[2])
+                return 0
+            kind := bits[2], context := ListV2Unhex(bits[3], 2000), count := ListV2Number(bits[4], 0, 100)
+            if InStr(context, "#")
+                return 0
+            route := {Context: context, Steps: [], ByToken: Map()}
+            Loop count
+            {
+                step := StrSplit(lines[offset++], Chr(9))
+                if step.Length != 3 || step[1] != "S" || !ListV2Id(step[2])
+                    return 0
+                caption := ListV2Unhex(step[3], 120)
+                if caption = "" || (route.ByToken.Has(step[2]) && route.ByToken[step[2]] != caption)
+                    return 0
+                route.ByToken[step[2]] := caption, route.Steps.Push(step[2])
+            }
+            routes[kind] := route
+        }
+        Loop listCount
+        {
+            bits := StrSplit(lines[offset++], Chr(9))
+            if bits.Length != 2 || bits[1] != "L"
+                return 0
+            rows := ListV2ParseRows(bits[2])
+            for row in rows
+                if !types.Has(row.Kind) || StrLen(row.Value) > types[row.Kind].MaxLength
+                    return 0
+            lists.Push(rows)
+        }
+        if offset != lines.Length + 1
+            return 0
+        return {Groups: groups, Types: types, Choices: choices, Routes: routes, Lists: lists, Ack: expectedAck}
+    }
+    catch
+        return 0
+}
+
+; Command is kept in a dedicated atomically published file. The ordinary
+; panel command serial remains the single acknowledgement authority.
+ListV2CommandText(serial, lists)
+{
+    if !(lists is Array) || lists.Length < 1 || lists.Length > 4
+        throw Error("Invalid list count.")
+    result := ListV2Line("APPLY2", ListV2Number(String(serial), 1, 999999999), lists.Length)
+    for rows in lists
+        result .= ListV2Line("L", ListV2RowText(rows))
+    if StrLen(result) > 131072
+        throw Error("List command exceeds limit.")
+    return result
+}
+
+ListV2ParseCommand(text, serial, expectedLists)
+{
+    try
+    {
+        lines := ListV2Lines(text, 131072), head := StrSplit(lines[1], Chr(9))
+        if head.Length != 3 || head[1] != "APPLY2" || ListV2Number(head[2], 1, 999999999) != serial
+            || ListV2Number(head[3], 1, 4) != expectedLists || lines.Length != expectedLists + 1
+            return 0
+        lists := []
+        Loop expectedLists
+        {
+            bits := StrSplit(lines[A_Index + 1], Chr(9))
+            if bits.Length != 2 || bits[1] != "L"
+                return 0
+            lists.Push(ListV2ParseRows(bits[2]))
+        }
+        return ListV2CommandText(serial, lists) == text ? lists : 0
+    }
+    catch
+        return 0
+}
+
+ListV2CloneRows(rows)
+{
+    return ListV2ParseRows(ListV2RowText(rows))
+}
+
+ListV2NewRow(rows, kind, value := "", name := "")
+{
+    if rows.Length >= 100
+        return 0
+    highest := 0
+    for row in rows
+        highest := Max(highest, row.Id)
+    if highest >= 999999999
+        return 0
+    return {Id: highest + 1, Kind: kind, Value: value, Name: name}
+}
+
+ListV2RowCaption(row, view, honorName := true)
+{
+    if honorName && row.Name != ""
+        return row.Name
+    type := view.Types[row.Kind]
+    return type.Editor = "order" ? type.Prefix : type.Prefix row.Value type.Suffix
+}
+
+; A stale route remains in the draft unchanged. Only an explicit restore or
+; successful property edit adopts the currently advertised context.
+ListV2OrderTokens(row, view)
+{
+    if !view.Routes.Has(row.Kind)
+        return 0
+    route := view.Routes[row.Kind]
+    if row.Value == ""
+        return route.Steps.Clone()
+    parts := StrSplit(row.Value, "#")
+    if parts.Length != 2 || parts[1] != route.Context || parts[2] = ""
+        return 0
+    tokens := StrSplit(parts[2], ",")
+    return ListV2OrderMatches(tokens, route) ? tokens : 0
+}
+
+ListV2OrderMatches(tokens, route)
+{
+    if tokens.Length != route.Steps.Length
+        return false
+    remaining := Map()
+    for token in route.Steps
+        remaining[token] := remaining.Has(token) ? remaining[token] + 1 : 1
+    for token in tokens
+    {
+        if !remaining.Has(token) || remaining[token] = 0
+            return false
+        remaining[token] -= 1
+    }
+    return true
+}
+
+ListV2OrderValue(tokens, route)
+{
+    if !ListV2OrderMatches(tokens, route)
+        throw Error("Invalid ordered properties.")
+    if !tokens.Length
+        return ""
+    value := route.Context "#"
+    for index, token in tokens
+        value .= (index = 1 ? "" : ",") token
+    if !ListV2Text(value, 3000)
+        throw Error("Ordered property exceeds limit.")
+    return value
+}
+
+; Generic opt-in list editor v2. All action kinds, labels, editable values,
+; and ordered-property definitions come from the extension's validated view.
+ReadNativeListV2View(link, spec)
+{
+    try
+    {
+        path := link.Folder "\list-view-v2.txt"
+        if !FileExist(path) || InStr(FileExist(path), "L") || FileGetSize(path) > 262144
+            return 0
+        return ListV2ParseView(FileRead(path, "UTF-8"), link.PanelSerial, spec.Names.Length)
+    }
+    catch
+        return 0
+}
+
+NativeListV2DrawRegistry()
+{
+    static entries := Map()
+    return entries
+}
+
+NativeListV2SubclassRegistry()
+{
+    static entries := Map()
+    return entries
+}
+
+NativeListV2IsChoice(editor, index)
+{
+    return index >= 1 && index <= editor.ChoiceRows.Length && !editor.ChoiceRows[index].Header
+}
+
+NativeListV2NextChoice(editor, start, direction)
+{
+    index := start + direction
+    while index >= 1 && index <= editor.ChoiceRows.Length
+    {
+        if NativeListV2IsChoice(editor, index)
+            return index
+        index += direction
+    }
+    return NativeListV2IsChoice(editor, start) ? start : editor.LastChoice
+}
+
+NativeListV2ChoiceChanged(editor, *)
+{
+    if editor.Closed || editor.Choosing
+        return
+    index := editor.Choice.Value
+    if NativeListV2IsChoice(editor, index)
+        editor.LastChoice := index
+    else
+    {
+        editor.Choosing := true
+        try editor.Choice.Choose(editor.LastChoice)
+        finally editor.Choosing := false
+    }
+    NativeListV2UpdateActions(editor)
+}
+
+NativeListV2Choose(editor, index)
+{
+    if !NativeListV2IsChoice(editor, index)
+        return
+    editor.Choosing := true
+    try editor.Choice.Choose(index), editor.LastChoice := index
+    finally editor.Choosing := false
+    NativeListV2UpdateActions(editor)
+}
+
+; Draw into the supplied native DC; no extra windows or external assets.
+NativeListV2Rect(left, top, right, bottom)
+{
+    rect := Buffer(16, 0)
+    NumPut("Int", left, "Int", top, "Int", right, "Int", bottom, rect)
+    return rect
+}
+
+NativeListV2LineDraw(dc, x1, y1, x2, y2)
+{
+    DllCall("gdi32\MoveToEx", "Ptr", dc, "Int", x1, "Int", y1, "Ptr", 0)
+    DllCall("gdi32\LineTo", "Ptr", dc, "Int", x2, "Int", y2)
+}
+
+NativeListV2DrawIcon(dc, left, top, right, bottom, color, edit)
+{
+    size := Max(8, Min(right - left, bottom - top) - 10)
+    x := left + (right - left - size) // 2, y := top + (bottom - top - size) // 2
+    pen := DllCall("gdi32\CreatePen", "Int", 0, "Int", Max(1, size // 10), "UInt", color, "Ptr")
+    if !pen
+        return
+    oldPen := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", pen, "Ptr")
+    try
+    {
+        if edit
+        {
+            inset := Max(2, size // 4)
+            NativeListV2LineDraw(dc, x, y + size, x + inset, y + size - inset)
+            NativeListV2LineDraw(dc, x + inset, y + size - inset, x + size, y + inset)
+            NativeListV2LineDraw(dc, x + size, y + inset, x + size - inset, y)
+            NativeListV2LineDraw(dc, x + size - inset, y, x, y + size - inset)
+            NativeListV2LineDraw(dc, x, y + size - inset, x, y + size)
+        }
+        else
+        {
+            inset := Max(2, size // 6)
+            NativeListV2LineDraw(dc, x, y + inset, x + size, y + inset)
+            NativeListV2LineDraw(dc, x + size // 3, y, x + 2 * size // 3, y)
+            NativeListV2LineDraw(dc, x + inset, y + inset * 2, x + inset, y + size)
+            NativeListV2LineDraw(dc, x + inset, y + size, x + size - inset, y + size)
+            NativeListV2LineDraw(dc, x + size - inset, y + size, x + size - inset, y + inset * 2)
+            NativeListV2LineDraw(dc, x + size // 2, y + inset * 2, x + size // 2, y + size - inset)
+        }
+    }
+    finally
+    {
+        if oldPen
+            DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", oldPen)
+        DllCall("gdi32\DeleteObject", "Ptr", pen)
+    }
+}
+
+PaintNativeListV2(wParam, lParam)
+{
+    if !lParam
+        return false
+    kind := NumGet(lParam, 0, "UInt")
+    if kind != 2 && kind != 3
+        return false
+    handle := NumGet(lParam, A_PtrSize = 8 ? 24 : 20, "Ptr"), registry := NativeListV2DrawRegistry()
+    if !registry.Has(handle)
+        return false
+    entry := registry[handle], editor := entry.Editor
+    if editor.Closed
+        return false
+    index := NumGet(lParam, 8, "UInt") + 1, state := NumGet(lParam, 16, "UInt")
+    dc := NumGet(lParam, A_PtrSize = 8 ? 32 : 24, "Ptr"), offset := A_PtrSize = 8 ? 40 : 28
+    left := NumGet(lParam, offset, "Int"), top := NumGet(lParam, offset + 4, "Int")
+    right := NumGet(lParam, offset + 8, "Int"), bottom := NumGet(lParam, offset + 12, "Int")
+    isChoice := entry.Role = "choice", heading := false, caption := ""
+    if isChoice && index <= editor.ChoiceRows.Length
+    {
+        option := editor.ChoiceRows[index], heading := option.Header, caption := option.Caption
+    }
+    else if !isChoice && index <= editor.RowLabels.Length
+        caption := editor.RowLabels[index]
+    selected := (state & 1) && !heading
+    background := selected ? DllCall("user32\GetSysColor", "Int", 13, "UInt") : (isChoice ? 0x9DC9E0 : 0x121C24)
+    foreground := selected ? DllCall("user32\GetSysColor", "Int", 14, "UInt") : (isChoice ? 0x142338 : 0xC9E1ED)
+    area := NativeListV2Rect(left, top, right, bottom)
+    brush := DllCall("gdi32\CreateSolidBrush", "UInt", background, "Ptr")
+    if brush
+    {
+        DllCall("user32\FillRect", "Ptr", dc, "Ptr", area, "Ptr", brush)
+        DllCall("gdi32\DeleteObject", "Ptr", brush)
+    }
+    saved := DllCall("gdi32\SaveDC", "Ptr", dc, "Int"), boldFont := 0
+    if !saved
+        return true
+    try
+    {
+        font := DllCall("SendMessageW", "Ptr", handle, "UInt", 0x0031, "Ptr", 0, "Ptr", 0, "Ptr")
+        if heading && font
+        {
+            definition := Buffer(92, 0)
+            if DllCall("gdi32\GetObjectW", "Ptr", font, "Int", 92, "Ptr", definition, "Int") = 92
+            {
+                NumPut("Int", 700, definition, 16)
+                boldFont := DllCall("gdi32\CreateFontIndirectW", "Ptr", definition, "Ptr")
+            }
+        }
+        if font
+            DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", boldFont ? boldFont : font)
+        DllCall("gdi32\SetBkMode", "Ptr", dc, "Int", 1)
+        DllCall("gdi32\SetTextColor", "Ptr", dc, "UInt", foreground)
+        rowHeight := bottom - top, lane := Max(18, rowHeight)
+        inset := isChoice ? (heading ? 5 : Max(12, rowHeight // 2)) : 5
+        end := !isChoice && caption != "" ? right - lane * 2 - 4 : right - 4
+        textRect := NativeListV2Rect(left + inset, top, Max(left + inset, end), bottom)
+        DllCall("user32\DrawTextW", "Ptr", dc, "WStr", caption, "Int", -1, "Ptr", textRect, "UInt", 0x8824)
+        if !isChoice && caption != ""
+        {
+            NativeListV2DrawIcon(dc, right - lane * 2, top, right - lane, bottom, foreground, true)
+            NativeListV2DrawIcon(dc, right - lane, top, right, bottom, foreground, false)
+        }
+        if (state & 0x10) && !heading
+            DllCall("user32\DrawFocusRect", "Ptr", dc, "Ptr", area)
+    }
+    finally
+    {
+        if saved
+            DllCall("gdi32\RestoreDC", "Ptr", dc, "Int", saved)
+        if boldFont
+            DllCall("gdi32\DeleteObject", "Ptr", boldFont)
+    }
+    return true
+}
+
+NativeListV2PointIndex(handle, lParam)
+{
+    hit := DllCall("SendMessageW", "Ptr", handle, "UInt", 0x01A9, "Ptr", 0, "Ptr", lParam, "UInt")
+    return (hit >> 16) ? 0 : (hit & 0xFFFF) + 1
+}
+
+NativeListV2IconHit(editor, handle, lParam)
+{
+    index := NativeListV2PointIndex(handle, lParam), items := editor.Lists[editor.Index]
+    if index < 1 || index > items.Length
+        return 0
+    rect := Buffer(16, 0)
+    if DllCall("SendMessageW", "Ptr", handle, "UInt", 0x0198, "Ptr", index - 1, "Ptr", rect, "Int") = -1
+        return 0
+    x := lParam & 0xFFFF, y := (lParam >> 16) & 0xFFFF
+    if x > 32767 || y > 32767 || y < NumGet(rect, 4, "Int") || y >= NumGet(rect, 12, "Int")
+        return 0
+    right := NumGet(rect, 8, "Int"), lane := Max(18, NumGet(rect, 12, "Int") - NumGet(rect, 4, "Int"))
+    if x < right - lane * 2 || x >= right
+        return 0
+    return {Index: index, Id: items[index].Id, List: editor.Index, Action: x >= right - lane ? "remove" : "edit"}
+}
+
+NativeListV2ActivateIcon(editor, hit)
+{
+    if editor.Closed || editor.Busy || IsObject(editor.Child) || editor.Index != hit.List
+        return
+    items := editor.Lists[editor.Index]
+    if hit.Index > items.Length || items[hit.Index].Id != hit.Id
+        return
+    editor.Rows.Choose(hit.Index)
+    NativeListV2UpdateActions(editor)
+    NativeListV2Action(editor, hit.Action)
+}
+
+; Native combo list headers are not selectable. Use the existing Win32 combo
+; rather than a replacement menu. Only messages owned by this editor are
+; intercepted. Icon clicks never become drag starts.
+NativeListV2SubclassProc(handle, message, wParam, lParam, subclassId, data)
+{
+    try
+    {
+        result := NativeListV2HandleMessage(handle, message, wParam, lParam)
+        if IsObject(result)
+            return result.Value
+    }
+    catch
+    {
+        ; Unhandled native messages must still reach the original procedure.
+    }
+    return DllCall("comctl32\DefSubclassProc", "Ptr", handle, "UInt", message, "Ptr", wParam, "Ptr", lParam, "Ptr")
+}
+
+NativeListV2HandleMessage(handle, message, wParam, lParam)
+{
+    registry := NativeListV2SubclassRegistry()
+    if registry.Has(handle)
+    {
+        entry := registry[handle], editor := entry.Editor
+        if !editor.Closed && !editor.Busy && !IsObject(editor.Child)
+        {
+            if entry.Role = "rows" && (message = 0x001F || message = 0x0215)
+                editor.IconPressed := 0
+            if entry.Role = "rows" && (message = 0x0201 || message = 0x0202 || message = 0x0203)
+            {
+                hit := NativeListV2IconHit(editor, handle, lParam)
+                if message = 0x0201 && IsObject(hit)
+                {
+                    DllCall("user32\SetCapture", "Ptr", handle, "Ptr")
+                    editor.IconPressed := hit
+                    return {Value: 0}
+                }
+                if message = 0x0203 && IsObject(hit)
+                    return {Value: 0}
+                if message = 0x0202 && IsObject(editor.IconPressed)
+                {
+                    prior := editor.IconPressed, editor.IconPressed := 0
+                    if DllCall("user32\GetCapture", "Ptr") = handle
+                        DllCall("user32\ReleaseCapture")
+                    if IsObject(hit) && hit.Id = prior.Id && hit.List = prior.List && hit.Action = prior.Action
+                        SetTimer(NativeListV2ActivateIcon.Bind(editor, hit), -1)
+                    return {Value: 0}
+                }
+            }
+            if entry.Role = "choice-list" && (message = 0x0201 || message = 0x0202 || message = 0x0203)
+            {
+                index := NativeListV2PointIndex(handle, lParam)
+                if index && !NativeListV2IsChoice(editor, index)
+                    return {Value: 0}
+            }
+            if (entry.Role = "choice" || entry.Role = "choice-list") && message = 0x0100
+            {
+                index := editor.Choice.Value
+                switch wParam
+                {
+                    case 0x26, 0x25: target := NativeListV2NextChoice(editor, index, -1)
+                    case 0x28, 0x27: target := NativeListV2NextChoice(editor, index, 1)
+                    case 0x24: target := NativeListV2NextChoice(editor, 0, 1)
+                    case 0x23: target := NativeListV2NextChoice(editor, editor.ChoiceRows.Length + 1, -1)
+                    case 0x21, 0x22:
+                        direction := wParam = 0x21 ? -1 : 1, target := index
+                        Loop 8
+                            target := NativeListV2NextChoice(editor, target, direction)
+                    default: target := 0
+                }
+                if target
+                {
+                    NativeListV2Choose(editor, target)
+                    return {Value: 0}
+                }
+            }
+        }
+    }
+    return 0
+}
+
+NativeListV2AttachControls(editor)
+{
+    draw := NativeListV2DrawRegistry(), subclasses := NativeListV2SubclassRegistry()
+    editor.DrawHandles := [editor.Rows.Hwnd, editor.Choice.Hwnd]
+    draw[editor.DrawHandles[1]] := {Editor: editor, Role: "rows"}
+    draw[editor.DrawHandles[2]] := {Editor: editor, Role: "choice"}
+    info := Buffer(A_PtrSize = 8 ? 64 : 52, 0)
+    NumPut("UInt", info.Size, info, 0)
+    if !DllCall("user32\GetComboBoxInfo", "Ptr", editor.Choice.Hwnd, "Ptr", info, "Int")
+        return false
+    listHandle := NumGet(info, 40 + A_PtrSize * 2, "Ptr")
+    if !listHandle
+        return false
+    editor.SubclassCallback := CallbackCreate(NativeListV2SubclassProc, , 6)
+    for entry in [[editor.Rows.Hwnd, "rows"], [editor.Choice.Hwnd, "choice"], [listHandle, "choice-list"]]
+    {
+        handle := entry[1]
+        if !DllCall("comctl32\SetWindowSubclass", "Ptr", handle, "Ptr", editor.SubclassCallback, "UPtr", 0x4C32, "UPtr", 0, "Int")
+            return false
+        editor.Subclasses.Push(handle)
+        subclasses[handle] := {Editor: editor, Role: entry[2]}
+    }
+    return true
+}
+
+NativeListV2DetachControls(editor)
+{
+    draw := NativeListV2DrawRegistry(), subclasses := NativeListV2SubclassRegistry()
+    for handle in editor.DrawHandles
+        if draw.Has(handle)
+            draw.Delete(handle)
+    editor.DrawHandles := []
+    retained := []
+    for handle in editor.Subclasses
+    {
+        if subclasses.Has(handle)
+            subclasses.Delete(handle)
+        if DllCall("IsWindow", "Ptr", handle)
+            && !DllCall("comctl32\RemoveWindowSubclass", "Ptr", handle, "Ptr", editor.SubclassCallback, "UPtr", 0x4C32, "Int")
+            retained.Push(handle)
+    }
+    editor.Subclasses := retained
+    ; Do not free a callback still installed on a live native control.
+}
+
+NativeListV2ReleaseCallback(editor)
+{
+    for handle in editor.Subclasses
+        if DllCall("IsWindow", "Ptr", handle)
+            return
+    editor.Subclasses := []
+    if editor.SubclassCallback
+        CallbackFree(editor.SubclassCallback), editor.SubclassCallback := 0
+}
+
+NativeListV2SetItemHeights(editor)
+{
+    scale := editor.Gui.HasOwnProp("OwnedContentScale") ? editor.Gui.OwnedContentScale : 1
+    rowHeight := Max(12, Round(editor.RowHeight * scale)), choiceHeight := Max(12, Round(editor.ChoiceHeight * scale))
+    DllCall("SendMessageW", "Ptr", editor.Rows.Hwnd, "UInt", 0x01A0, "Ptr", 0, "Ptr", rowHeight)
+    DllCall("SendMessageW", "Ptr", editor.Choice.Hwnd, "UInt", 0x0153, "Ptr", 0, "Ptr", choiceHeight)
+    DllCall("SendMessageW", "Ptr", editor.Choice.Hwnd, "UInt", 0x0153, "Ptr", -1, "Ptr", choiceHeight)
+}
+
+NativeListV2Content(popup, parent, spec, view, width)
+{
+    editor := {Version: 2, Gui: popup, Parent: parent, Spec: spec, View: view, Lists: view.Lists,
+        Index: 1, Buttons: Map(), Busy: false, Closed: false, Child: 0, DragFrom: 0, DragMessage: 0,
+        DragCallback: 0, ParentWasEnabled: false, ChoiceRows: [], RowLabels: [], LastChoice: 2, Choosing: false,
+        Subclasses: [], DrawHandles: [], SubclassCallback: 0, IconPressed: 0, NextIds: []}
+    for rows in editor.Lists
+    {
+        highest := 0
+        for row in rows
+            highest := Max(highest, row.Id)
+        editor.NextIds.Push(highest + 1)
+    }
+    y := 18
+    SetAccessibleTextFont(popup, "s17 Bold cC5A45C", LauncherThemeFont())
+    y += 34 + AddGoldPromptCopy(popup, 28, y, width, 34, spec.Title, true) + 6
+    SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+    y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, "Drag to reorder. Edit or remove individual rows; Apply stages the changes.", true) + 6
+    SetAccessibleTextFont(popup, "s11 Norm c382314", LauncherThemeFont())
+    editor.Mode := popup.Add("DropDownList", "x28 y" y " w" width " Choose1 BackgroundE0C99D c382314", spec.Names)
+    editor.Mode.GetPos(, , , &height)
+    y += height + 10
+    SetAccessibleTextFont(popup, "s11 Norm cEDE1C9", LauncherThemeFont())
+    editor.Rows := popup.Add("ListBox", "x28 y" y " w" width " h210 +0x0010 +0x0040 +0x0100 +0x100000 Background241C12 cEDE1C9", [])
+    editor.RowHeight := Max(26, MeasureAccessibleSingleLineText(editor.Rows, "Ag").Height + 10)
+    height := editor.RowHeight * 7 + 4
+    editor.Rows.Move(, , , height)
+    y += height + 8
+    y := AddNativeMacroListButtons(popup, editor, [["up", "Move up"], ["down", "Move down"]], y, width)
+    labels := []
+    for group in view.Groups
+    {
+        editor.ChoiceRows.Push({Header: true, Caption: group.Caption}), labels.Push(group.Caption)
+        for choice in group.Choices
+        {
+            editor.ChoiceRows.Push({Header: false, Caption: choice.Caption, Choice: choice})
+            labels.Push(choice.Caption)
+        }
+    }
+    SetAccessibleTextFont(popup, "s11 Norm c382314", LauncherThemeFont())
+    editor.Choice := popup.Add("DropDownList", "x28 y" y " w" width " r10 Choose2 +0x0010 +0x0200 BackgroundE0C99D c382314", labels)
+    editor.ChoiceHeight := Max(23, MeasureAccessibleSingleLineText(editor.Choice, "Ag").Height + 8)
+    NativeListV2SetItemHeights(editor)
+    editor.Choice.GetPos(, , , &height)
+    y += Max(height, editor.ChoiceHeight + 4) + 8
+    y := AddNativeMacroListButtons(popup, editor, [["add", "Add"], ["replace", "Replace"], ["duplicate", "Duplicate"]], y, width)
+    ; Keyboard-accessible alternatives to the inline row icons.
+    y := AddNativeMacroListButtons(popup, editor, [["edit", "Edit selected"], ["remove", "Remove selected"]], y, width)
+    SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+    editor.Feedback := AddGoldPromptText(popup, "x28 y" y " w" width " BackgroundTrans +Wrap", "", true)
+    height := Max(MeasureAccessibleWrappedText(editor.Feedback, "Changes are not saved. Check the selected list and its events before applying.", width),
+        MeasureAccessibleSingleLineText(editor.Feedback, "Ag").Height * 2) + 6
+    editor.Feedback.Move(, , , height), y += height + 6
+    y := AddNativeMacroListButtons(popup, editor, [["apply", "Apply"], ["cancel", "Cancel"]], y, width)
+    editor.Height := y + 16
+    editor.Mode.OnEvent("Change", NativeMacroListSwitch.Bind(editor))
+    editor.Rows.OnEvent("Change", NativeMacroListV2Selection.Bind(editor))
+    editor.Choice.OnEvent("Change", NativeListV2ChoiceChanged.Bind(editor))
+    NativeListV2RefreshRows(editor, 1)
+    return editor
+}
+
+NativeMacroListV2Selection(editor, *)
+{
+    NativeListV2UpdateActions(editor)
+}
+
+NativeListV2RefreshRows(editor, selected := 0)
+{
+    if editor.Closed
+        return
+    labels := [], items := editor.Lists[editor.Index]
+    for index, row in items
+    {
+        caption := Format("{:02}", index) "    " ListV2RowCaption(row, editor.View)
+        if editor.View.Types[row.Kind].Editor = "order" && row.Value != "" && !IsObject(ListV2OrderTokens(row, editor.View))
+            caption .= " (Review order)"
+        labels.Push(caption)
+    }
+    top := DllCall("SendMessageW", "Ptr", editor.Rows.Hwnd, "UInt", 0x018E, "Ptr", 0, "Ptr", 0, "Ptr")
+    editor.RowLabels := labels
+    editor.Rows.Delete()
+    if labels.Length
+    {
+        editor.Rows.Add(labels)
+        DllCall("SendMessageW", "Ptr", editor.Rows.Hwnd, "UInt", 0x0197, "Ptr", Max(0, Min(top, labels.Length - 1)), "Ptr", 0)
+        if selected
+            editor.Rows.Choose(Min(selected, labels.Length))
+    }
+    DllCall("user32\InvalidateRect", "Ptr", editor.Rows.Hwnd, "Ptr", 0, "Int", 1)
+    NativeListV2UpdateActions(editor)
+}
+
+NativeListV2UpdateActions(editor)
+{
+    if editor.Closed || !DllCall("IsWindow", "Ptr", editor.Gui.Hwnd)
+        return
+    items := editor.Lists[editor.Index], index := editor.Rows.Value
+    valid := index >= 1 && index <= items.Length, ready := !editor.Busy && !IsObject(editor.Child)
+    editor.Mode.Enabled := ready, editor.Rows.Enabled := ready, editor.Choice.Enabled := ready
+    for action, button in editor.Buttons
+    {
+        allowed := ready
+        switch action
+        {
+            case "add": allowed := allowed && items.Length < 100 && editor.NextIds[editor.Index] <= 999999999 && NativeListV2IsChoice(editor, editor.Choice.Value)
+            case "duplicate": allowed := allowed && valid && items.Length < 100 && editor.NextIds[editor.Index] <= 999999999
+            case "replace": allowed := allowed && valid && NativeListV2IsChoice(editor, editor.Choice.Value)
+            case "edit", "remove": allowed := allowed && valid
+            case "up": allowed := allowed && valid && index > 1
+            case "down": allowed := allowed && valid && index < items.Length
+            case "cancel": allowed := true
+        }
+        button.Enabled := !!allowed
+    }
+    editor.Buttons["cancel"].Text := editor.Busy ? "Close" : "Cancel"
+}
+
+NativeListV2CommitRow(editor, mode, index, row)
+{
+    if editor.Closed || editor.Busy
+        return false
+    items := editor.Lists[editor.Index], candidate := items.Clone()
+    if (mode = "add" && (index < 1 || index > items.Length + 1))
+        || (mode != "add" && (index < 1 || index > items.Length || items[index].Id != row.Id))
+        return false
+    if mode = "add"
+        candidate.InsertAt(index, row)
+    else
+        candidate[index] := row
+    try ListV2RowText(candidate)
+    catch
+    {
+        editor.Feedback.Text := "The list exceeds its data limit. Shorten a property or remove an event."
+        return false
+    }
+    editor.Lists[editor.Index] := candidate
+    if mode = "add"
+        editor.NextIds[editor.Index] += 1
+    NativeListV2RefreshRows(editor, index)
+    return true
+}
+
+NativeListV2Action(editor, action, *)
+{
+    if editor.Closed
+        return
+    if action = "cancel"
+    {
+        CloseNativeMacroListEditor(editor.Parent)
+        return
+    }
+    if editor.Busy || IsObject(editor.Child) || !editor.Buttons.Has(action) || !editor.Buttons[action].Enabled
+        return
+    if action = "apply"
+    {
+        SendNativeMacroPanelCommand("list-save-v2", "", "", editor.Lists)
+        return
+    }
+    items := editor.Lists[editor.Index], selected := editor.Rows.Value
+    editor.Feedback.Text := ""
+    if action = "add" || action = "replace"
+    {
+        if !NativeListV2IsChoice(editor, editor.Choice.Value)
+            return
+        choice := editor.ChoiceRows[editor.Choice.Value].Choice
+        index := action = "add" ? (selected ? selected + 1 : items.Length + 1) : selected
+        id := action = "add" ? editor.NextIds[editor.Index] : items[selected].Id
+        row := {Id: id, Kind: choice.Kind, Name: "", Value: choice.Value}
+        if editor.View.Types[row.Kind].Editor != "none"
+            OpenNativeListV2Property(editor, action, index, row)
+        else
+            NativeListV2CommitRow(editor, action, index, row)
+        return
+    }
+    if selected < 1 || selected > items.Length
+        return
+    switch action
+    {
+        case "edit":
+            source := items[selected]
+            OpenNativeListV2Property(editor, "replace", selected, {Id: source.Id, Kind: source.Kind, Value: source.Value, Name: source.Name})
+            return
+        case "remove": items.RemoveAt(selected)
+        case "duplicate":
+            source := items[selected]
+            NativeListV2CommitRow(editor, "add", selected + 1, {Id: editor.NextIds[editor.Index], Kind: source.Kind, Value: source.Value, Name: source.Name})
+            return
+        case "up", "down":
+            target := selected + (action = "up" ? -1 : 1)
+            if NativeMacroListMove(items, selected, target)
+                selected := target
+    }
+    NativeListV2RefreshRows(editor, selected)
+}
+
+OpenNativeListV2Editor(panel)
+{
+    spec := panel.Link.PanelSpec.ListEditor, view := ReadNativeListV2View(panel.Link, spec)
+    if !IsObject(view)
+    {
+        UpdateNativeMacroPanelFeedback(panel, "The list is not ready. Try opening it again.")
+        return
+    }
+    popup := 0
+    try
+    {
+        popup := CreateGoldNativePrompt(panel.Gui, "tes3np - " spec.Title, 660, 620)
+        editor := NativeListV2Content(popup, panel, spec, view, 604), panel.ListEditor := editor
+        if !AttachNativeMacroListDrag(editor) || !NativeListV2AttachControls(editor)
+            throw Error("Could not initialize native list controls.")
+        popup.NativePromptHeight := editor.Height
+        popup.NativePromptBackground.Move(, , , editor.Height - 4)
+        popup.OnEvent("Escape", CloseNativeMacroListEditor.Bind(panel))
+        popup.OnEvent("Close", CloseNativeMacroListEditor.Bind(panel))
+        editor.ParentWasEnabled := !!DllCall("IsWindowEnabled", "Ptr", panel.Gui.Hwnd)
+        DllCall("EnableWindow", "Ptr", panel.Gui.Hwnd, "Int", 0)
+        ShowGoldNativePrompt(popup)
+        NativeListV2SetItemHeights(editor)
+        NativeListV2RefreshRows(editor, 1)
+    }
+    catch
+    {
+        if IsObject(panel.ListEditor)
+            CloseNativeMacroListEditor(panel)
+        else if IsObject(popup)
+            try CloseGoldNativePrompt(popup)
+        UpdateNativeMacroPanelFeedback(panel, "Could not open the list editor. Close and reopen the extension.")
+    }
+}
+
+CloseNativeListV2Editor(editor)
+{
+    if editor.Closed
+        return
+    editor.Closed := true
+    if IsObject(editor.Child)
+        CloseNativeListV2Property(editor.Child)
+    try NativeListV2DetachControls(editor)
+    try DetachNativeMacroListDrag(editor)
+    try CloseGoldNativePrompt(editor.Gui)
+    try NativeListV2ReleaseCallback(editor)
+    if editor.ParentWasEnabled && DllCall("IsWindow", "Ptr", editor.Parent.Gui.Hwnd)
+        DllCall("EnableWindow", "Ptr", editor.Parent.Gui.Hwnd, "Int", 1)
+}
+
+; Per-instance properties are local to the nested draft. The host edits text
+; or a bounded ordered multiset; semantic validation remains extension-owned.
+OpenNativeListV2Property(editor, mode, index, row)
+{
+    type := editor.View.Types[row.Kind], popup := 0, width := 504
+    try
+    {
+        popup := CreateGoldNativePrompt(editor.Gui, "tes3np - Edit event", 560, 400)
+        child := {Version: 2, IsChild: true, Gui: popup, Editor: editor, Mode: mode, Index: index, Row: row,
+            Type: type, Closed: false, Buttons: Map(), Route: 0, Steps: [], UseDefault: row.Value = "", Stale: false,
+            ParentWasEnabled: false, DragFrom: 0, DragMessage: 0, DragCallback: 0}
+        editor.Child := child
+        y := 18
+        SetAccessibleTextFont(popup, "s17 Bold cC5A45C", LauncherThemeFont())
+        y += 34 + AddGoldPromptCopy(popup, 28, y, width, 34, "Edit event", true) + 6
+        SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+        y += 22 + AddGoldPromptCopy(popup, 28, y, width, 22, ListV2RowCaption(row, editor.View, false), true) + 8
+        y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, "Custom display name (optional)")
+        SetAccessibleTextFont(popup, "s11 Norm c382314", LauncherThemeFont())
+        child.NameEdit := popup.Add("Edit", "x28 y" y " w" width " Limit64 BackgroundE0C99D c382314", row.Name)
+        child.NameEdit.GetPos(, , , &height), y += height + 8
+        y := AddNativeMacroListButtons(popup, child, [["reset-name", "Restore original name"]], y, width)
+        SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+        if type.Editor = "text"
+        {
+            y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, type.Label)
+            SetAccessibleTextFont(popup, "s11 Norm c382314", LauncherThemeFont())
+            child.ValueEdit := popup.Add("Edit", "x28 y" y " w" width " Limit" type.MaxLength " BackgroundE0C99D c382314", row.Value)
+            child.ValueEdit.GetPos(, , , &height), y += height + 8
+        }
+        else if type.Editor = "order"
+        {
+            y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, type.Label)
+            if editor.View.Routes.Has(row.Kind)
+            {
+                child.Route := editor.View.Routes[row.Kind], tokens := ListV2OrderTokens(row, editor.View)
+                child.Stale := !IsObject(tokens), child.Steps := child.Stale ? [] : tokens
+                SetAccessibleTextFont(popup, "s11 Norm cEDE1C9", LauncherThemeFont())
+                child.Rows := popup.Add("ListBox", "x28 y" y " w" width " r6 +0x100000 Background241C12 cEDE1C9", [])
+                child.Rows.GetPos(, , , &height), y += height + 8
+                y := AddNativeMacroListButtons(popup, child, [["route-up", "Move up"], ["route-down", "Move down"]], y, width)
+                child.Rows.OnEvent("Change", NativeListV2RouteSelection.Bind(child))
+                if !NativeListV2AttachRouteDrag(child)
+                    throw Error("Could not initialize ordered property drag list.")
+            }
+            else
+            {
+                child.Stale := row.Value != ""
+                y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, "The current route can use its default order only.")
+            }
+            y := AddNativeMacroListButtons(popup, child, [["reset-route", "Restore default order"]], y, width)
+        }
+        SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+        child.Feedback := AddGoldPromptText(popup, "x28 y" y " w" width " BackgroundTrans +Wrap", "", true)
+        height := Max(MeasureAccessibleWrappedText(child.Feedback, "The saved order needs review. Restore its default order to continue.", width),
+            MeasureAccessibleSingleLineText(child.Feedback, "Ag").Height * 2) + 6
+        child.Feedback.Move(, , , height), y += height + 6
+        y := AddNativeMacroListButtons(popup, child, [["ok", "Apply event"], ["cancel", "Cancel"]], y, width)
+        if child.Stale
+            child.Feedback.Text := "The saved order needs review. Restore its default order to continue."
+        if child.HasOwnProp("Rows")
+            NativeListV2RouteRefresh(child, 1)
+        popup.NativePromptHeight := y + 16
+        popup.NativePromptBackground.Move(, , , popup.NativePromptHeight - 4)
+        popup.OnEvent("Close", CloseNativeListV2Property.Bind(child))
+        popup.OnEvent("Escape", CloseNativeListV2Property.Bind(child))
+        child.ParentWasEnabled := !!DllCall("IsWindowEnabled", "Ptr", editor.Gui.Hwnd)
+        DllCall("EnableWindow", "Ptr", editor.Gui.Hwnd, "Int", 0)
+        ShowGoldNativePrompt(popup)
+    }
+    catch
+    {
+        if IsObject(editor.Child)
+            CloseNativeListV2Property(editor.Child)
+        else if IsObject(popup)
+            try CloseGoldNativePrompt(popup)
+        editor.Feedback.Text := "Could not open event properties."
+    }
+}
+
+CloseNativeListV2Property(child, *)
+{
+    if child.Closed
+        return
+    child.Closed := true, editor := child.Editor, editor.Child := 0
+    if child.DragMessage && IsObject(child.DragCallback)
+        OnMessage(child.DragMessage, child.DragCallback, 0)
+    try CloseGoldNativePrompt(child.Gui)
+    if child.ParentWasEnabled && !editor.Closed && DllCall("IsWindow", "Ptr", editor.Gui.Hwnd)
+        DllCall("EnableWindow", "Ptr", editor.Gui.Hwnd, "Int", 1)
+    if !editor.Closed
+        NativeListV2UpdateActions(editor)
+}
+
+NativeListV2PropertyAction(child, action, *)
+{
+    if child.Closed
+        return
+    switch action
+    {
+        case "cancel": CloseNativeListV2Property(child)
+        case "reset-name": child.NameEdit.Value := ""
+        case "reset-route":
+            child.Steps := IsObject(child.Route) ? child.Route.Steps.Clone() : []
+            child.Stale := false, child.UseDefault := true, child.Feedback.Text := ""
+            if child.HasOwnProp("Rows")
+                NativeListV2RouteRefresh(child, 1)
+        case "route-up", "route-down":
+            index := child.Rows.Value, target := index + (action = "route-up" ? -1 : 1)
+            if !child.Stale && NativeMacroListMove(child.Steps, index, target)
+            {
+                child.UseDefault := false
+                NativeListV2RouteRefresh(child, target)
+            }
+        case "ok":
+            name := child.NameEdit.Value, value := child.Row.Value
+            if child.Type.Editor = "text"
+                value := child.ValueEdit.Value
+            else if child.Type.Editor = "order"
+            {
+                if child.Stale
+                {
+                    child.Feedback.Text := "Restore the default order before applying."
+                    return
+                }
+                try value := child.UseDefault ? "" : ListV2OrderValue(child.Steps, child.Route)
+                catch
+                {
+                    child.Feedback.Text := "The ordered property is invalid."
+                    return
+                }
+            }
+            if !ListV2Text(name, 64) || !ListV2Text(value, child.Type.MaxLength)
+            {
+                child.Feedback.Text := "Use single-line values within the field limits."
+                return
+            }
+            row := {Id: child.Row.Id, Kind: child.Row.Kind, Name: name, Value: value}
+            if !NativeListV2CommitRow(child.Editor, child.Mode, child.Index, row)
+            {
+                child.Feedback.Text := "The list exceeds its data limit. Shorten this property."
+                return
+            }
+            CloseNativeListV2Property(child)
+    }
+}
+
+NativeListV2RouteRefresh(child, selected := 0)
+{
+    labels := []
+    for index, token in child.Steps
+        labels.Push(Format("{:02}", index) "    " child.Route.ByToken[token])
+    child.Rows.Delete()
+    if labels.Length
+    {
+        child.Rows.Add(labels)
+        if selected
+            child.Rows.Choose(Min(selected, labels.Length))
+    }
+    NativeListV2RouteSelection(child)
+}
+
+NativeListV2RouteSelection(child, *)
+{
+    if child.Closed
+        return
+    index := child.Rows.Value
+    child.Buttons["route-up"].Enabled := !child.Stale && index > 1
+    child.Buttons["route-down"].Enabled := !child.Stale && index >= 1 && index < child.Steps.Length
+}
+
+NativeListV2AttachRouteDrag(child)
+{
+    if !DllCall("comctl32\MakeDragList", "Ptr", child.Rows.Hwnd, "Int")
+        return false
+    child.DragMessage := DllCall("user32\RegisterWindowMessageW", "WStr", "commctrl_DragListMsg", "UInt")
+    if !child.DragMessage
+        return false
+    child.DragCallback := NativeListV2RouteDrag.Bind(child)
+    OnMessage(child.DragMessage, child.DragCallback, 1)
+    return true
+}
+
+NativeListV2RouteDrag(child, wParam, lParam, msg, hwnd)
+{
+    if child.Closed || child.Stale || !lParam || hwnd != child.Gui.Hwnd || NumGet(lParam, A_PtrSize, "Ptr") != child.Rows.Hwnd
+        return
+    notification := NumGet(lParam, 0, "UInt"), point := NumGet(lParam, A_PtrSize * 2, "Int64")
+    index := DllCall("comctl32\LBItemFromPt", "Ptr", child.Rows.Hwnd, "Int64", point, "Int", notification = 1158, "Int") + 1
+    switch notification
+    {
+        case 1157:
+            child.DragFrom := index >= 1 && index <= child.Steps.Length ? index : 0
+            return child.DragFrom ? 1 : 0
+        case 1158:
+            if child.DragFrom && index >= 1 && index <= child.Steps.Length
+            {
+                child.Rows.Choose(index)
+                return 3
+            }
+            return 1
+        case 1159:
+            from := child.DragFrom, child.DragFrom := 0
+            if NativeMacroListMove(child.Steps, from, index)
+            {
+                child.UseDefault := false
+                NativeListV2RouteRefresh(child, index)
+            }
+            else if from
+                child.Rows.Choose(from)
+            NativeListV2RouteSelection(child)
+            return 0
+        case 1160:
+            if child.DragFrom
+                child.Rows.Choose(child.DragFrom)
+            child.DragFrom := 0
+            NativeListV2RouteSelection(child)
+            return 0
     }
 }
