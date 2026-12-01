@@ -304,40 +304,23 @@ internal sealed partial class GameChatWindow
             catch (Exception) { }
         }
 
-        async Task ProbeUnclippedHover(CoreWebView2 core)
-        {
-            // Diagnostic A/B only before the first picker is shown.
-            // Keep the opaque loading cover and never click a reaction.
-            if (shownPicker || !lastCrop.IsEmpty || IsDisposed || !IsPickerWindowActive() ||
-                (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))) return;
-            var original = Bounds;
-            try
-            {
-                PlacePicker(browserSize, false);
-                await Task.Delay(250);
-                if (IsDisposed || !IsPickerWindowActive() ||
-                    (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))) return;
-                lastHoverPoint = null;
-                hoverDispatched = false;
-                await MovePointerOverUpdate(core);
-                await Task.Delay(500);
-                await CapturePickerProbe(core, 9);
-            }
-            catch (Exception) { }
-            finally { if (!IsDisposed) Bounds = original; }
-        }
-
         async Task<PickerOpenResult> OpenAndPresent(CoreWebView2 core)
         {
             if (IsDisposed || !IsPickerWindowActive()) return PickerOpenResult.NeedsFocus;
             if (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))
                 return PickerOpenResult.PageUnavailable;
             openingPicker = true;
+            var originalBounds = Bounds;
+            bool presented = false;
             try
             {
                 var existing = await ReadPickerView(core);
                 if (IsDisposed || !IsPickerWindowActive()) return PickerOpenResult.NeedsFocus;
-                if (existing?.Picker is { } ready && PresentPicker(ready)) return PickerOpenResult.Opened;
+                if (existing?.Picker is { } ready && PresentPicker(ready))
+                {
+                    presented = true;
+                    return PickerOpenResult.Opened;
+                }
 
                 string prepared = await core.ExecuteScriptAsync("window.tes3npPrepareReactionPicker?.() ?? false")
                     .WaitAsync(TimeSpan.FromSeconds(3));
@@ -347,7 +330,27 @@ internal sealed partial class GameChatWindow
                 pickerProbes.Clear();
                 lastHoverPoint = null;
                 hoverDispatched = false;
-                // Let Discord receive focus only after its channel has an opaque cover.
+
+                // The full native browser must be exposed to input while Discord
+                // resolves the message's reaction control. A large CSS viewport
+                // inside a small clipped HWND does not deliver equivalent hover
+                // input. Keep the opaque page cover until the emoji picker exists.
+                // Reset an earlier picker crop when reopening after a focus change.
+                if (!lastCrop.IsEmpty)
+                {
+                    if (SetWindowRgn(browser.Handle, IntPtr.Zero, true) == 0)
+                        return PickerOpenResult.PreparationFailed;
+                    browser.Location = Point.Empty;
+                    lastCrop = Rectangle.Empty;
+                }
+                PlacePicker(browserSize, false);
+                await Task.Delay(250);
+                if (IsDisposed || !IsPickerWindowActive()) return PickerOpenResult.NeedsFocus;
+                if (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))
+                    return PickerOpenResult.PageUnavailable;
+                if (viewport.ClientSize.Width < browserSize.Width ||
+                    viewport.ClientSize.Height < browserSize.Height)
+                    return PickerOpenResult.PreparationFailed;
                 status.Hide();
                 browser.Focus();
                 for (int attempt = 0; attempt < 9; attempt++)
@@ -364,7 +367,6 @@ internal sealed partial class GameChatWindow
                     if (IsDisposed || !IsPickerWindowActive()) return PickerOpenResult.NeedsFocus;
                     if (attempt == 8)
                     {
-                        await ProbeUnclippedHover(core);
                         SavePickerProbe(false);
                         return PickerOpenResult.TriggerMissing;
                     }
@@ -389,6 +391,7 @@ internal sealed partial class GameChatWindow
                         measured = true;
                         if (PresentPicker(view))
                         {
+                            presented = true;
                             SavePickerProbe(true);
                             return PickerOpenResult.Opened;
                         }
@@ -397,7 +400,13 @@ internal sealed partial class GameChatWindow
                 }
                 return measured ? PickerOpenResult.InvalidCrop : PickerOpenResult.MenuMissing;
             }
-            finally { openingPicker = false; }
+            finally
+            {
+                // A failed or deferred open must not leave the oversized
+                // loading window in place. Successful opens use the picker crop.
+                if (!presented && !IsDisposed) Bounds = originalBounds;
+                openingPicker = false;
+            }
         }
 
         bool PresentPicker(PickerViewport view)

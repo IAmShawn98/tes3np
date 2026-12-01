@@ -590,15 +590,26 @@ expect(
     and "otherMessageMatches, unscopedMatches" in updates_extract
     and "window.setTimeout(stop, 3000)" in updates_extract
     and 'Path.Combine(Path.GetTempPath(), "tes3np-reaction-picker-success.json")' in source
-    and "await ProbeUnclippedHover(core);" in source
-    and "finally { if (!IsDisposed) Bounds = original; }" in source
+    and "if (!presented && !IsDisposed) Bounds = originalBounds;" in source
     and 'RunServerUpdateAction(core, new("picker-probe", postId))' in source
     and "JsonSerializer.Deserialize<int[]>(result)" in source
     and "values?.Length == ProbeFields.Length" in source
     and 'Path.Combine(Path.GetTempPath(), "tes3np-reaction-picker-diagnostic.json")' in source
     and in_order(section_between(source, "async Task<PickerOpenResult> OpenAndPresent(", "bool PresentPicker("),
-                 "await CapturePickerProbe(core, attempt);", "await ProbeUnclippedHover(core);",
+                 "await CapturePickerProbe(core, attempt);",
                  "SavePickerProbe(false);", "return PickerOpenResult.TriggerMissing;"),
+)
+expect(
+    "Discord reaction discovery uses the full native viewport under the loading cover before cropping the picker",
+    in_order(section_between(source, "async Task<PickerOpenResult> OpenAndPresent(", "bool PresentPicker("),
+             'window.tes3npPrepareReactionPicker?.() ?? false',
+             "SetWindowRgn(browser.Handle, IntPtr.Zero, true)", "browser.Location = Point.Empty;",
+             "lastCrop = Rectangle.Empty;", "PlacePicker(browserSize, false);",
+             "viewport.ClientSize.Width < browserSize.Width", "status.Hide();", "browser.Focus();",
+             'RunServerUpdateAction(core, new("picker", postId))', "await MovePointerOverUpdate(core);",
+             "if (PresentPicker(view))", "SavePickerProbe(true);",
+             "if (!presented && !IsDisposed) Bounds = originalBounds;")
+    and "ProbeUnclippedHover" not in source,
 )
 expect(
     "Game Updates header reverses its expand/collapse indicator without changing jump-latest",
