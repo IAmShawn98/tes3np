@@ -72,6 +72,37 @@ PreviewLauncherSettings(settings, scaleList, textList, readability, reduceMotion
     global LauncherGui, LauncherScale, LauncherScaleMode, LauncherRequestedScale
     global AccessibilityTextSize, EnhancedReadability, ReduceMotion, FollowWindowsAccessibility
     global V016ReadabilityState, V016FollowWindowsState
+    global WindowsAnimationsDisabled
+    draft := ReadV016SettingsDraft(settings)
+    plan := PlanV016SettingsChange(settings.SavedPreferences, draft)
+    if !plan.Changed
+    {
+        settings.Opt("+OwnDialogs")
+        MsgBox(reset ? "Settings are already at their defaults." : "No changes to save.",
+            "tes3np — Launcher Settings", "Iconi")
+        return
+    }
+    ; A nonvisual save never refreshes the launcher or asks about appearance.
+    if !plan.Visual
+    {
+        try
+        {
+            SaveLauncherDisplaySettings(draft.Scale, draft.Text, draft.Readability,
+                draft.ReduceMotion, draft.FollowWindows, draft.AutoMaximize)
+        }
+        catch Error as err
+        {
+            LogLauncherEvent("UI | Settings save failed (" Type(err) ", line " err.Line ").")
+            settings.Opt("+OwnDialogs")
+            MsgBox("Could not save your settings. Please try again.", "tes3np — Launcher Settings", "Icon!")
+            return
+        }
+        ReduceMotion := draft.ReduceMotion || (draft.FollowWindows && WindowsAnimationsDisabled)
+        settings.Opt("+OwnDialogs")
+        MsgBox("Settings saved.", "tes3np — Launcher Settings", "Iconi")
+        CloseLauncherSettingsV016(settings)
+        return
+    }
     oldScale := LauncherScale, oldRequestedScale := LauncherRequestedScale, oldMode := LauncherScaleMode
     oldText := AccessibilityTextSize
     oldReadability := EnhancedReadability, oldReduceMotion := ReduceMotion, oldFollowWindows := FollowWindowsAccessibility
@@ -107,7 +138,7 @@ PreviewLauncherSettings(settings, scaleList, textList, readability, reduceMotion
         {
             operation := "save"
             SaveLauncherDisplaySettings(pendingScale, AccessibilityTextSize,
-                requestedReadability, requestedReduceMotion, FollowWindowsAccessibility)
+                requestedReadability, requestedReduceMotion, FollowWindowsAccessibility, draft.AutoMaximize)
             saved := true
         }
     }
@@ -139,6 +170,8 @@ PreviewLauncherSettings(settings, scaleList, textList, readability, reduceMotion
     V016FollowWindowsState := followWindows.Value
     if settings.HasOwnProp("ReadabilityControl")
         UpdateV016ReadabilityLabel(settings.ReadabilityControl, V016ReadabilityState)
+    SetV016AutoMaximizeDraft(settings, settings.SavedPreferences.AutoMaximize)
+    UpdateV016SettingsAction(settings)
     ; Preview may have moved/rescaled the launcher; return Settings relative
     ; to that CURRENT location, not its pre-preview desktop coordinates.
     PositionOwnedMenuAtParent(settings, LauncherGui)
@@ -230,7 +263,7 @@ RefreshLauncherDisplay(message, settings)
     }
 }
 
-SaveLauncherDisplaySettings(scale, textSize, readability, reduceMotion, followWindows)
+SaveLauncherDisplaySettings(scale, textSize, readability, reduceMotion, followWindows, autoMaximize)
 {
     global DataFile
     temporary := DataFile ".display-" NewLauncherFileId() ".tmp"
@@ -245,6 +278,7 @@ SaveLauncherDisplaySettings(scale, textSize, readability, reduceMotion, followWi
         IniWrite(readability ? "1" : "0", temporary, "Accessibility", "EnhancedReadability")
         IniWrite(reduceMotion ? "1" : "0", temporary, "Accessibility", "ReduceMotion")
         IniWrite(followWindows ? "1" : "0", temporary, "Accessibility", "FollowWindows")
+        IniWrite(autoMaximize ? "1" : "0", temporary, "Launch", "AutoMaximizeGame")
         FileMove(temporary, DataFile, true)
     }
     finally

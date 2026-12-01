@@ -96,7 +96,12 @@ PlanV016MeasuredRows(groups)
                 height := Max(h, MeasureAccessibleWrappedText(control,
                     control.Text, Max(1, w - padding)) + Max(2, V016S(action ? 6 : 4)))
                 if action
+                {
+                    if control.Gui.HasOwnProp("SettingsAction") && control = control.Gui.SettingsAction
+                        height := Max(height, MeasureAccessibleWrappedText(control,
+                            "Save Changes", Max(1, w - padding)) + Max(2, V016S(6)))
                     actionHeight := Max(actionHeight, height)
+                }
             }
             originalTop := Min(originalTop, y)
             originalBottom := Max(originalBottom, y + h)
@@ -441,8 +446,7 @@ BuildV016MainSettingsRows(settings)
     copyExtra += AddV016SettingsCopy(settings, 32, V016S(269) + copyExtra, 448, 30,
         "Choose how big or small the launcher interface is for you.")
 
-    ; The game preference takes effect on the next character launch; it is
-    ; independent of the reversible launcher display preview.
+    ; Stage game launch preferences alongside the display settings.
     copyExtra += AddV016AutoMaximizeOption(settings, V016S(305) + copyExtra, GameAutoMaximizeEnabled())
 
     SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherMorrowindFont)
@@ -457,8 +461,14 @@ BuildV016MainSettingsRows(settings)
     followWindowsValue := {Value: FollowWindowsAccessibility ? 1 : 0}
     reduceMotionBox := {Value: settings.SavedReduceMotion}
 
-    AddStyledButton(settings, V016S(32), V016S(387) + copyExtra, V016S(214), V016S(30), "Preview Changes", ApplyV016LauncherSettings.Bind(settings, scaleList, textList, readabilityValue, reduceMotionBox, followWindowsValue))
-    AddStyledButton(settings, V016S(266), V016S(387) + copyExtra, V016S(214), V016S(30), "Reset Changes", ResetLauncherSettingsV016.Bind(settings, scaleList, textList, readability, readabilityValue, reduceMotionBox, followWindowsValue))
+    settings.SettingsAction := AddStyledButton(settings, V016S(32), V016S(387) + copyExtra, V016S(214), V016S(30), "Preview Changes", ApplyV016LauncherSettings.Bind(settings, scaleList, textList, readabilityValue, reduceMotionBox, followWindowsValue))
+    settings.SettingsScaleList := scaleList
+    settings.SettingsTextList := textList
+    settings.SettingsMotion := reduceMotionBox
+    settings.SavedPreferences := ReadV016SettingsDraft(settings)
+    scaleList.OnEvent("Change", UpdateV016SettingsAction.Bind(settings))
+    textList.OnEvent("Change", UpdateV016SettingsAction.Bind(settings))
+    AddStyledButton(settings, V016S(266), V016S(387) + copyExtra, V016S(214), V016S(30), "Reset Default Settings", ResetLauncherSettingsV016.Bind(settings, scaleList, textList, readability, readabilityValue, reduceMotionBox, followWindowsValue))
     AddStyledButton(settings, V016S(32), V016S(435) + copyExtra, V016S(214), V016S(30), "Launcher Data", OpenAppDataSettingsV016.Bind(settings))
     AddStyledButton(settings, V016S(266), V016S(435) + copyExtra, V016S(214), V016S(30), "TES3MP Setup", OpenClientSelectionSettings)
     ; Restore the original full-width Close Settings button exactly as it
@@ -476,6 +486,7 @@ BuildV016MainSettingsRows(settings)
         [mainRows[4]], [mainRows[5], mainRows[6]], [mainRows[7]],
         [mainRows[8]], [mainRows[9]], [mainRows[10]],
         [mainRows[11], mainRows[12]], [mainRows[13], mainRows[14]], [mainRows[15]]], true)
+    UpdateV016SettingsAction(settings)
     return {Rows: mainRows, Extra: copyExtra}
 }
 
@@ -632,22 +643,49 @@ AddV016AutoMaximizeOption(settings, y, enabled)
         MeasureAccessibleWrappedText(control, V016CheckLabel(true, "Auto-maximize game on launch"), availableWidth) + V016S(4),
         MeasureAccessibleWrappedText(control, V016CheckLabel(false, "Auto-maximize game on launch"), availableWidth) + V016S(4))
     control.Move(, , , height)
+    settings.AutoMaximizeControl := control
+    settings.PendingAutoMaximize := !!enabled
     control.OnEvent("Click", ToggleV016AutoMaximizeControl)
     return height + V016S(4)
 }
 
+ReadV016SettingsDraft(settings)
+{
+    global V016ReadabilityState, V016FollowWindowsState
+    scale := settings.SettingsScaleList.Value = 1 ? "Auto"
+        : Integer(StrReplace(settings.SettingsScaleList.Text, "%"))
+    return {Scale: scale, Text: settings.SettingsTextList.Text,
+        Readability: !!V016ReadabilityState, ReduceMotion: !!settings.SettingsMotion.Value,
+        FollowWindows: !!V016FollowWindowsState, AutoMaximize: !!settings.PendingAutoMaximize}
+}
+
+PlanV016SettingsChange(saved, draft)
+{
+    visual := saved.Scale != draft.Scale || saved.Text != draft.Text
+        || saved.Readability != draft.Readability || saved.FollowWindows != draft.FollowWindows
+    changed := visual || saved.ReduceMotion != draft.ReduceMotion || saved.AutoMaximize != draft.AutoMaximize
+    return {Visual: visual, Changed: changed, Caption: visual ? "Preview Changes" : "Save Changes"}
+}
+
+UpdateV016SettingsAction(settings, *)
+{
+    if !settings.HasOwnProp("SettingsAction")
+        return
+    plan := PlanV016SettingsChange(settings.SavedPreferences, ReadV016SettingsDraft(settings))
+    if settings.SettingsAction.Text != plan.Caption
+        SetPaintedLabelText(settings.SettingsAction, plan.Caption)
+}
+
+SetV016AutoMaximizeDraft(settings, enabled)
+{
+    settings.PendingAutoMaximize := !!enabled
+    settings.AutoMaximizeControl.Text := V016CheckLabel(enabled, "Auto-maximize game on launch")
+    UpdateV016SettingsAction(settings)
+}
+
 ToggleV016AutoMaximizeControl(control, *)
 {
-    global DataFile
-    enabled := !GameAutoMaximizeEnabled()
-    try
-        IniWrite(enabled ? "1" : "0", DataFile, "Launch", "AutoMaximizeGame")
-    catch
-    {
-        MsgBox("Could not save the game window preference.", "tes3np — Launcher Settings", "Icon!")
-        return
-    }
-    control.Text := V016CheckLabel(enabled, "Auto-maximize game on launch")
+    SetV016AutoMaximizeDraft(control.Gui, !control.Gui.PendingAutoMaximize)
 }
 
 ToggleV016ReadabilityControl(control, *)
@@ -655,6 +693,7 @@ ToggleV016ReadabilityControl(control, *)
     global V016ReadabilityState
     V016ReadabilityState := !V016ReadabilityState
     UpdateV016ReadabilityLabel(control, V016ReadabilityState)
+    UpdateV016SettingsAction(control.Gui)
 }
 
 UpdateV016ReadabilityLabel(control, state)
@@ -683,6 +722,7 @@ ResetLauncherSettingsV016(settings, scaleList, textList, readability, readabilit
     V016ReadabilityState := 0, V016FollowWindowsState := 1
     readability.Text := V016CheckLabel(0, "Enhanced readability")
     readabilityValue.Value := 0, reduceMotionBox.Value := 0, followWindowsValue.Value := 1
+    SetV016AutoMaximizeDraft(settings, true)
     PreviewLauncherSettings(settings, scaleList, textList, readabilityValue, reduceMotionBox, followWindowsValue, true)
 }
 

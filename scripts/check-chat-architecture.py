@@ -3000,6 +3000,8 @@ expect(
     and "V016FollowWindowsState := followWindows.Value" in display_settings
     and "UpdateV016ReadabilityLabel(settings.ReadabilityControl, V016ReadabilityState)" in display_settings
     and "CloseLauncherSettingsV016(settings)" in display_settings
+    and "SetV016AutoMaximizeDraft(settings, settings.SavedPreferences.AutoMaximize)" in display_settings
+    and "UpdateV016SettingsAction(settings)" in display_settings
     and in_order(
         launcher_scale_apply,
         "ApplyLauncherControlScale(suspendRedraw)",
@@ -3326,11 +3328,17 @@ expect(
 )
 display_save = section_between(display_settings, "\nSaveLauncherDisplaySettings(", "\nAccessibilityFontSize(")
 expect(
-    "Display settings stage all five values before replacing the live INI",
+    "Settings stage all six values before replacing the live INI",
     'FileCopy(DataFile, temporary)' in display_save
     and 'FileMove(temporary, DataFile, true)' in display_save
-    and display_save.count('IniWrite(') == 5
+    and display_save.count('IniWrite(') == 6
+    and 'IniWrite(autoMaximize ? "1" : "0", temporary, "Launch", "AutoMaximizeGame")' in display_save
     and display_save.rfind('IniWrite(') < display_save.find('FileMove(temporary, DataFile, true)')
+    and "PlanV016SettingsChange(settings.SavedPreferences, draft)" in display_settings
+    and "if !plan.Visual" in display_settings
+    and in_order(display_settings, "if !plan.Visual", "Settings saved.", "RefreshLauncherDisplay(message, settings)")
+    and '"Reset Default Settings", ResetLauncherSettingsV016.Bind' in settings_ui
+    and "CheckV016SettingsActionState(panel)" in launcher_smoke_tests
     and 'IniWrite(value, DataFile' not in display_settings,
 )
 expect(

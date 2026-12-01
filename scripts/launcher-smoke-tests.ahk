@@ -1543,6 +1543,106 @@ CheckV016AutoMaximizeOption()
     }
 }
 
+; Exercise live draft callbacks without applying display changes or opening dialogs.
+CheckV016SettingsActionState(panel)
+{
+    global V016ReadabilityState, DataFile
+    saved := panel.SavedPreferences
+    if panel.SettingsAction.Text != "Save Changes" || PlanV016SettingsChange(saved, ReadV016SettingsDraft(panel)).Changed
+        throw Error("Clean settings must not request a preview.")
+    original := IniRead(DataFile, "Launch", "AutoMaximizeGame", "missing")
+    ToggleV016AutoMaximizeControl(panel.AutoMaximizeControl)
+    plan := PlanV016SettingsChange(saved, ReadV016SettingsDraft(panel))
+    if !plan.Changed || plan.Visual || panel.SettingsAction.Text != "Save Changes"
+        || IniRead(DataFile, "Launch", "AutoMaximizeGame", "missing") != original
+        throw Error("Nonvisual settings must stay staged until Save.")
+    ToggleV016ReadabilityControl(panel.ReadabilityControl)
+    if panel.SettingsAction.Text != "Preview Changes"
+        throw Error("Mixed settings must require visual preview.")
+    panel.SettingsAction.GetPos(, , &w, &h)
+    if h < MeasureAccessibleWrappedText(panel.SettingsAction, "Preview Changes", Max(1, w - V016S(8)))
+        throw Error("Preview action caption clips.")
+    ToggleV016ReadabilityControl(panel.ReadabilityControl)
+    if panel.SettingsAction.Text != "Save Changes"
+        throw Error("Reverting a visual change must restore Save Changes.")
+    ToggleV016AutoMaximizeControl(panel.AutoMaximizeControl)
+    if PlanV016SettingsChange(saved, ReadV016SettingsDraft(panel)).Changed
+        throw Error("Reverting all changes must leave a clean draft.")
+    for selector in [panel.SettingsScaleList, panel.SettingsTextList]
+    {
+        selected := selector.Value
+        selector.Choose(selected = 1 ? 2 : 1)
+        UpdateV016SettingsAction(panel)
+        if panel.SettingsAction.Text != "Preview Changes"
+            throw Error("Visual selector did not request preview.")
+        selector.Choose(selected)
+        UpdateV016SettingsAction(panel)
+    }
+    if panel.SettingsAction.Text != "Save Changes"
+        throw Error("Reverting selectors must restore Save Changes.")
+}
+
+; The same decision helper and staged INI writer used by the live page.
+; Never write the user's real settings or change the desktop in this fixture.
+CheckV016SettingsSavePlanning()
+{
+    global DataFile, AppDataDirectory
+    saved := {Scale: "Auto", Text: "Normal", Readability: false,
+        ReduceMotion: false, FollowWindows: true, AutoMaximize: true}
+    Loop 64
+    {
+        mask := A_Index - 1
+        draft := {Scale: mask & 1 ? 80 : "Auto", Text: mask & 2 ? "Large" : "Normal",
+            Readability: !!(mask & 4), ReduceMotion: !!(mask & 8),
+            FollowWindows: !(mask & 16), AutoMaximize: !(mask & 32)}
+        plan := PlanV016SettingsChange(saved, draft)
+        visual := !!(mask & 23)
+        if plan.Changed != !!mask || plan.Visual != visual
+            || plan.Caption != (visual ? "Preview Changes" : "Save Changes")
+            throw Error("Incorrect Settings save/preview classification: " mask)
+    }
+    oldDataFile := DataFile, oldAppData := AppDataDirectory
+    folder := A_Temp "\tes3np-settings-save-" NewLauncherFileId()
+    if FileExist(folder) || DirExist(folder)
+        throw Error("Settings save fixture already exists.")
+    DirCreate(folder)
+    try
+    {
+        AppDataDirectory := folder
+        DataFile := folder "\settings.ini"
+        IniWrite("preserve", DataFile, "Launch", "PreviousGameVideoMode")
+        IniWrite("preserve", DataFile, "Other", "Unrelated")
+        SaveLauncherDisplaySettings(80, "Large", true, true, false, false)
+        if IniRead(DataFile, "Launcher", "Scale") != "80"
+            || IniRead(DataFile, "Accessibility", "TextSize") != "Large"
+            || IniRead(DataFile, "Accessibility", "EnhancedReadability") != "1"
+            || IniRead(DataFile, "Accessibility", "ReduceMotion") != "1"
+            || IniRead(DataFile, "Accessibility", "FollowWindows") != "0"
+            || IniRead(DataFile, "Launch", "AutoMaximizeGame") != "0"
+            || IniRead(DataFile, "Launch", "PreviousGameVideoMode") != "preserve"
+            || IniRead(DataFile, "Other", "Unrelated") != "preserve"
+            throw Error("Settings save did not preserve the complete staged transaction.")
+        SaveLauncherDisplaySettings("Auto", "Normal", false, false, true, true)
+        if IniRead(DataFile, "Launcher", "Scale") != "Auto"
+            || IniRead(DataFile, "Accessibility", "TextSize") != "Normal"
+            || IniRead(DataFile, "Accessibility", "EnhancedReadability") != "0"
+            || IniRead(DataFile, "Accessibility", "ReduceMotion") != "0"
+            || IniRead(DataFile, "Accessibility", "FollowWindows") != "1"
+            || IniRead(DataFile, "Launch", "AutoMaximizeGame") != "1"
+            || IniRead(DataFile, "Launch", "PreviousGameVideoMode") != "preserve"
+            || IniRead(DataFile, "Other", "Unrelated") != "preserve"
+            throw Error("Settings defaults transaction did not preserve unrelated values.")
+        Loop Files folder "\*.tmp", "F"
+            throw Error("Settings save left a temporary file.")
+    }
+    finally
+    {
+        DataFile := oldDataFile, AppDataDirectory := oldAppData
+        DirDelete(folder, true)
+    }
+    try FileAppend("PASS: Settings save/preview decisions and isolated six-value INI transactions" Chr(10), "*")
+}
+
 ; Measure the production page without changing the user's display settings.
 CheckV016MainSettingsCompatibility()
 {
@@ -1572,6 +1672,7 @@ CheckV016MainSettingsCompatibility()
                     layout := BuildV016MainSettingsRows(panel)
                     if layout.Rows.Length != 15
                         throw Error("Settings compatibility fixture lost a control.")
+                    CheckV016SettingsActionState(panel)
                     panel.ParchmentExtra := layout.Extra
                     rects := [], selectors := 0
                     for control in layout.Rows
@@ -2906,6 +3007,7 @@ CheckInterfaceTextAccessibility()
     CheckMeasuredV016SettingsCopy()
     CheckV016AutoMaximizeOption()
     CheckV016MainSettingsCompatibility()
+    CheckV016SettingsSavePlanning()
     try FileAppend("CHECK: CheckMeasuredV016ActionRows (DPI=" A_ScreenDPI ")" Chr(10), "*")
     CheckMeasuredV016ActionRows()
     CheckV016DiagnosticsSpacing()
