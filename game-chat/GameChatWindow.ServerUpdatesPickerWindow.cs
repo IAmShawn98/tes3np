@@ -139,6 +139,10 @@ internal sealed partial class GameChatWindow
         DateTime focusedAt;
         bool checkingPicker, shownPicker, openingPicker, lostFocus;
         int missingChecks;
+        readonly List<object> pickerProbes = new();
+        PickerHoverPoint? lastHoverPoint;
+        bool hoverDispatched;
+        static readonly string[] ProbeFields = ["viewWidth", "viewHeight", "rowLeft", "rowTop", "rowRight", "rowBottom", "rowHovered", "documentFocused", "documentVisible", "rowButtons", "toolbarNodes", "reactionNamed", "globalMatches", "candidates", "outsideRow", "disabled", "notButton", "hidden", "offscreen", "occluded", "usable", "rowCenterHit"];
 
         internal DiscordReactionPickerForm(string postId, bool useCacheOptions, Rectangle anchor)
         {
@@ -251,6 +255,7 @@ internal sealed partial class GameChatWindow
                 result.Length == 0 || result[0] != '{') return;
             var point = JsonSerializer.Deserialize<PickerHoverPoint>(result);
             if (point is not { IsValid: true }) return;
+            lastHoverPoint = point;
             // Browser-local input only. Let Discord mount its normal hover
             // toolbar; the subsequent script clicks only the selected row's
             // enabled Add Reaction control. No desktop cursor movement.
@@ -258,6 +263,42 @@ internal sealed partial class GameChatWindow
                 JsonSerializer.Serialize(new { type = "mouseMoved", x = point.X, y = point.Y,
                     button = "none", buttons = 0, pointerType = "mouse" }))
                 .WaitAsync(TimeSpan.FromSeconds(3));
+            hoverDispatched = true;
+        }
+
+        async Task CapturePickerProbe(CoreWebView2 core, int attempt)
+        {
+            if (pickerProbes.Count >= 3 || IsDisposed || !IsPickerWindowActive() ||
+                (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))) return;
+            try
+            {
+                string result = await RunServerUpdateAction(core, new("picker-probe", postId));
+                if (IsDisposed || !IsPickerWindowActive() ||
+                    (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))) return;
+                int[]? values = result.Length <= 512 && result.StartsWith('[')
+                    ? JsonSerializer.Deserialize<int[]>(result) : null;
+                var probe = new Dictionary<string, int>();
+                if (values?.Length == ProbeFields.Length && values.All(value => value is >= -100000 and <= 100000))
+                    for (int i = 0; i < ProbeFields.Length; i++) probe[ProbeFields[i]] = values[i];
+                pickerProbes.Add(new { attempt, nativeBrowserWidth = browser.ClientSize.Width,
+                    nativeBrowserHeight = browser.ClientSize.Height, nativeClipWidth = viewport.ClientSize.Width,
+                    nativeClipHeight = viewport.ClientSize.Height, browserFocused = browser.ContainsFocus,
+                    hoverDispatched, lastHoverPoint, probe });
+            }
+            catch (Exception) { } // Diagnostic failure cannot block the picker.
+        }
+
+        void SavePickerFailureProbe()
+        {
+            try
+            {
+                // One bounded, replaceable local receipt. No Discord content or account data.
+                string path = Path.Combine(Path.GetTempPath(), "tes3np-reaction-picker-diagnostic.json");
+                File.WriteAllText(path, JsonSerializer.Serialize(new { schema = 1,
+                    capturedUtc = DateTime.UtcNow, failure = "TriggerMissing", probes = pickerProbes },
+                    new JsonSerializerOptions { WriteIndented = true }));
+            }
+            catch (Exception) { }
         }
 
         async Task<PickerOpenResult> OpenAndPresent(CoreWebView2 core)
@@ -277,6 +318,9 @@ internal sealed partial class GameChatWindow
                 if (IsDisposed || !IsPickerWindowActive()) return PickerOpenResult.NeedsFocus;
                 if (prepared != "true") return PickerOpenResult.PreparationFailed;
 
+                pickerProbes.Clear();
+                lastHoverPoint = null;
+                hoverDispatched = false;
                 // Let Discord receive focus only after its channel has an opaque cover.
                 status.Hide();
                 browser.Focus();
@@ -286,10 +330,22 @@ internal sealed partial class GameChatWindow
                     if (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))
                         return PickerOpenResult.PageUnavailable;
                     if (await RunServerUpdateAction(core, new("picker", postId)) == "\"clicked\"") break;
-                    if (attempt == 8) return PickerOpenResult.TriggerMissing;
+                    if (attempt == 1 || attempt == 5 || attempt == 8)
+                        await CapturePickerProbe(core, attempt);
+                    if (IsDisposed || !IsPickerWindowActive()) return PickerOpenResult.NeedsFocus;
+                    if (attempt == 8)
+                    {
+                        SavePickerFailureProbe();
+                        return PickerOpenResult.TriggerMissing;
+                    }
                     // Keep the pointer stable while Discord mounts its toolbar.
                     // Retry positioning once if the first render did not expose it.
-                    if (attempt == 0 || attempt == 4) await MovePointerOverUpdate(core);
+                    if (attempt == 0 || attempt == 4)
+                    {
+                        hoverDispatched = false;
+                        lastHoverPoint = null;
+                        await MovePointerOverUpdate(core);
+                    }
                     await Task.Delay(250);
                 }
                 bool measured = false;

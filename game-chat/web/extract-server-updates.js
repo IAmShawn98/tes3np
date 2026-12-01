@@ -38,13 +38,14 @@
 
   // A post with no reactions may expose Add Reaction only in its hover toolbar.
   // Resolve a post-local action; never click an arbitrary emoji or another post.
+  const addReactionSelectors = [
+    '[class^="reactionBtn_"], [class*=" reactionBtn_"], [class*="addReactButton_"]',
+    '[aria-label="Add Reaction" i], [aria-label^="Add Reaction " i], [title="Add Reaction" i], ' +
+      '[data-list-item-id$="add-reaction"], [data-tooltip-text="Add Reaction" i]'
+  ];
+
   function clickAddReaction(row) {
-    const selectors = [
-      '[class^="reactionBtn_"], [class*=" reactionBtn_"], [class*="addReactButton_"]',
-      '[aria-label="Add Reaction" i], [aria-label^="Add Reaction " i], [title="Add Reaction" i], ' +
-        '[data-list-item-id$="add-reaction"], [data-tooltip-text="Add Reaction" i]'
-    ];
-    for (const selector of selectors) {
+    for (const selector of addReactionSelectors) {
       for (const candidate of row.querySelectorAll(selector)) {
         const control = candidate.closest('button, [role="button"]') ??
           candidate.querySelector('button, [role="button"]') ?? candidate;
@@ -99,6 +100,43 @@
     return null;
   }
 
+  // Read-only failure evidence: fixed numeric fields, no message text, labels,
+  // HTML, identifiers, account data or URLs. Never invoke a reaction here.
+  function pickerProbe(row) {
+    const safe = value => Number.isFinite(value) ? Math.max(-100000, Math.min(100000, Math.round(value))) : -1;
+    const bounds = row.getBoundingClientRect();
+    const matches = [...new Set(addReactionSelectors.flatMap(selector => [...row.querySelectorAll(selector)]))].slice(0, 64);
+    const globalMatches = new Set(addReactionSelectors.flatMap(selector => [...document.querySelectorAll(selector)].slice(0, 64))).size;
+    let outsideRow = 0, disabled = 0, notButton = 0, hidden = 0, offscreen = 0, occluded = 0, usable = 0;
+    for (const candidate of matches) {
+      const control = candidate.closest('button, [role="button"]') ??
+        candidate.querySelector('button, [role="button"]') ?? candidate;
+      if (!row.contains(control)) { outsideRow++; continue; }
+      if (candidate.disabled || control.disabled || candidate.getAttribute('aria-disabled') === 'true' ||
+          control.getAttribute('aria-disabled') === 'true') { disabled++; continue; }
+      if (!control.matches('button, [role="button"]')) { notButton++; continue; }
+      const rect = control.getBoundingClientRect(), css = getComputedStyle(control);
+      if (!control.getClientRects().length || rect.width <= 0 || rect.height <= 0 ||
+          css.visibility !== 'visible' || css.display === 'none' || css.pointerEvents === 'none' ||
+          Number(css.opacity) === 0) { hidden++; continue; }
+      const x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+      if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) { offscreen++; continue; }
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || !control.contains(hit)) { occluded++; continue; }
+      usable++;
+    }
+    const x = (Math.max(0, bounds.left) + Math.min(window.innerWidth, bounds.right)) / 2;
+    const y = (Math.max(0, bounds.top) + Math.min(window.innerHeight, bounds.bottom)) / 2;
+    const hit = document.elementFromPoint(x, y);
+    return [window.innerWidth, window.innerHeight, bounds.left, bounds.top, bounds.right, bounds.bottom,
+      Number(row.matches(':hover')), Number(document.hasFocus()), Number(document.visibilityState === 'visible'),
+      row.querySelectorAll('button, [role="button"]').length,
+      row.querySelectorAll('[class*="buttons_"], [class*="buttonContainer_"], [role="toolbar"]').length,
+      row.querySelectorAll('[aria-label*="reaction" i], [title*="reaction" i], [data-list-item-id*="reaction" i]').length,
+      globalMatches, matches.length, outsideRow, disabled, notButton, hidden, offscreen, occluded, usable,
+      Number(!!hit && row.contains(hit))].map(safe);
+  }
+
   if (request) {
     const row = [...rows].find(item => messageId(item) === request.Id);
     if (!row) return 'missing';
@@ -113,6 +151,7 @@
       reaction.button.click();
       return 'clicked';
     }
+    if (request.Kind === 'picker-probe') return pickerProbe(row);
     if (request.Kind === 'picker-hover') return pickerHoverPoint(row);
     if (request.Kind === 'picker')
       return clickAddReaction(row) ? 'clicked' : 'unavailable';

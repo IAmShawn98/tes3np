@@ -565,7 +565,8 @@ expect(
     and 'row.scrollIntoView({ block: \'start\', behavior: \'instant\' })' in updates_extract
     and 'parent.scrollTop = Math.max(0, parent.scrollTop - 48)' in updates_extract
     and 'const nearTop = Math.min(24, (bottom - top) / 2)' in updates_extract
-    and 'if (attempt == 0 || attempt == 4) await MovePointerOverUpdate(core);' in source
+    and 'if (attempt == 0 || attempt == 4)' in source
+    and 'await MovePointerOverUpdate(core);' in source
     and 'const hit = document.elementFromPoint(x, y);' in updates_extract
     and 'hit && row.contains(hit)' in updates_extract
     and 'control.contains(hit)' in updates_extract
@@ -577,6 +578,20 @@ expect(
     and 'point is not { IsValid: true }' in source
     and 'await MovePointerOverUpdate(core);' in source
     and "return clickAddReaction(row) ? 'clicked' : 'unavailable';" in updates_extract,
+)
+expect(
+    "First-reaction failure diagnostics are bounded, read-only and scoped to the selected post",
+    "function pickerProbe(row)" in updates_extract
+    and "request.Kind === 'picker-probe'" in updates_extract
+    and "matches.length, outsideRow, disabled, notButton, hidden, offscreen, occluded, usable" in updates_extract
+    and ".slice(0, 64)" in updates_extract
+    and "pickerProbes.Count >= 3" in source
+    and 'RunServerUpdateAction(core, new("picker-probe", postId))' in source
+    and "JsonSerializer.Deserialize<int[]>(result)" in source
+    and "values?.Length == ProbeFields.Length" in source
+    and 'Path.Combine(Path.GetTempPath(), "tes3np-reaction-picker-diagnostic.json")' in source
+    and in_order(section_between(source, "async Task<PickerOpenResult> OpenAndPresent(", "bool PresentPicker("),
+                 "await CapturePickerProbe(core, attempt);", "SavePickerFailureProbe();", "return PickerOpenResult.TriggerMissing;"),
 )
 expect(
     "Game Updates header reverses its expand/collapse indicator without changing jump-latest",

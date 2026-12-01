@@ -36,6 +36,7 @@ function fixture({ inline = true, other = false, disabled = false, ariaDisabled 
   };
   const row = {
     id: 'chat-messages-510245417657827363-123',
+    matches(selector) { return selector === ':hover' && toolbarMounted; },
     querySelector(selector) { return selector.includes('message_') ? body : null; },
     querySelectorAll() { return toolbarMounted ? [button] : []; },
     contains(node) { return node === body || (node === button && !other); },
@@ -45,6 +46,9 @@ function fixture({ inline = true, other = false, disabled = false, ariaDisabled 
   };
   const document = {
     readyState: 'complete',
+    visibilityState: 'visible',
+    hasFocus() { return true; },
+    querySelectorAll() { return toolbarMounted ? [button] : []; },
     querySelector() { return { querySelectorAll() { return [row]; } }; },
     elementFromPoint(x, y) {
       if (covered) return {};
@@ -111,4 +115,26 @@ assert.equal(test.call('picker-hover', '456'), 'missing');
 assert.equal(test.scrolls, 0);
 assert.equal(test.clicks, 0);
 assert.equal(test.call('picker-target'), 'ready');
-console.log('PASS: post-local inline and hover-only reaction controls, hit testing, and rejection guards');
+// Probe is numeric-only and read-only, including controls rejected by discovery.
+test = fixture({ inline: false });
+let probe = test.call('picker-probe');
+assert.equal(probe.length, 22);
+assert.equal(probe.every(Number.isInteger), true);
+assert.equal(probe[13], 0);
+assert.equal(test.clicks, 0);
+assert.equal(test.scrolls, 0);
+test.mountToolbar();
+probe = test.call('picker-probe');
+assert.equal(probe[13], 1);
+assert.equal(probe[20], 1);
+assert.equal(test.clicks, 0);
+for (const [flag, index] of [['other', 14], ['disabled', 15], ['ariaDisabled', 15],
+  ['nonbutton', 16], ['hidden', 17], ['covered', 19]]) {
+  test = fixture({ [flag]: true });
+  probe = test.call('picker-probe');
+  assert.equal(probe[index], 1, flag);
+  assert.equal(probe[20], 0, flag);
+  assert.equal(test.clicks, 0, flag);
+}
+assert.equal(test.call('picker-probe', '456'), 'missing');
+console.log('PASS: reaction discovery and read-only bounded diagnostic probes');
