@@ -1988,7 +1988,11 @@ expect(
     and 'isCoveredSettings := IsObject(InterfaceFrameCover)' in loading_flicker
     and 'if isCharacterBook || isCoveredSettings' in loading_flicker
     and '0x0181' in loading_flicker
-    and 'Covered Settings unexpectedly lost WS_VISIBLE.' in launcher_smoke_tests,
+    and 'Covered Settings unexpectedly lost WS_VISIBLE.' in launcher_smoke_tests
+    and "targetWindow := LiveInterfaceWindowHwnd(InterfaceUpdateGui)" in loading_flicker
+    and "try hwnd := window.Hwnd" in loading_flicker
+    and 'face.Gui.HasOwnProp("SettingsAction") && face.Control = face.Gui.SettingsAction' in loading_flicker
+    and "CheckDestroyedInterfaceUpdateTarget()" in launcher_smoke_tests,
 )
 expect(
     "Note-row background and text are painted in one buffered native pass",

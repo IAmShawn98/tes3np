@@ -26,7 +26,8 @@ BeginInterfaceUpdate(gui := 0, message := "", showLoading := false, totalSteps :
         InterfaceParentRedrawSuppressed := false
         ; Hidden pages are already staged. WM_SETREDRAW(TRUE) would make a
         ; hidden book visible if an asynchronous macro import finishes there.
-        if !IsObject(target) || !DllCall("IsWindowVisible", "Ptr", target.Hwnd)
+        targetWindow := LiveInterfaceWindowHwnd(target)
+        if !targetWindow || !DllCall("IsWindowVisible", "Ptr", targetWindow)
             return
         InterfaceUpdateGui := target
         InterfaceCompletedSteps := 0
@@ -54,6 +55,16 @@ BeginInterfaceUpdate(gui := 0, message := "", showLoading := false, totalSteps :
     finally Critical(previousCritical)
 }
 
+LiveInterfaceWindowHwnd(window)
+{
+    if !IsObject(window)
+        return 0
+    hwnd := 0
+    ; A destroyed AHK Gui is still an object, but reading Hwnd throws.
+    try hwnd := window.Hwnd
+    return hwnd && DllCall("IsWindow", "Ptr", hwnd) ? hwnd : 0
+}
+
 EndInterfaceUpdate()
 {
     global CharacterPage, InterfaceUpdateGui, InterfaceUpdating, InterfaceUpdateDepth, InterfaceFrameCover
@@ -70,12 +81,13 @@ EndInterfaceUpdate()
     InterfaceUpdateDepth -= 1
     if InterfaceUpdateDepth > 0
         return
-    targetWindow := IsObject(InterfaceUpdateGui) ? InterfaceUpdateGui.Hwnd : 0
-    if !targetWindow || !DllCall("IsWindow", "Ptr", targetWindow)
+    targetWindow := LiveInterfaceWindowHwnd(InterfaceUpdateGui)
+    if !targetWindow
     {
         SetTimer(ShowSlowInterfaceLoading, 0)
         InterfaceUpdating := false
         InterfaceParentRedrawSuppressed := false
+        InterfaceUpdateGui := 0
         ReleaseInterfaceFrame()
         return
     }
@@ -111,8 +123,8 @@ EndInterfaceUpdate()
         if IsObject(InterfaceFrameCover)
         {
             for layer in [InterfaceFrameCover.Gui, InterfaceFrameCover.Dim, InterfaceFrameCover.Card]
-                if IsObject(layer)
-                    DllCall("SetWindowPos", "Ptr", layer.Hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x13)
+                if layerHwnd := LiveInterfaceWindowHwnd(layer)
+                    DllCall("SetWindowPos", "Ptr", layerHwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x13)
             ; DwmFlush synchronously waits for Desktop Window Manager and
             ; can hold the GUI thread indefinitely under GPU/remote-display
             ; contention; do not use it in an interactive menu transition.
@@ -128,6 +140,7 @@ EndInterfaceUpdate()
             SetTimer(ShowSlowInterfaceLoading, 0)
             InterfaceUpdating := false
             InterfaceParentRedrawSuppressed := false
+            InterfaceUpdateGui := 0
             ReleaseInterfaceFrame()
         }
         finally Critical(previousCritical)
@@ -446,6 +459,10 @@ EnsureInterfaceLoading()
 
 ButtonNeedsRenderCover(face)
 {
+    ; Settings owns its display preview and plain-save confirmation. Do not
+    ; route it through the character editor cover by matching a shared caption.
+    if face.Gui.HasOwnProp("SettingsAction") && face.Control = face.Gui.SettingsAction
+        return false
     text := face.Control.Text
     return text = "Manage Characters" || text = "Returning Fetcher" || text = "Edit"
         || text = "Add character" || text = "Save changes"

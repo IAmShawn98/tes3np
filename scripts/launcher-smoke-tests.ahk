@@ -1547,7 +1547,10 @@ CheckV016AutoMaximizeOption()
 CheckV016SettingsActionState(panel)
 {
     global V016ReadabilityState, DataFile
+    global ButtonFaces
     saved := panel.SavedPreferences
+    if ButtonNeedsRenderCover(ButtonFaces[panel.SettingsAction.Hwnd])
+        throw Error("Settings Save Changes must not use the character editor render cover.")
     if panel.SettingsAction.Text != "Save Changes" || PlanV016SettingsChange(saved, ReadV016SettingsDraft(panel)).Changed
         throw Error("Clean settings must not request a preview.")
     original := IniRead(DataFile, "Launch", "AutoMaximizeGame", "missing")
@@ -3901,11 +3904,59 @@ CheckLauncherInfoCardFit(together)
 }
 
 
+CheckDestroyedInterfaceUpdateTarget()
+{
+    global InterfaceUpdateDepth, InterfaceUpdateGui, InterfaceFrameCover
+    global InterfaceUpdating, InterfaceParentRedrawSuppressed, ButtonFaces
+    if InterfaceUpdateDepth || IsObject(InterfaceFrameCover)
+        throw Error("Interface cleanup fixture requires an idle transition.")
+    panel := Gui("-Caption -Border")
+    try
+    {
+        ; Exercise the original shared save-cover path, including a callback
+        ; which destroys the source GUI before ActivateThemedButton unwinds.
+        action := AddStyledButton(panel, 10, 10, 150, 30, "Save changes", (*) => panel.Destroy())
+        panel.Show("NA w180 h65")
+        if !ButtonNeedsRenderCover(ButtonFaces[action.Hwnd])
+            throw Error("Character editor save cover was removed.")
+        handle := action.Hwnd
+        ActivateThemedButton(handle)
+        if LiveInterfaceWindowHwnd(panel) || InterfaceUpdateDepth || InterfaceUpdating
+            || InterfaceParentRedrawSuppressed || IsObject(InterfaceFrameCover) || IsObject(InterfaceUpdateGui)
+            throw Error("Destroyed interface owner left stale transition state.")
+    }
+    finally
+    {
+        try panel.Destroy()
+        while InterfaceUpdateDepth > 0
+            EndInterfaceUpdate()
+    }
+    ; A subsequent real transition must work normally after the destroyed owner.
+    next := Gui("-Caption -Border")
+    try
+    {
+        next.Show("NA w180 h65")
+        BeginInterfaceUpdate(next, "Interface cleanup smoke", false)
+        try
+        {
+            if InterfaceUpdateDepth != 1 || !InterfaceUpdating
+                throw Error("Interface cleanup did not permit the next transition.")
+        }
+        finally EndInterfaceUpdate()
+        if InterfaceUpdateDepth || InterfaceUpdating || InterfaceParentRedrawSuppressed
+            || IsObject(InterfaceFrameCover) || IsObject(InterfaceUpdateGui)
+            throw Error("Subsequent interface transition did not unwind.")
+    }
+    finally next.Destroy()
+    try FileAppend("PASS: themed save callback may destroy its GUI without stale interface cleanup" Chr(10), "*")
+}
+
 CheckDisplaySettingsAndReleaseNotes()
 {
     global LauncherGui, LauncherHeading, LauncherScale, LauncherScaleMode, LauncherRequestedScale, ButtonFaces
     global V016SettingsGuiHwnd, InterfaceFrameCover
     CheckInterfaceTextAccessibility()
+    CheckDestroyedInterfaceUpdateTarget()
     CheckUpdateNoteCallbackLifetime()
     CheckExtremeDisplayFrameCoverage()
     if GetLauncherScaleForWorkArea(1920, 1040, 1.0) != 100
