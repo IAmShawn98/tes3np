@@ -36,6 +36,8 @@ RunLauncherChecks(args)
                 ExitApp(226)
             if !CheckFirstRunOpenMWConfiguration()
                 ExitApp(228)
+            if !CheckGameVideoModePlanning()
+                ExitApp(235)
             if !CheckExpansionPackToggleState()
                 ExitApp(229)
             if !CheckGameLoginProgressFit()
@@ -58,6 +60,44 @@ RunLauncherChecks(args)
     }
 }
 
+
+CheckGameVideoModePlanning()
+{
+    desired := Map("fullscreen", "false", "window border", "true")
+    source := "# comment" . Chr(10) . "[Video]" . Chr(10)
+        . "fullscreen = true" . Chr(10) . "resolution x = 1920" . Chr(10)
+        . "[Other]" . Chr(10) . "fullscreen = true" . Chr(10)
+    if !(PlanGameVideoSettings(source, Map()).Text == source)
+        return false
+    plan := PlanGameVideoSettings(source, desired)
+    if plan.Values["fullscreen"] != "true" || plan.Values["window border"] != "missing"
+        return false
+    expected := StrReplace(source, "[Video]" Chr(10), "[Video]" Chr(10) "window border = true" Chr(10))
+    expected := StrReplace(expected, "fullscreen = true" Chr(10) "resolution", "fullscreen = false" Chr(10) "resolution")
+    if !(plan.Text == expected) || !(PlanGameVideoSettings(plan.Text, desired).Text == plan.Text)
+        return false
+    restored := PlanGameVideoSettings(plan.Text, Map("fullscreen", "true", "window border", "missing"))
+    if !(restored.Text == StrReplace(source, "[Video]" Chr(10), "[Video]" Chr(10) Chr(10)))
+        return false
+    empty := PlanGameVideoSettings("", desired)
+    if !(empty.Text == "[Video]" Chr(10) "fullscreen = false" Chr(10) "window border = true" Chr(10))
+        return false
+    crlf := "[Video]" Chr(13) Chr(10) "fullscreen = true" Chr(13) Chr(10)
+    result := PlanGameVideoSettings(crlf, desired)
+    if !(result.Text == "[Video]" Chr(13) Chr(10) "window border = true" Chr(13) Chr(10) "fullscreen = false" Chr(13) Chr(10))
+        return false
+    unrelated := "[Audio]" Chr(10) "volume = 0.5"
+    added := PlanGameVideoSettings(unrelated, desired)
+    if !(added.Text == unrelated Chr(10) empty.Text)
+        return false
+    try
+    {
+        PlanGameVideoSettings("[Video]" Chr(10) "fullscreen = true" Chr(10) "fullscreen = false", desired)
+        return false
+    }
+    catch
+        return true
+}
 
 ; Pure data check: verify release and hotfix notes appear in the correct
 ; categories and retain source versions without opening a test-only UI.

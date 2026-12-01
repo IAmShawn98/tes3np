@@ -185,7 +185,7 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
             UsernameDelay: IsObject(profile) ? profile.UsernameDelay : 0,
             PasswordDelay: IsObject(profile) ? profile.PasswordDelay : 0,
             LoadDelay: IsObject(profile) ? profile.LoadDelay : 0, ProcessHandle: 0,
-            ExpansionPackCurrent: packCurrent,
+            ExpansionPackCurrent: packCurrent, AutoMaximize: false,
             SavedProfile: IsObject(profile) && profile.AutoReconnect ? profile : 0, Recovering: recovering,
             SessionRecord: record}
         Client := session
@@ -650,6 +650,8 @@ ClientTick()
                 StopClient()
                 return
             }
+            if IsObject(Client.Profile)
+                Client.AutoMaximize := PrepareGameWindowMode()
             Run('"' Client.Executable '" --connect=' AppConfig.Server, workingDirectory, , &pid)
             Client.PID := pid
             ; Keep a handle for the lifetime of the launched process, including
@@ -759,6 +761,9 @@ ClientTick()
         {
             if hwnd
             {
+                MaximizeNewCharacterWindow(Client, hwnd)
+                if Client != session || !Client.Enabled
+                    return
                 Client.HWND := hwnd
                 if IsObject(Client.SessionRecord)
                     Client.SessionRecord.HWND := hwnd
@@ -915,4 +920,226 @@ StartNewAdventure(*)
     ; receives exactly the same fresh-log mismatch handling as saved profiles.
     LogLauncherEvent("GAME | New Adventure launch requested.")
     StartProfileSession(0, executable)
+}
+
+
+; OpenMW 0.47 reads these two user Video settings before creating its SDL
+; window. Keep resolution, screen, other settings and normal resizing intact.
+GameAutoMaximizeEnabled()
+{
+    global DataFile
+    return IniRead(DataFile, "Launch", "AutoMaximizeGame", "1") = "1"
+}
+
+GameVideoSettingsBusy()
+{
+    return ProcessExist("tes3mp.exe") || ProcessExist("openmw.exe")
+        || ProcessExist("openmw-launcher.exe")
+}
+
+ReadGameVideoSettings(path)
+{
+    if DirExist(path)
+        throw Error("Video settings path is a directory.")
+    if !FileExist(path)
+        return {Exists: false, Text: ""}
+    raw := FileRead(path, "RAW")
+    if !raw.Size
+        return {Exists: true, Text: ""}
+    ; Do not transcode or truncate an unrecognized settings file.
+    value := StrGet(raw.Ptr, raw.Size, "UTF-8")
+    encoded := Buffer(StrPut(value, "UTF-8"))
+    StrPut(value, encoded, "UTF-8")
+    if encoded.Size != raw.Size + 1
+        || DllCall("msvcrt\memcmp", "Ptr", raw.Ptr, "Ptr", encoded.Ptr, "UPtr", raw.Size, "CDecl Int") != 0
+        || SubStr(value, 1, 1) = Chr(0xFEFF)
+        throw Error("Video settings are not plain UTF-8.")
+    return {Exists: true, Text: value}
+}
+
+PlanGameVideoSettings(contents, targets)
+{
+    values := Map("fullscreen", "missing", "window border", "missing")
+    positions := Map(), lines := StrSplit(contents, Chr(10)), videoHeader := 0, video := false
+    cr := InStr(contents, Chr(13) Chr(10)) ? Chr(13) : ""
+    for index, line in lines
+    {
+        clean := Trim(line, " " Chr(9) Chr(13))
+        if clean = "" || SubStr(clean, 1, 1) = "#"
+            continue
+        if SubStr(clean, 1, 1) = "["
+        {
+            if !RegExMatch(clean, "^\[([^\]]+)\](.*)$", &section)
+                throw Error("Unsupported settings category.")
+            video := Trim(section[1]) == "Video"
+            if video
+            {
+                if Trim(section[2]) != ""
+                    throw Error("Unsupported inline Video setting.")
+                videoHeader := index
+            }
+            continue
+        }
+        if !video || !RegExMatch(clean, "^(fullscreen|window border)[ \t]*=(.*)$", &setting)
+            continue
+        key := setting[1], value := Trim(setting[2], " " Chr(9))
+        if positions.Has(key) || !(value == "true" || value == "false")
+            throw Error("Ambiguous Video setting.")
+        positions[key] := index, values[key] := value
+    }
+    missing := []
+    for key in ["fullscreen", "window border"]
+    {
+        if !targets.Has(key)
+            continue
+        desired := targets[key]
+        if values[key] == desired
+            continue
+        if positions.Has(key)
+        {
+            index := positions[key]
+            ending := SubStr(lines[index], -1) = Chr(13) ? Chr(13) : ""
+            lines[index] := desired = "missing" ? ending : key " = " desired ending
+        }
+        else if desired != "missing"
+            missing.Push(key " = " desired cr)
+    }
+    if missing.Length
+    {
+        if !videoHeader
+        {
+            if lines.Length && lines[lines.Length] = ""
+                lines.Pop()
+            if lines.Length && SubStr(lines[lines.Length], -1) != Chr(13) && cr != ""
+                lines[lines.Length] .= cr
+            lines.Push("[Video]" cr)
+            videoHeader := lines.Length
+        }
+        ; A final header without a newline needs a separator too.
+        if cr != "" && SubStr(lines[videoHeader], -1) != Chr(13)
+            lines[videoHeader] .= cr
+        for offset, line in missing
+            lines.InsertAt(videoHeader + offset, line)
+        if videoHeader + missing.Length = lines.Length
+            lines.Push("")
+    }
+    result := ""
+    for index, line in lines
+        result .= (index = 1 ? "" : Chr(10)) line
+    return {Values: values, Text: result}
+}
+
+WriteGameVideoSettings(path, original, contents)
+{
+    SplitPath(path, , &folder)
+    temp := path "." NewLauncherFileId() ".tmp"
+    try
+    {
+        DirCreate(folder)
+        FileAppend(contents, temp, "UTF-8-RAW")
+        staged := ReadGameVideoSettings(temp)
+        if !(staged.Text == contents)
+            throw Error("Video settings staging verification failed.")
+        current := ReadGameVideoSettings(path)
+        if GameVideoSettingsBusy() || current.Exists != original.Exists || !(current.Text == original.Text)
+            throw Error("Shared Video settings changed or are in use.")
+        ; Publish the complete file beside the original. Never overwrite an
+        ; unexpectedly created first-run file or edit a running game's settings.
+        if !DllCall("MoveFileExW", "WStr", temp, "WStr", path,
+            "UInt", original.Exists ? 0x9 : 0x8, "Int")
+            throw Error("Video settings publication failed.")
+    }
+    finally
+    {
+        if FileExist(temp)
+            try FileDelete(temp)
+    }
+}
+
+PrepareGameWindowMode()
+{
+    global DataFile
+    try
+    {
+        enabled := GameAutoMaximizeEnabled()
+        savedMode := IniRead(DataFile, "Launch", "PreviousGameVideoMode", "")
+        if !enabled && savedMode = ""
+            return false
+        ; The engine uses the Windows Documents user config directory, not the
+        ; independently selectable Expansion Pack configuration path.
+        path := A_MyDocuments "\My Games\OpenMW\settings.cfg"
+        original := ReadGameVideoSettings(path)
+        plan := PlanGameVideoSettings(original.Text, Map())
+        wanted := Map("fullscreen", "false", "window border", "true")
+        journal := StrSplit(savedMode = "" ? "keep|keep" : savedMode, "|")
+        if journal.Length != 2
+            throw Error("Invalid Video settings restoration record.")
+        previous := Map("fullscreen", journal[1], "window border", journal[2])
+        for key, value in previous
+            if !RegExMatch(value, "^(keep|missing|true|false)$")
+                throw Error("Invalid Video settings restoration value.")
+        targets := Map()
+        for key, desired in wanted
+        {
+            actual := plan.Values[key]
+            if enabled && actual != desired
+            {
+                previous[key] := actual
+                targets[key] := desired
+            }
+            else if !enabled && previous[key] != "keep" && actual = desired
+                targets[key] := previous[key]
+        }
+        if targets.Count
+        {
+            if GameVideoSettingsBusy()
+            {
+                LogLauncherEvent("GAME | Window mode unchanged: shared Video settings are in use.")
+                return false
+            }
+            ; Record the previous values before publishing changes, so an
+            ; interrupted launch can still be undone on a later opt-out.
+            if enabled
+                IniWrite(previous["fullscreen"] "|" previous["window border"], DataFile, "Launch", "PreviousGameVideoMode")
+            updated := PlanGameVideoSettings(original.Text, targets)
+            WriteGameVideoSettings(path, original, updated.Text)
+        }
+        if !enabled && savedMode != "" && !GameVideoSettingsBusy()
+            IniDelete(DataFile, "Launch", "PreviousGameVideoMode")
+        return enabled
+    }
+    catch
+    {
+        ; A configuration problem must not block login or change a live game.
+        LogLauncherEvent("GAME | Automatic window mode could not be prepared; using existing game settings.")
+        return false
+    }
+}
+
+MaximizeNewCharacterWindow(session, hwnd)
+{
+    if !session.AutoMaximize || !IsObject(session.Profile) || !hwnd || !session.ProcessHandle
+        return
+    try
+    {
+        pid := 0
+        DllCall("GetWindowThreadProcessId", "Ptr", hwnd, "UInt*", &pid)
+        if pid != session.PID || DllCall("GetProcessId", "Ptr", session.ProcessHandle, "UInt") != pid
+            || DllCall("WaitForSingleObject", "Ptr", session.ProcessHandle, "UInt", 0, "UInt") != 258
+            || DllCall("IsHungAppWindow", "Ptr", hwnd)
+            return
+        style := DllCall("GetWindowLongW", "Ptr", hwnd, "Int", -16, "UInt")
+        ; Only maximize a real bordered, resizable window. Never convert an
+        ; exclusive or borderless game by changing its native window styles.
+        if (style & 0x00C40000) != 0x00C40000
+        {
+            LogLauncherEvent("GAME | Auto-maximize skipped: game window is not bordered and resizable.")
+            return
+        }
+        if !DllCall("IsZoomed", "Ptr", hwnd)
+            if !DllCall("ShowWindowAsync", "Ptr", hwnd, "Int", 3, "Int") ; SW_MAXIMIZE
+                LogLauncherEvent("GAME | Automatic game window maximization was unavailable.")
+    }
+    catch
+        LogLauncherEvent("GAME | Automatic game window maximization was unavailable.")
 }

@@ -779,6 +779,7 @@ OpenClientSelectionSettings(*)
     ; launcher. A compact card is sized from its actual visible actions.
     ownerHwnd := V016SettingsGuiHwnd && DllCall("IsWindow", "Ptr", V016SettingsGuiHwnd) ? V016SettingsGuiHwnd : LauncherGui.Hwnd
     initialHeight := saved ? 460 : 412
+    initialHeight += 48
     menu := CreateGoldNativePrompt(ownerHwnd, "tes3np — TES3MP Setup", 680, initialHeight)
     SetAccessibleTextFont(menu, "s17 Bold cC5A45C", LauncherThemeFont())
     heading := menu.Add("Text", "x30 y25 w620 BackgroundTrans +Wrap", "TES3MP Setup")
@@ -792,7 +793,7 @@ OpenClientSelectionSettings(*)
     SetAccessibleTextFont(menu, "s10 Norm cEDE1C9", LauncherThemeFont())
     details := menu.Add("Text", "x30 y" detailsY " w620 BackgroundTrans +Wrap",
         "Choose which copy of TES3MP opens when you launch the game. "
-        . "TES3NP comes with a setup that's ready to play.")
+        . "TES3NP comes with a setup that's ready to play. Auto-maximize opens characters in a bordered window. Turn it off to use your own video settings.")
     textOffset := FitGameClientPromptCopyV016(menu, details, detailsY, 190)
     customize := AddStyledButton(menu, 30, 190 + textOffset, 620, 40, "Choose a Custom EXE", (*) => ConfigureCustomClientV016(menu))
     reactivate := AddStyledButton(menu, 30, 238 + textOffset, 620, 40, "Use Custom Setup", (*) => ActivateSavedCustomClientV016(menu))
@@ -804,9 +805,11 @@ OpenClientSelectionSettings(*)
     statusY := (saved ? 339 : 291) + textOffset
     statusLabel := menu.Add("Text", "x30 y" statusY " w620 h48 BackgroundTrans +Wrap", "")
     closeY := (saved ? 399 : 351) + textOffset
+    maximize := AddStyledButton(menu, 30, closeY, 620, 38, GameAutoMaximizeCaptionV016(), ToggleGameAutoMaximizeV016.Bind(menu))
+    closeY += 48
     close := AddStyledButton(menu, 231, closeY, 218, 38, "Close", CloseGameClientSettingsV016.Bind(menu))
     menu.ClientFeedback := {Active: activeLabel, Status: statusLabel, Reactivate: reactivate,
-        Restore: restore, Close: close, SavedVisible: saved, TextOffset: textOffset}
+        Restore: restore, Maximize: maximize, Close: close, SavedVisible: saved, TextOffset: textOffset}
     menu.OnEvent("Escape", CloseGameClientSettingsV016.Bind(menu))
     menu.OnEvent("Close", CloseGameClientSettingsV016.Bind(menu))
     ShowGoldNativePrompt(menu)
@@ -846,14 +849,35 @@ RefreshGameClientSettingsLayoutV016(menu)
         Round(620 * scale), Round(40 * scale))
     state.Status.Move(Round(30 * scale), Round(((saved ? 339 : 291) + offset) * scale),
         Round(620 * scale), Round(48 * scale))
-    MoveStyledButton(state.Close, Round(231 * scale), Round(((saved ? 399 : 351) + offset) * scale),
+    MoveStyledButton(state.Maximize, Round(30 * scale), Round(((saved ? 399 : 351) + offset) * scale),
+        Round(620 * scale), Round(38 * scale))
+    MoveStyledButton(state.Close, Round(231 * scale), Round(((saved ? 399 : 351) + offset + 48) * scale),
         Round(218 * scale), Round(38 * scale))
-    menu.NativePromptHeight := (saved ? 460 : 412) + offset
+    menu.NativePromptHeight := (saved ? 460 : 412) + offset + 48
     menu.NativePromptBackground.Move(Round(2 * scale), Round(2 * scale),
         Round(676 * scale), Round((menu.NativePromptHeight - 4) * scale))
     ShowCenteredGoldPrompt(menu, menu.NativePromptBackdrop,
         Round(680 * scale), Round(menu.NativePromptHeight * scale))
     DllCall("RedrawWindow", "Ptr", menu.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x0185)
+}
+
+GameAutoMaximizeCaptionV016()
+{
+    return "Auto-maximize game: " (GameAutoMaximizeEnabled() ? "On" : "Off")
+}
+
+ToggleGameAutoMaximizeV016(menu, *)
+{
+    global DataFile
+    enabled := !GameAutoMaximizeEnabled()
+    try
+    {
+        IniWrite(enabled ? "1" : "0", DataFile, "Launch", "AutoMaximizeGame")
+        SetPaintedLabelText(menu.ClientFeedback.Maximize, GameAutoMaximizeCaptionV016())
+        menu.ClientFeedback.Status.Text := "Applies on the next launch after games close."
+    }
+    catch
+        menu.ClientFeedback.Status.Text := "Could not save the game window preference."
 }
 
 RestoreBundledClientV016(menu, *)
