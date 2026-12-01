@@ -95,6 +95,12 @@ internal sealed partial class GameChatWindow
     }
 
     sealed record PickerViewport(double Left, double Top, double Right, double Bottom, double ViewWidth, double ViewHeight);
+    sealed record PickerHoverPoint(double X, double Y, double ViewWidth, double ViewHeight)
+    {
+        internal bool IsValid => double.IsFinite(X) && double.IsFinite(Y) &&
+            double.IsFinite(ViewWidth) && double.IsFinite(ViewHeight) &&
+            ViewWidth > 0 && ViewHeight > 0 && X >= 0 && Y >= 0 && X < ViewWidth && Y < ViewHeight;
+    }
     sealed record PickerViewState(PickerViewport? Picker, bool Dismissed);
     enum PickerOpenResult { Opened = 0, NeedsFocus = 1, PageUnavailable = 31, PreparationFailed, TriggerMissing, MenuMissing, InvalidCrop }
 
@@ -235,6 +241,25 @@ internal sealed partial class GameChatWindow
             return JsonSerializer.Deserialize<PickerViewState>(result);
         }
 
+        async Task MovePointerOverUpdate(CoreWebView2 core)
+        {
+            if (IsDisposed || !IsPickerWindowActive() ||
+                (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))) return;
+            string result = await RunServerUpdateAction(core, new("picker-hover", postId));
+            if (IsDisposed || !IsPickerWindowActive() ||
+                (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source)) ||
+                result.Length == 0 || result[0] != '{') return;
+            var point = JsonSerializer.Deserialize<PickerHoverPoint>(result);
+            if (point is not { IsValid: true }) return;
+            // Browser-local input only. Let Discord mount its normal hover
+            // toolbar; the subsequent script clicks only the selected row's
+            // enabled Add Reaction control. No desktop cursor movement.
+            await core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",
+                JsonSerializer.Serialize(new { type = "mouseMoved", x = point.X, y = point.Y,
+                    button = "none", buttons = 0, pointerType = "mouse" }))
+                .WaitAsync(TimeSpan.FromSeconds(3));
+        }
+
         async Task<PickerOpenResult> OpenAndPresent(CoreWebView2 core)
         {
             if (IsDisposed || !IsPickerWindowActive()) return PickerOpenResult.NeedsFocus;
@@ -258,8 +283,13 @@ internal sealed partial class GameChatWindow
                 for (int attempt = 0; attempt < 5; attempt++)
                 {
                     if (IsDisposed || !IsPickerWindowActive()) return PickerOpenResult.NeedsFocus;
+                    if (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))
+                        return PickerOpenResult.PageUnavailable;
                     if (await RunServerUpdateAction(core, new("picker", postId)) == "\"clicked\"") break;
                     if (attempt == 4) return PickerOpenResult.TriggerMissing;
+                    // Preserve the existing inline control path; only request
+                    // native hover when the selected post has no usable button.
+                    await MovePointerOverUpdate(core);
                     await Task.Delay(200);
                 }
                 bool measured = false;

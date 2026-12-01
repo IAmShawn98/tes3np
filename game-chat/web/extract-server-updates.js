@@ -49,13 +49,44 @@
         const control = candidate.closest('button, [role="button"]') ??
           candidate.querySelector('button, [role="button"]') ?? candidate;
         if (!row.contains(control) || candidate.disabled || control.disabled ||
-            candidate.getAttribute('aria-disabled') === 'true' || control.getAttribute('aria-disabled') === 'true')
+            candidate.getAttribute('aria-disabled') === 'true' || control.getAttribute('aria-disabled') === 'true' ||
+            !control.matches('button, [role="button"]') || !control.getClientRects().length)
           continue;
+        const bounds = control.getBoundingClientRect();
+        const style = getComputedStyle(control);
+        if (bounds.width <= 0 || bounds.height <= 0 || style.visibility !== 'visible' ||
+            style.display === 'none' || style.pointerEvents === 'none' || Number(style.opacity) === 0)
+          continue;
+        const x = (bounds.left + bounds.right) / 2, y = (bounds.top + bounds.bottom) / 2;
+        const hit = document.elementFromPoint(x, y);
+        if (!hit || !control.contains(hit)) continue;
         control.click();
         return true;
       }
     }
     return false;
+  }
+
+  // A first reaction has no inline reaction controls. Find a point on
+  // the exact message for the browser's native pointer movement, rather
+  // than trying to synthesize React hover events from page JavaScript.
+  function pickerHoverPoint(row) {
+    row.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const message = row.querySelector('[class^="message_"], [class*=" message_"]') ?? row;
+    for (const target of [message, row]) {
+      const bounds = target.getBoundingClientRect();
+      const left = Math.max(0, bounds.left), right = Math.min(window.innerWidth, bounds.right);
+      const top = Math.max(0, bounds.top), bottom = Math.min(window.innerHeight, bounds.bottom);
+      if (right - left < 2 || bottom - top < 2) continue;
+      for (const fx of [0.5, 0.25, 0.75])
+      for (const fy of [0.5, 0.25, 0.75]) {
+        const x = left + (right - left) * fx, y = top + (bottom - top) * fy;
+        const hit = document.elementFromPoint(x, y);
+        if (hit && row.contains(hit))
+          return { X: x, Y: y, ViewWidth: window.innerWidth, ViewHeight: window.innerHeight };
+      }
+    }
+    return null;
   }
 
   if (request) {
@@ -72,21 +103,9 @@
       reaction.button.click();
       return 'clicked';
     }
-    if (request.Kind === 'picker') {
-      row.scrollIntoView({ block: 'center' });
-      const message = row.querySelector('[class^="message_"], [class*=" message_"]') ?? row;
-      if (clickAddReaction(row)) return 'clicked';
-      // React may mount the toolbar after hover. The bounded caller retries
-      // allow that render to finish before searching again.
-      const bounds = message.getBoundingClientRect();
-      const hover = { bubbles: true, clientX: Math.round((bounds.left + bounds.right) / 2),
-        clientY: Math.round((bounds.top + bounds.bottom) / 2) };
-      if (typeof PointerEvent === 'function')
-        message.dispatchEvent(new PointerEvent('pointerover', { ...hover, pointerType: 'mouse' }));
-      message.dispatchEvent(new MouseEvent('mouseover', hover));
-      message.dispatchEvent(new MouseEvent('mouseenter', { ...hover, bubbles: false }));
+    if (request.Kind === 'picker-hover') return pickerHoverPoint(row);
+    if (request.Kind === 'picker')
       return clickAddReaction(row) ? 'clicked' : 'unavailable';
-    }
     return 'unavailable';
   }
 

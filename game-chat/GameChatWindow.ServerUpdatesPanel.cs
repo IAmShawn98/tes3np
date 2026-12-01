@@ -475,7 +475,7 @@ internal sealed partial class GameChatWindow
                 PanelScale, "Game Updates", headerSidePadding: Units(ClientSize.Width - toggle.Left) + 4,
                 headerScale: HeaderScale);
 
-        void PaintToggleButton(object? sender, PaintEventArgs e) => PaintUpdatesChevron(toggle, e, bodyExpanded);
+        void PaintToggleButton(object? sender, PaintEventArgs e) => PaintUpdatesChevron(toggle, e, !bodyExpanded);
 
         static void PaintUpdatesChevron(Button button, PaintEventArgs e, bool up)
         {

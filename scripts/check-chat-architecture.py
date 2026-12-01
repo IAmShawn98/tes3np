@@ -537,9 +537,24 @@ expect(
     and '[aria-label^="Add Reaction " i]' in updates_extract
     and '[data-list-item-id$="add-reaction"]' in updates_extract
     and 'messageId(item) === request.Id' in updates_extract
-    and "new PointerEvent('pointerover'" in updates_extract
-    and "new MouseEvent('mouseover'" in updates_extract
+    and 'function pickerHoverPoint(row)' in updates_extract
+    and 'row.scrollIntoView({ block: \'center\', behavior: \'instant\' })' in updates_extract
+    and 'const hit = document.elementFromPoint(x, y);' in updates_extract
+    and 'hit && row.contains(hit)' in updates_extract
+    and 'control.contains(hit)' in updates_extract
+    and "!control.matches('button, [role=\"button\"]')" in updates_extract
+    and "request.Kind === 'picker-hover'" in updates_extract
+    and 'RunServerUpdateAction(core, new("picker-hover", postId))' in source
+    and 'CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent"' in source
+    and 'type = "mouseMoved"' in source
+    and 'point is not { IsValid: true }' in source
+    and 'await MovePointerOverUpdate(core);' in source
     and "return clickAddReaction(row) ? 'clicked' : 'unavailable';" in updates_extract,
+)
+expect(
+    "Game Updates header reverses its expand/collapse indicator without changing jump-latest",
+    'PaintUpdatesChevron(toggle, e, !bodyExpanded)' in updates_panel
+    and 'PaintUpdatesChevron(fallbackJumpLatest, e, false)' in updates_panel,
 )
 expect(
     "The Discord reaction window reveals only the measured native picker and restores it after focus changes",
@@ -2855,7 +2870,13 @@ expect(
     and status_probe.count('PublishServerStatus(') == 2
     and in_order(status_probe, 'try { status = await discord(); }',
         'if (status != ServerStatusState.Unknown) return (status, "Discord");', 'try { status = await wiki(); }')
-    and 'MatchOnlineStatusImage(bitmap) ? ServerStatusState.Online : ServerStatusState.Offline' in status_probe
+    and '(MatchOnlineStatusImage(bitmap) || MatchChristmasOnlineStatusImage(bitmap))' in status_probe
+    and '? ServerStatusState.Online : ServerStatusState.Offline;' in status_probe
+    and 'StatusMaskSimilarity(bitmap, word, ChristmasOnlineMask, 32, IsStatusGreen) >= 0.80' in status_probe
+    and 'ChristmasBlueMask, 25, IsStatusBlue) >= 0.85' in status_probe
+    and 'MatchOnlineStatusImage(christmas) || ClassifyServerStatusImage(christmas) != ServerStatusState.Online' in status_probe
+    and 'graphics.FillRectangle(Brushes.Lime, word);' in status_probe
+    and 'PaintStatusMask(graphics, word, ChristmasOnlineMask, Brushes.Red);' in status_probe
     and 'validateImageData: true' in status_probe
     and 'statusImageHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)' in status_probe
     and 'Task.FromException<ServerStatusState>' in status_probe

@@ -283,9 +283,11 @@ internal sealed partial class GameChatWindow
     }
 
     // Only call this for the validated attachment from the dedicated status
-    // channel, which uses two images. A valid non-online image means Offline.
+    // channel. Recognize both standard and seasonal Online artwork; a valid
+    // non-online image retains the channel's Offline semantics.
     static ServerStatusState ClassifyServerStatusImage(Bitmap bitmap) =>
-        MatchOnlineStatusImage(bitmap) ? ServerStatusState.Online : ServerStatusState.Offline;
+        (MatchOnlineStatusImage(bitmap) || MatchChristmasOnlineStatusImage(bitmap))
+            ? ServerStatusState.Online : ServerStatusState.Offline;
 
     // Screenshot-derived ONLINE glyph silhouette.
     static readonly string[] OnlineStatusMask =
@@ -301,6 +303,102 @@ internal sealed partial class GameChatWindow
         "011111110011000010011111110111001000011011111111",
         "001111100011000111111111101111111100011011111110"
     ];
+
+    // Christmas artwork includes blue snowflakes below the header and a
+    // different green ONLINE silhouette. Compare both normalized masks.
+    static readonly string[] ChristmasOnlineMask =
+    [
+        "001111100011111111111110000111111111011111111110",
+        "011111110011111011011100000111001111011011111110",
+        "011100111011111011011100000111001111111011100011",
+        "111000111011111111011100000111001011111011111100",
+        "111000111011011111011100000111001001111011111100",
+        "111000111011001111011100000111001001111011100100",
+        "111000111011000111011100010111001000111011100000",
+        "111100111011000111011100010111001000011011100001",
+        "011111110011000011011101110111001000011011110111",
+        "001111100011000111011111100111111100011011111110"
+    ];
+
+    static readonly string[] ChristmasBlueMask =
+    [
+        "011000000000000000000011101000001100000000001000",
+        "110001101111010110110011101101101101010110111110",
+        "111111111111101111110011101001111101011111111110",
+        "101111011111101101100010111011111101111111111111",
+        "111011101111111111100011101111111101111110111110",
+        "000000011111110001100000000011111100111111001100",
+        "000110111111110011111000000011111100110111000000",
+        "011111111111111111111000000000100000110000000000",
+        "001111000111110111111000000000000000110000000000",
+        "001111000110000111111100000000000000110101000000",
+        "011111000000000111111000000000000000000000000000",
+        "000110000000000111100000000000000000000000000000"
+    ];
+
+    static bool MatchChristmasOnlineStatusImage(Bitmap bitmap)
+    {
+        int width = bitmap.Width, height = bitmap.Height;
+        if (width < 200 || height < 40 || (double)width / height < 4.55 ||
+            (double)width / height > 4.75) return false;
+        int left = width, top = height, right = -1, bottom = -1;
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            if (!IsStatusGreen(bitmap.GetPixel(x, y))) continue;
+            left = Math.Min(left, x); top = Math.Min(top, y);
+            right = Math.Max(right, x); bottom = Math.Max(bottom, y);
+        }
+        if (right < left || bottom < top ||
+            (double)left / width < 0.51 || (double)left / width > 0.56 ||
+            (double)top / height < 0.50 || (double)top / height > 0.58 ||
+            (double)(right + 1) / width < 0.96 ||
+            (double)(bottom + 1) / height < 0.89 || (double)(bottom + 1) / height > 0.96)
+            return false;
+        var word = Rectangle.FromLTRB(left, top, right + 1, bottom + 1);
+        return StatusMaskSimilarity(bitmap, word, ChristmasOnlineMask, 32, IsStatusGreen) >= 0.80 &&
+            StatusMaskSimilarity(bitmap, new Rectangle(0, 0, width, height), ChristmasBlueMask, 25, IsStatusBlue) >= 0.85;
+    }
+
+    static double StatusMaskSimilarity(Bitmap bitmap, Rectangle bounds, string[] mask,
+        int coverage, Func<Color, bool> matches)
+    {
+        int intersection = 0, union = 0, columns = mask[0].Length;
+        for (int gy = 0; gy < mask.Length; gy++)
+        for (int gx = 0; gx < columns; gx++)
+        {
+            int x0 = bounds.Left + gx * bounds.Width / columns;
+            int x1 = Math.Max(x0 + 1, bounds.Left + (gx + 1) * bounds.Width / columns);
+            int y0 = bounds.Top + gy * bounds.Height / mask.Length;
+            int y1 = Math.Max(y0 + 1, bounds.Top + (gy + 1) * bounds.Height / mask.Length);
+            int count = 0, total = 0;
+            for (int y = y0; y < y1; y++)
+            for (int x = x0; x < x1; x++)
+            {
+                total++;
+                if (matches(bitmap.GetPixel(x, y))) count++;
+            }
+            bool actual = count * 100 >= total * coverage;
+            bool expected = mask[gy][gx] == '1';
+            if (actual && expected) intersection++;
+            if (actual || expected) union++;
+        }
+        return union == 0 ? 0 : (double)intersection / union;
+    }
+
+    static void PaintStatusMask(Graphics graphics, Rectangle bounds, string[] mask, Brush brush)
+    {
+        for (int y = 0; y < mask.Length; y++)
+        for (int x = 0; x < mask[y].Length; x++)
+        {
+            if (mask[y][x] != '1') continue;
+            int x0 = bounds.Left + x * bounds.Width / mask[y].Length;
+            int x1 = bounds.Left + (x + 1) * bounds.Width / mask[y].Length;
+            int y0 = bounds.Top + y * bounds.Height / mask.Length;
+            int y1 = bounds.Top + (y + 1) * bounds.Height / mask.Length;
+            graphics.FillRectangle(brush, x0, y0, x1 - x0, y1 - y0);
+        }
+    }
 
     // Offline, deterministic smoke check; no network, browser or user data.
     internal static int CheckServerStatusCoverage()
@@ -327,6 +425,32 @@ internal sealed partial class GameChatWindow
             using (var graphics = Graphics.FromImage(bitmap))
                 graphics.FillRectangle(Brushes.Red, 20, 35, 96, 20);
             if (ClassifyServerStatusImage(bitmap) != ServerStatusState.Offline) return 3;
+            using var christmas = new Bitmap(465, 100);
+            var word = new Rectangle(250, 54, 211, 38);
+            using (var graphics = Graphics.FromImage(christmas))
+            {
+                graphics.Clear(Color.Black);
+                PaintStatusMask(graphics, new Rectangle(0, 0, 465, 100), ChristmasBlueMask, Brushes.Cyan);
+                PaintStatusMask(graphics, word, ChristmasOnlineMask, Brushes.Lime);
+            }
+            if (MatchOnlineStatusImage(christmas) || ClassifyServerStatusImage(christmas) != ServerStatusState.Online)
+                return 8;
+            using (var graphics = Graphics.FromImage(christmas))
+                graphics.FillRectangle(Brushes.Lime, word);
+            if (ClassifyServerStatusImage(christmas) != ServerStatusState.Offline) return 9;
+            using (var graphics = Graphics.FromImage(christmas))
+            {
+                graphics.Clear(Color.Black);
+                PaintStatusMask(graphics, word, ChristmasOnlineMask, Brushes.Lime);
+            }
+            if (ClassifyServerStatusImage(christmas) != ServerStatusState.Offline) return 10;
+            using (var graphics = Graphics.FromImage(christmas))
+            {
+                graphics.Clear(Color.Black);
+                PaintStatusMask(graphics, new Rectangle(0, 0, 465, 100), ChristmasBlueMask, Brushes.Cyan);
+                PaintStatusMask(graphics, word, ChristmasOnlineMask, Brushes.Red);
+            }
+            if (ClassifyServerStatusImage(christmas) != ServerStatusState.Offline) return 11;
             foreach (var primary in Enum.GetValues<ServerStatusState>())
             foreach (var fallback in Enum.GetValues<ServerStatusState>())
             {
