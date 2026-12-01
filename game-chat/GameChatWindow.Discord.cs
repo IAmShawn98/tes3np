@@ -162,7 +162,7 @@ internal sealed partial class GameChatWindow
     async Task HideChannelHeader()
     {
         if (web.CoreWebView2 == null) return;
-        try { await web.CoreWebView2.ExecuteScriptAsync(HideChannelHeaderScript.Value); }
+        try { await web.CoreWebView2.ExecuteScriptAsync(HideChannelHeaderScript.Value).WaitAsync(TimeSpan.FromSeconds(4)); }
         catch (Exception ex) { Log("Header removal error: " + ex.GetType().Name); }
     }
 
@@ -171,7 +171,7 @@ internal sealed partial class GameChatWindow
         if (web.CoreWebView2 == null) return;
         var js = "(() => { " + GameChatTypography.BrowserFontInstall + " const css = " + System.Text.Json.JsonSerializer.Serialize(userCss) +
             "; let style=document.getElementById('tes3np-chat-style'); if(!style){style=document.createElement('style');style.id='tes3np-chat-style';document.head.appendChild(style);} style.textContent=css; if(document.body&&!document.getElementById('tes3np-frame')){const f=document.createElement('div');f.id='tes3np-frame';document.body.appendChild(f);} })()";
-        try { await web.CoreWebView2.ExecuteScriptAsync(js); await HideChannelHeader(); } catch (Exception ex) { Log("CSS error: " + ex.GetType().Name); }
+        try { await web.CoreWebView2.ExecuteScriptAsync(js).WaitAsync(TimeSpan.FromSeconds(4)); await HideChannelHeader(); } catch (Exception ex) { Log("CSS error: " + ex.GetType().Name); }
     }
 
     void SuspendHappyHourUntilDiscordReturns(string reason)
@@ -188,6 +188,11 @@ internal sealed partial class GameChatWindow
         initialBackfillStarted = DateTime.MinValue;
         initialBackfillAttempts = 0;
         waitingForLiveFeedAfterHistory = false;
+        ResetLiveReturnEvidence();
+        nextLiveMaintenanceRefresh = DateTime.MinValue;
+        nextLiveTailRecovery = DateTime.MinValue;
+        lastLiveFeedRead = DateTime.MinValue;
+        manualHistorySourceMoved = false;
     }
 
     static bool IsGameChatRoute(string url)

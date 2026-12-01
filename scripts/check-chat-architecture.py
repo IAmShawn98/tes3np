@@ -321,6 +321,30 @@ expect(
     ),
 )
 expect(
+    "Live source recovery is bounded, preserves manual history and requires observed tail evidence",
+    "LiveTailRecoveryDue(" in chat_history
+    and "now - since >= TimeSpan.FromSeconds(30)" in chat_history
+    and "nextLiveTailRecovery = now.AddMinutes(2);" in chat_history
+    and "nextLiveMaintenanceRefresh = now.AddMinutes(10);" in chat_history
+    and "LiveMaintenanceRefreshDue(nextLiveMaintenanceRefresh, now)" in chat_history
+    and "if (MaintainLiveSourceRefresh()) return;" in chat_history
+    and "return RefreshHiddenLiveSource(true, now);" in chat_history
+    and "core.Reload();" in chat_history
+    and "id != 0 && id >= latestMessageId" in chat_history
+    and "loadingHistory || manualHistorySourceMoved" in chat_history
+    and "lastLiveFeedReadNavigationId == navigationId" in chat_history
+    and "present && LiveFeedReadIsRecent(navigationId, now)" in chat_history
+    and "RecordLiveFeedRead(feedNavigationId);" in source
+    and "happyHourTailCandidateAt < TimeSpan.FromSeconds(15)" in chat_history
+    and "(!initialBackfillComplete && happyHourTailConfirmed)" in chat_history
+    and "(chatOpen && (historyCatchupActive || ChatComposerHasFocus))" in chat_history
+    and "_ = MonitorLiveSourceTail();" in chat_history
+    and "restoredTailNavigationId != discordNavigationId" in chat_history
+    and "DiscordFeedReader.Read(json).Any(row => row.Id >= restoredTailId)" in chat_history
+    and "json == lastRestoredFeed" not in chat_history
+    and "ExecuteScriptAsync(HideChannelHeaderScript.Value).WaitAsync(TimeSpan.FromSeconds(4))" in source,
+)
+expect(
     "Happy Hour DOM helper and native coverage regression fixture are built",
     (chat_web / "seek-latest-messages.js").is_file()
     and 'button.getClientRects().length > 0' in (chat_web / "seek-latest-messages.js").read_text(encoding="utf-8")

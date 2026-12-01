@@ -43,6 +43,9 @@ internal sealed partial class GameChatWindow
             string json = JsonSerializer.Deserialize<string>(raw) ?? "[]";
             ObserveLiveFeedReturn(json);
             if (json == lastFeed && !imagesNeedRedraw && nativeMode && !needsVisibleUpdate) {
+                // lastFeed is assigned only after successfully merging a
+                // nonempty feed. An unchanged valid feed is still a live read.
+                RecordLiveFeedRead(feedNavigationId);
                 // Seeking the source tail may leave the JSON unchanged.
                 // Still observe that fresh source page before claiming coverage.
                 if (!initialBackfillComplete && (happyHourTailCandidateId != 0 ||
@@ -60,6 +63,7 @@ internal sealed partial class GameChatWindow
                 return;
             }
 
+            RecordLiveFeedRead(feedNavigationId);
             ObserveHappyHourSourcePage(messages, feedNavigationId);
             LogHappyHourSourceImageCoverage(messages);
             NotifyForNewMessage(messages[^1].Id);

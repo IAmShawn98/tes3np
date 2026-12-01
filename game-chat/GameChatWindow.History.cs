@@ -33,7 +33,7 @@ internal sealed partial class GameChatWindow
 
     async Task LoadOlderMessages(bool forHappyHour = false)
     {
-        if (loadingHistory || !discordChannelReady || discordLoginVisible || discordNavigationInProgress ||
+        if (loadingHistory || happyHourTailSeeking || !discordChannelReady || discordLoginVisible || discordNavigationInProgress ||
             web.CoreWebView2 == null ||
             DateTime.UtcNow - lastHistoryRequest < TimeSpan.FromMilliseconds(300) ||
             DateTime.UtcNow < historyBackoffUntil ||
@@ -41,6 +41,7 @@ internal sealed partial class GameChatWindow
         loadingHistory = true;
         lastHistoryRequest = DateTime.UtcNow;
         if (!forHappyHour) manualHistorySourceMoved = true;
+        ResetLiveReturnEvidence();
         try
         {
             // Happy Hour scans must page their own observed window, not the
@@ -142,9 +143,8 @@ internal sealed partial class GameChatWindow
 
     bool historyCatchupActive;
 
-    // Scan backward for the latest verified Happy Hour. The alpha
-    // detector extends the bounded search window to seven days if the
-    // existing archive contains no verified event; production uses one hour.
+    // Scan backward for the latest verified Happy Hour using the bounded
+    // production history window.
     DateTime initialBackfillStarted = DateTime.MinValue;
 
     int initialBackfillAttempts;
@@ -153,6 +153,15 @@ internal sealed partial class GameChatWindow
 
     // Current-source coverage is distinct from the cumulative native history.
     bool happyHourTailSeeking;
+    DateTime liveTailProblemSince = DateTime.MinValue;
+    DateTime nextLiveTailRecovery = DateTime.MinValue;
+    DateTime nextLiveTailMonitor = DateTime.MinValue;
+    DateTime nextLiveMaintenanceRefresh = DateTime.MinValue;
+    DateTime lastLiveFeedRead = DateTime.MinValue;
+    ulong lastLiveFeedReadNavigationId;
+    ulong restoredTailId;
+    ulong restoredTailNavigationId;
+    DateTime happyHourTailCandidateAt = DateTime.MinValue;
     ulong happyHourTailSampleId;
     ulong happyHourTailCandidateId;
     ulong happyHourTailNavigationId;
@@ -164,8 +173,10 @@ internal sealed partial class GameChatWindow
 
     void ResetHappyHourSourceSearch()
     {
+        ResetLiveReturnEvidence();
         happyHourTailSampleId = 0;
         happyHourTailCandidateId = 0;
+        happyHourTailCandidateAt = DateTime.MinValue;
         happyHourTailNavigationId = 0;
         happyHourTailStableChecks = 0;
         happyHourTailConfirmed = false;
@@ -214,20 +225,169 @@ internal sealed partial class GameChatWindow
         if (IsRecentHappyHourTail(stale, now)) return 7;
         if (!IsRecentHappyHourTail(recent, now)) return 8;
         if (IsRecentHappyHourTail(IdAt(now.AddMinutes(6)), now)) return 9;
+        var time = now.UtcDateTime;
+        if (LiveTailRecoveryDue(DateTime.MinValue, DateTime.MinValue, time)) return 10;
+        if (LiveTailRecoveryDue(time.AddSeconds(-29), DateTime.MinValue, time)) return 11;
+        if (!LiveTailRecoveryDue(time.AddSeconds(-30), DateTime.MinValue, time)) return 12;
+        if (LiveTailRecoveryDue(time.AddMinutes(-2), time.AddSeconds(1), time)) return 13;
+        if (!LiveTailRecoveryDue(time.AddMinutes(-2), time, time)) return 14;
+        if (LiveMaintenanceRefreshDue(DateTime.MinValue, time)) return 15;
+        if (LiveMaintenanceRefreshDue(time.AddSeconds(1), time)) return 16;
+        if (!LiveMaintenanceRefreshDue(time, time)) return 17;
+        if (!LiveMaintenanceRefreshDue(time.AddMinutes(-10), time)) return 18;
         return 0;
     }
 
     // Discord can reopen at an old read marker. First seek the current
     // channel tail; never infer live coverage from an old archived message.
+    // A quiet channel at its verified tail is healthy. Only sustained
+    // non-present evidence or a tail behind a known message warrants recovery.
+    static bool LiveTailRecoveryDue(DateTime since, DateTime nextRecovery, DateTime now) =>
+        since != DateTime.MinValue && now - since >= TimeSpan.FromSeconds(30) && now >= nextRecovery;
+
+    static bool LiveMaintenanceRefreshDue(DateTime nextRefresh, DateTime now) =>
+        nextRefresh != DateTime.MinValue && now >= nextRefresh;
+
+    bool CanRefreshHiddenLiveSource() =>
+        !closingChat && !IsDisposed && !signingOutDiscord && !discordLoginVisible &&
+        discordAccountStatus == DiscordAccountStatus.SignedIn && discordChannelReady &&
+        !discordNavigationInProgress && !loadingHistory && !manualHistorySourceMoved &&
+        web.CoreWebView2 is { } core && IsGameChatRoute(core.Source ?? "");
+
+    void RecordLiveFeedRead(ulong navigationId)
+    {
+        lastLiveFeedRead = DateTime.UtcNow;
+        lastLiveFeedReadNavigationId = navigationId;
+    }
+
+    bool LiveFeedReadIsRecent(ulong navigationId, DateTime now) =>
+        lastLiveFeedReadNavigationId == navigationId &&
+        lastLiveFeedRead != DateTime.MinValue &&
+        now - lastLiveFeedRead <= TimeSpan.FromSeconds(15);
+
+    bool RefreshHiddenLiveSource(bool scheduled, DateTime now)
+    {
+        if (!CanRefreshHiddenLiveSource() || web.CoreWebView2 is not { } core) return false;
+        nextLiveTailRecovery = now.AddMinutes(2);
+        nextLiveMaintenanceRefresh = now.AddMinutes(10);
+        liveTailProblemSince = DateTime.MinValue;
+        lastLiveFeedRead = DateTime.MinValue;
+        waitingForLiveFeedAfterHistory = true;
+        BeginHappyHourDiscovery();
+        channelRetryAt = now.AddSeconds(8);
+        Log(scheduled ? "CHAT | Scheduled 10-minute refresh of hidden Discord source"
+            : "CHAT | Sustained live-tail stall; reopening hidden Discord channel");
+        try
+        {
+            // Keep the native renderer, archive, composer and all other
+            // browsers intact. Reload the authenticated channel document only.
+            core.Stop();
+            if (string.Equals(core.Source?.TrimEnd('/'), Channel, StringComparison.OrdinalIgnoreCase))
+                core.Reload();
+            else core.Navigate(Channel);
+        }
+        catch (Exception ex) { Log("CHAT | Live-tail recovery failed: " + ex.GetType().Name); }
+        return true;
+    }
+
+    bool MaintainLiveSourceRefresh()
+    {
+        if (!CanRefreshHiddenLiveSource()) return false;
+        var now = DateTime.UtcNow;
+        if (nextLiveMaintenanceRefresh == DateTime.MinValue)
+            nextLiveMaintenanceRefresh = now.AddMinutes(10);
+        // Do not interrupt an active backwards scan, restoration, or user
+        // composing/reading history. A stuck unconfirmed tail is eligible.
+        if (happyHourTailSeeking || (!initialBackfillComplete && happyHourTailConfirmed) ||
+            (chatOpen && (historyCatchupActive || ChatComposerHasFocus)) ||
+            now < nextLiveTailRecovery || !LiveMaintenanceRefreshDue(nextLiveMaintenanceRefresh, now))
+            return false;
+        return RefreshHiddenLiveSource(true, now);
+    }
+
+    bool ObserveLiveTailHealth(bool present, ulong navigationId)
+    {
+        if (!CanRefreshHiddenLiveSource() || navigationId != discordNavigationId) return false;
+        var now = DateTime.UtcNow;
+        if (present && LiveFeedReadIsRecent(navigationId, now))
+        {
+            liveTailProblemSince = DateTime.MinValue;
+            return false;
+        }
+        restoredTailId = 0;
+        if (liveTailProblemSince == DateTime.MinValue) liveTailProblemSince = now;
+        return LiveTailRecoveryDue(liveTailProblemSince, nextLiveTailRecovery, now) &&
+            RefreshHiddenLiveSource(false, now);
+    }
+
+    async Task MonitorLiveSourceTail()
+    {
+        if (happyHourTailSeeking || !initialBackfillComplete || manualHistorySourceMoved ||
+            loadingHistory || closingChat || IsDisposed || signingOutDiscord ||
+            discordLoginVisible || !discordChannelReady || discordNavigationInProgress ||
+            web.CoreWebView2 is not { } core || DateTime.UtcNow < nextLiveTailMonitor)
+            return;
+        happyHourTailSeeking = true;
+        nextLiveTailMonitor = DateTime.UtcNow.AddSeconds(5);
+        ulong navigationId = discordNavigationId;
+        try
+        {
+            if (!string.Equals(core.Source?.TrimEnd('/'), Channel, StringComparison.OrdinalIgnoreCase))
+            {
+                ObserveLiveTailHealth(false, navigationId);
+                return;
+            }
+            string raw = await core.ExecuteScriptAsync(SeekLatestMessagesScript.Value)
+                .WaitAsync(TimeSpan.FromSeconds(4));
+            if (closingChat || IsDisposed || signingOutDiscord || discordLoginVisible ||
+                !discordChannelReady || discordNavigationInProgress || navigationId != discordNavigationId ||
+                web.CoreWebView2 != core || loadingHistory || manualHistorySourceMoved ||
+                !initialBackfillComplete) return;
+            string response = System.Text.Json.JsonSerializer.Deserialize<string>(raw) ?? "";
+            ulong id = 0;
+            bool present = response.StartsWith("present:", StringComparison.Ordinal) &&
+                ulong.TryParse(response.AsSpan("present:".Length), out id) &&
+                id != 0 && id >= latestMessageId;
+            if (present && waitingForLiveFeedAfterHistory)
+            {
+                restoredTailId = id;
+                restoredTailNavigationId = navigationId;
+            }
+            ObserveLiveTailHealth(present, navigationId);
+        }
+        catch (Exception ex)
+        {
+            ObserveLiveTailHealth(false, navigationId);
+            if (DateTime.UtcNow - lastHappyHourTailWaitLog > TimeSpan.FromSeconds(30))
+            {
+                lastHappyHourTailWaitLog = DateTime.UtcNow;
+                Log("CHAT | Live-tail probe unavailable: " + ex.GetType().Name);
+            }
+        }
+        finally { happyHourTailSeeking = false; }
+    }
+
     async Task SeekHappyHourLiveTail()
     {
-        if (happyHourTailSeeking || happyHourTailCandidateId != 0 ||
-            closingChat || IsDisposed || !discordChannelReady ||
+        if (happyHourTailSeeking ||
+            closingChat || IsDisposed || signingOutDiscord || !discordChannelReady ||
             discordLoginVisible || discordNavigationInProgress ||
             web.CoreWebView2 == null || DateTime.UtcNow < nextHappyHourTailProbe)
             return;
+        // A DOM tail candidate must be seen by the feed extractor. Do not
+        // let an obsolete candidate block discovery forever after navigation.
+        if (happyHourTailCandidateId != 0)
+        {
+            if (happyHourTailNavigationId == discordNavigationId &&
+                DateTime.UtcNow - happyHourTailCandidateAt < TimeSpan.FromSeconds(15)) return;
+            happyHourTailCandidateId = 0;
+            happyHourTailSampleId = 0;
+            happyHourTailStableChecks = 0;
+            Log("CHAT | Tail candidate was not observed by feed; probing again");
+        }
         happyHourTailSeeking = true;
         nextHappyHourTailProbe = DateTime.UtcNow.AddSeconds(1);
+        ulong probeNavigationId = discordNavigationId;
         try
         {
             var core = web.CoreWebView2;
@@ -244,9 +404,13 @@ internal sealed partial class GameChatWindow
                 discordNavigationInProgress || navigationId != discordNavigationId ||
                 web.CoreWebView2 != core) return;
             string response = System.Text.Json.JsonSerializer.Deserialize<string>(raw) ?? "";
-            if (response.StartsWith("present:", StringComparison.Ordinal) &&
-                ulong.TryParse(response.AsSpan("present:".Length), out ulong currentId) &&
-                IsRecentHappyHourTail(currentId, DateTimeOffset.UtcNow))
+            ulong currentId = 0;
+            bool present = response.StartsWith("present:", StringComparison.Ordinal) &&
+                ulong.TryParse(response.AsSpan("present:".Length), out currentId) &&
+                currentId != 0 && currentId >= latestMessageId;
+            if (ObserveLiveTailHealth(present, navigationId)) return;
+            if (discordNavigationInProgress || navigationId != discordNavigationId) return;
+            if (present && IsRecentHappyHourTail(currentId, DateTimeOffset.UtcNow))
             {
                 if (currentId == happyHourTailSampleId &&
                     happyHourTailNavigationId == navigationId)
@@ -260,6 +424,7 @@ internal sealed partial class GameChatWindow
                 if (happyHourTailStableChecks >= 2)
                 {
                     happyHourTailCandidateId = currentId;
+                    happyHourTailCandidateAt = DateTime.UtcNow;
                     Log("HAPPY HOUR | Stable recent Discord tail reached; awaiting source rows");
                 }
                 return;
@@ -279,6 +444,7 @@ internal sealed partial class GameChatWindow
         }
         catch (Exception ex)
         {
+            ObserveLiveTailHealth(false, probeNavigationId);
             if (DateTime.UtcNow - lastHappyHourTailWaitLog > TimeSpan.FromSeconds(30))
             {
                 lastHappyHourTailWaitLog = DateTime.UtcNow;
@@ -313,9 +479,13 @@ internal sealed partial class GameChatWindow
     // previously unseen (but old) rows. Do not turn them into chat alerts.
     bool waitingForLiveFeedAfterHistory;
 
-    string lastRestoredFeed = "";
-
-    int restoredFeedStableTicks;
+    void ResetLiveReturnEvidence()
+    {
+        restoredTailId = 0;
+        restoredTailNavigationId = 0;
+        liveTailProblemSince = DateTime.MinValue;
+        nextLiveTailMonitor = DateTime.MinValue;
+    }
 
     void BackfillUntilHappyHour()
     {
@@ -363,8 +533,7 @@ internal sealed partial class GameChatWindow
                 // visible chat. Restore live message monitoring after scan.
                 Log("CHAT | Returning hidden Discord source to newest messages");
                 waitingForLiveFeedAfterHistory = true;
-                lastRestoredFeed = "";
-                restoredFeedStableTicks = 0;
+                ResetLiveReturnEvidence();
                 web.CoreWebView2.Navigate(Channel);
             }
             // In the visible chat, show the latest messages (roughly ten
@@ -387,7 +556,7 @@ internal sealed partial class GameChatWindow
         if (!chatOpen || !initialBackfillComplete || (!userScrolledChat && !forceTop)) return;
         bool nearTop = forceTop || ChatFirstLine() <= Math.Max(900, browserClientHeight * 3);
         if (userScrolledChat && nearTop) historyCatchupActive = true;
-        bool canRequest = (nearTop || historyCatchupActive) && !loadingHistory && IsHandleCreated &&
+        bool canRequest = (nearTop || historyCatchupActive) && !loadingHistory && !happyHourTailSeeking && IsHandleCreated &&
             nativeMode && !discordLoginVisible && web.CoreWebView2 != null;
         if (!canRequest)
         {
@@ -419,8 +588,7 @@ internal sealed partial class GameChatWindow
         if (chatOpen && (historyCatchupActive || (userScrolledChat && !atLatest))) return;
         manualHistorySourceMoved = false;
         waitingForLiveFeedAfterHistory = true;
-        lastRestoredFeed = "";
-        restoredFeedStableTicks = 0;
+        ResetLiveReturnEvidence();
         BeginHappyHourDiscovery();
         Log("CHAT | Restoring live Discord source after manual history browsing");
         web.CoreWebView2.Navigate(Channel);
@@ -434,30 +602,33 @@ internal sealed partial class GameChatWindow
         // The scan runs in the hidden source regardless of the
         // visible chat's open/closed state or manual scroll position.
         if (nativeMode) {
+            if (MaintainLiveSourceRefresh()) return;
             if (!initialBackfillComplete)
                 BackfillUntilHappyHour();
             else
             {
                 RestoreLiveSourceAfterManualHistory();
-                if (initialBackfillComplete) RequestOlderMessages();
+                if (initialBackfillComplete)
+                {
+                    RequestOlderMessages();
+                    _ = MonitorLiveSourceTail();
+                }
             }
         }
     }
 
     void ObserveLiveFeedReturn(string json)
     {
-        if (waitingForLiveFeedAfterHistory &&
-            string.Equals(web.CoreWebView2.Source?.TrimEnd('/'), Channel,
-                StringComparison.OrdinalIgnoreCase) && json != "[]") {
-            // Wait until the latest channel view produces a stable
-            // message snapshot before re-enabling live notifications.
-            // This also covers a slow Discord React mount after navigation.
-            if (json == lastRestoredFeed) restoredFeedStableTicks++;
-            else { lastRestoredFeed = json; restoredFeedStableTicks = 0; }
-            if (restoredFeedStableTicks >= 2) {
-                waitingForLiveFeedAfterHistory = false;
-                Log("CHAT | Hidden source ready for live notifications after history search");
-            }
-        }
+        if (!waitingForLiveFeedAfterHistory || !initialBackfillComplete ||
+            manualHistorySourceMoved || restoredTailId == 0 ||
+            restoredTailNavigationId != discordNavigationId ||
+            !string.Equals(web.CoreWebView2?.Source?.TrimEnd('/'), Channel,
+                StringComparison.OrdinalIgnoreCase)) return;
+        // A stable snapshot of an older virtual window is not live evidence.
+        // Require the extracted rows to contain the independently probed tail.
+        if (!DiscordFeedReader.Read(json).Any(row => row.Id >= restoredTailId)) return;
+        waitingForLiveFeedAfterHistory = false;
+        ResetLiveReturnEvidence();
+        Log("CHAT | Hidden source ready for live notifications after history search");
     }
 }
