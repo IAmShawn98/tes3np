@@ -255,7 +255,7 @@ BuildInstalledVersionNotes(records)
 NoteCategoryName(heading)
 {
     switch heading {
-        case "New Features", "Improvements", "Introducing AutoFish", "Removed Features":
+        case "New Features", "Improvements", "Removed Features", "Other Changes":
             return heading
         ; Historical release notes may use "Hotfixes". Keep their content,
         ; but display all fixes under Bug Fixes: "hotfix" is a release type.
@@ -264,15 +264,16 @@ NoteCategoryName(heading)
         case "Install":
             return ""
         default:
-            return "Other Changes"
+            return heading
     }
 }
 
 ; Preserve each change's original category and show its source version/date.
 BuildCategorizedUpdateNotes(records, includeVersionHeadings := true)
 {
-    order := ["New Features", "Improvements", "Introducing AutoFish",
-        "Removed Features", "Other Changes", "Bug Fixes"]
+    ; Custom named feature sections keep their titles and discovery order.
+    ; The standard categories remain in their established positions.
+    order := ["New Features", "Improvements", "Removed Features", "Other Changes", "Bug Fixes"]
     combined := Map()
     for category in order
         combined[category] := []
@@ -285,13 +286,19 @@ BuildCategorizedUpdateNotes(records, includeVersionHeadings := true)
             line := Trim(rawLine)
             if RegExMatch(line, "^###[ `t]+(.+)$", &heading) {
                 current := NoteCategoryName(heading[1])
+                if current != "" && !combined.Has(current) {
+                    order.InsertAt(order.Length - 2, current)
+                    combined[current] := []
+                }
+                if current != "" && !sections.Has(current)
+                    sections[current] := []
                 continue
             }
             if current = ""
                 continue
             if RegExMatch(line, "^[-*+][ `t]+(.+)$", &bullet)
                 sections[current].Push("- " bullet[1])
-            else if line != "" && (current = "Other Changes" || current = "Introducing AutoFish")
+            else if line != ""
                 sections[current].Push(line)
         }
         for category in order {

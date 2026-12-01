@@ -443,10 +443,11 @@ $playerNotes = $section.Groups[1].Value
 if ($playerNotes -match '(?i)commit [0-9a-f]{7}|regression contract|source checks|github actions|fixture|pending windows|source-only|build transcript') {
     throw 'Internal engineering details must not appear in player-facing release notes.'
 }
-$categories = @('New Features', 'Improvements', 'Introducing AutoFish', 'Removed Features', 'Bug Fixes')
+$standard = @('New Features', 'Improvements', 'Removed Features', 'Other Changes', 'Bug Fixes')
 $found = @([regex]::Matches($playerNotes, '(?m)^### ([^\r\n]+)') | ForEach-Object { $_.Groups[1].Value })
-$ordered = @($categories | Where-Object { $_ -in $found })
-if (!$found.Count -or ($found -join '|') -ne ($ordered -join '|')) {
+$custom = @($found | Where-Object { $_ -notin $standard })
+$ordered = @(@('New Features', 'Improvements') + $custom + @('Removed Features', 'Other Changes', 'Bug Fixes') | Where-Object { $_ -in $found })
+if (!$found.Count -or @($found | Select-Object -Unique).Count -ne $found.Count -or ($found -join '|') -ne ($ordered -join '|')) {
     throw 'Player-facing changelog categories must appear in the approved order.'
 }
 $entries = @($playerNotes -split "`r?`n" | Where-Object { $_ -match '^- ' })
@@ -456,7 +457,7 @@ foreach ($line in ($playerNotes -split "`r?`n")) {
     if ($line -match '^### (.+)$') { $category = $Matches[1]; continue }
     if ($line -notmatch '^- ') { continue }
     if ($line -match '^- \*\*[^*]+(?::\*\* |\*\* \u2014 ).+[.!?]$') { continue }
-    if ($category -in @('Introducing AutoFish', 'Bug Fixes') -and $line -match '^- \S.*[.!?]$') { continue }
+    if (($category -in @('Bug Fixes', 'Other Changes') -or $category -in $custom) -and $line -match '^- \S.*[.!?]$') { continue }
     throw "Player-facing changelog entry must use a bold area label and an outcome, or an approved concise feature/fix bullet: $line"
 }
 if ($playerNotes -notmatch 'Changes since the last public release, v\d+\.\d+\.\d+(?:-(?:alpha|beta|live)(?:\.\d+)?|\.\d+)?\.') {

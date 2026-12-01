@@ -123,6 +123,14 @@ CheckCategorizedUpdateNotes()
     single := BuildInstalledVersionNotes([base])
     if InStr(single, "## Base Release — v0.1.21-alpha`n`n### New Features") != 1
         return false
+    ; A future named feature section needs no new renderer category or test.
+    future := {Version: "0.1.23-alpha", Label: "v0.1.23-alpha", Hotfix: false,
+        Notes: "### Bug Fixes`n- Last fix.`n### Introducing Example`nExample introduction.`n- Example feature.`n### New Features`n- First feature."}
+    custom := BuildInstalledVersionNotes([future])
+    if !InStr(custom, "### Introducing Example`n`nExample introduction.`n- Example feature.")
+        || InStr(custom, "### New Features") > InStr(custom, "### Introducing Example")
+        || InStr(custom, "### Introducing Example") > InStr(custom, "### Bug Fixes")
+        return false
     installed := BuildInstalledVersionNotes([base, patch])
     latest := InStr(installed, "## Latest Patch — v0.1.21-alpha.1")
     original := InStr(installed, "## Base Release — v0.1.21-alpha")
@@ -4569,7 +4577,7 @@ CheckReleaseNoteReadabilityRows()
 
 CheckCompactPublishedPreviewViewport()
 {
-    global ButtonFaces
+    global ButtonFaces, AppConfig, UpdateNoteRowPaintState
     CheckReleaseNoteReadabilityRows()
     records := [
         {Version: "0.1.21-alpha.3", Label: "v0.1.21-alpha.3",
@@ -4689,50 +4697,62 @@ CheckCompactPublishedPreviewViewport()
             DestroyScaledMenu(panel)
         }
     }
-    ; Exercise the bundled .22 release-note text as well as short
-    ; isolated fixtures: AutoFish and the final Bug Fixes must be reachable at 100%.
-    realNotes := ReadBundledVersionNotes("0.1.22-alpha")
+    ; Exercise whatever notes match the installed build, without hard-coded
+    ; release titles, feature names or fix wording. The disposable fixtures
+    ; above still cover compact history when no bundled notes are available.
+    realVersion := AppConfig.Version
+    realNotes := ReadBundledVersionNotes(realVersion)
     if realNotes != ""
     {
+        versionInfo := ParseTes3npVersion(realVersion)
         realSection := BuildPublishedPreviewSections([
-            {Version: "0.1.22-alpha", Label: "v0.1.22-alpha",
-                Hotfix: false, Notes: realNotes}])
-        if !InStr(realSection.Latest, "### Introducing AutoFish")
-            || !InStr(realSection.Latest, "A new fishing extension built specifically for TES3NP.")
-            || InStr(realSection.Latest, "### Introducing AutoFish") > InStr(realSection.Latest, "### Bug Fixes")
-            throw Error("Bundled changelog lost the AutoFish section or Bug Fixes ordering.")
+            {Version: realVersion, Label: "v" realVersion,
+                Hotfix: versionInfo.Hotfix > 0, Notes: realNotes}])
         panel := Gui("-DPIScale", "Bundled release-note clipping check")
         unregister := 0
         try
         {
+            ; Use a separate measurement control so visible row styles are
+            ; never altered by the independent expected-row calculation.
+            measure := panel.Add("Text", "Hidden w507 h1")
+            expected := BuildStyledReleaseNoteRows(realSection.Latest, measure, 497, true, true, 1.0)
             switcher := {Update: 0}
             unregister := AddUpdateNotesViewport(panel, realSection.Latest, 1.0,
                 switcher, 0, 100, true, true, false)
-            ; The real changelog is scrollable. A valid final fix may be
-            ; below the first page; verify that the native arrows reach it.
-            seenFix := false, seenFirstFix := false, seenFinalFix := false
             down := 0
             for control in panel
                 if control.Text = Chr(0x2193)
                     down := control
             if !IsObject(down) || !ButtonFaces.Has(down.Hwnd)
                 throw Error("Bundled release scrollbar has no native down action.")
-            Loop 100
+            reachedEnd := false
+            Loop expected.Length
             {
-                pageText := ReadVisibleReleaseNotePage(panel, 178, 580)
-                seenFix := seenFix || ReleaseNotePageContains(pageText, "Bug Fixes")
-                seenFirstFix := seenFirstFix || ReleaseNotePageContains(pageText, "Fixed Character Book flickering")
-                seenFinalFix := seenFinalFix || ReleaseNotePageContains(pageText, "larger text settings.")
-                if seenFix && seenFirstFix && seenFinalFix
+                offset := A_Index
+                ReadVisibleReleaseNotePage(panel, 178, 580)
+                visibleCount := 0
+                for control in panel
+                {
+                    if !control.Visible || !UpdateNoteRowPaintState.Has(control.Hwnd)
+                        continue
+                    index := offset + visibleCount
+                    if index > expected.Length || control.Text != expected[index].Text
+                        throw Error("Bundled release-note scrolling skipped or changed a row.")
+                    visibleCount += 1
+                }
+                if !visibleCount
+                    throw Error("Bundled release-note viewport is empty.")
+                if offset + visibleCount - 1 = expected.Length
+                {
+                    reachedEnd := true
                     break
+                }
                 if !down.Visible
                     break
                 ButtonFaces[down.Hwnd].Action.Call()
             }
-            if !seenFix || !seenFirstFix || !seenFinalFix
-                throw Error("Bundled release Bug Fixes cannot all be reached: "
-                    . "heading=" seenFix ", first=" seenFirstFix
-                    ", final=" seenFinalFix ".")
+            if !reachedEnd
+                throw Error("Bundled release-note scrolling cannot reach the final row.")
         }
         finally
         {
