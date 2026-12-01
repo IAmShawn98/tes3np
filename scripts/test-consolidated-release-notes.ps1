@@ -3,9 +3,9 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $helper = Join-Path $PSScriptRoot 'fetch-release-notes.ps1'
-$notesPath = Join-Path $root 'RELEASE_NOTES.md'
+$notesPath = Join-Path $PSScriptRoot 'fixtures\v0.1.21-release-notes.md'
 if (!(Test-Path -LiteralPath $helper) -or !(Test-Path -LiteralPath $notesPath)) {
-    throw 'Run from the existing TES3NP source checkout with RELEASE_NOTES.md.'
+    throw 'Run from the existing TES3NP source checkout with the historical .21 release-note fixture.'
 }
 $local = [IO.File]::ReadAllText($notesPath).Replace("`r`n", "`n")
 $patch = [regex]::Match($local, '(?ms)^## v0\.1\.21-alpha\.1[^\n]*\n(?<body>.*?)(?=^## v0\.1\.21-alpha(?:\s|$))')

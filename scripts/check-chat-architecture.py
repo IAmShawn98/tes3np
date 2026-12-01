@@ -3222,7 +3222,9 @@ expect(
     and 'NoteCategoryName(heading)' in update_notes
     and 'case "Bug Fixes", "Fixed", "Hotfixes":' in update_notes
     and 'return "Bug Fixes"' in update_notes
-    and 'order := ["New Features", "Improvements", "Bug Fixes",' in update_notes
+    and 'order := ["New Features", "Improvements", "Introducing AutoFish",' in update_notes
+    and '"Removed Features", "Other Changes", "Bug Fixes"]' in update_notes
+    and 'current = "Introducing AutoFish"' in update_notes
     and '"Changes in This Update"' in update_dialogs
     and 'if ReleaseNoteFits(titleControl, title, 548)' in update_dialogs
     and 'AddUpdateNotesViewport(panel, releaseNotes, scale, 0, topExtra)' in update_dialogs

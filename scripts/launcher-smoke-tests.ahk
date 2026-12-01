@@ -4614,14 +4614,18 @@ CheckCompactPublishedPreviewViewport()
             DestroyScaledMenu(panel)
         }
     }
-    ; Exercise the bundled hotfix release-note text as well as short
-    ; isolated fixtures: the final Bug Fixes must fit at 100%.
-    realNotes := ReadBundledVersionNotes("0.1.21-alpha.1")
+    ; Exercise the bundled .22 release-note text as well as short
+    ; isolated fixtures: AutoFish and the final Bug Fixes must be reachable at 100%.
+    realNotes := ReadBundledVersionNotes("0.1.22-alpha")
     if realNotes != ""
     {
         realSection := BuildPublishedPreviewSections([
-            {Version: "0.1.21-alpha.1", Label: "v0.1.21-alpha.1",
-                Hotfix: true, Notes: realNotes}])
+            {Version: "0.1.22-alpha", Label: "v0.1.22-alpha",
+                Hotfix: false, Notes: realNotes}])
+        if !InStr(realSection.Latest, "### Introducing AutoFish")
+            || !InStr(realSection.Latest, "A new fishing extension built specifically for TES3NP.")
+            || InStr(realSection.Latest, "### Introducing AutoFish") > InStr(realSection.Latest, "### Bug Fixes")
+            throw Error("Bundled changelog lost the AutoFish section or Bug Fixes ordering.")
         panel := Gui("-DPIScale", "Bundled release-note clipping check")
         unregister := 0
         try
@@ -4637,13 +4641,13 @@ CheckCompactPublishedPreviewViewport()
                 if control.Text = Chr(0x2193)
                     down := control
             if !IsObject(down) || !ButtonFaces.Has(down.Hwnd)
-                throw Error("Bundled hotfix scrollbar has no native down action.")
+                throw Error("Bundled release scrollbar has no native down action.")
             Loop 100
             {
                 pageText := ReadVisibleReleaseNotePage(panel, 178, 580)
                 seenFix := seenFix || ReleaseNotePageContains(pageText, "Bug Fixes")
-                seenFirstFix := seenFirstFix || ReleaseNotePageContains(pageText, "Fixed an issue")
-                seenFinalFix := seenFinalFix || ReleaseNotePageContains(pageText, "verified.")
+                seenFirstFix := seenFirstFix || ReleaseNotePageContains(pageText, "Fixed Character Book flickering")
+                seenFinalFix := seenFinalFix || ReleaseNotePageContains(pageText, "larger text settings.")
                 if seenFix && seenFirstFix && seenFinalFix
                     break
                 if !down.Visible
@@ -4651,7 +4655,7 @@ CheckCompactPublishedPreviewViewport()
                 ButtonFaces[down.Hwnd].Action.Call()
             }
             if !seenFix || !seenFirstFix || !seenFinalFix
-                throw Error("Bundled hotfix Bug Fixes cannot all be reached: "
+                throw Error("Bundled release Bug Fixes cannot all be reached: "
                     . "heading=" seenFix ", first=" seenFirstFix
                     ", final=" seenFinalFix ".")
         }
@@ -4662,7 +4666,7 @@ CheckCompactPublishedPreviewViewport()
             DestroyScaledMenu(panel)
         }
     }
-    try FileAppend("PASS: full-height production preview and bundled hotfix clipping at 41, 50, 82 and 100 percent" Chr(10), "*")
+    try FileAppend("PASS: full-height production preview and bundled release clipping at 41, 50, 82 and 100 percent" Chr(10), "*")
 }
 
 ; Verify one, three, and many published update links at the actual native

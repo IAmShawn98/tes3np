@@ -255,7 +255,7 @@ BuildInstalledVersionNotes(records)
 NoteCategoryName(heading)
 {
     switch heading {
-        case "New Features", "Improvements", "Removed Features":
+        case "New Features", "Improvements", "Introducing AutoFish", "Removed Features":
             return heading
         ; Historical release notes may use "Hotfixes". Keep their content,
         ; but display all fixes under Bug Fixes: "hotfix" is a release type.
@@ -271,8 +271,8 @@ NoteCategoryName(heading)
 ; Preserve each change's original category and show its source version/date.
 BuildCategorizedUpdateNotes(records, includeVersionHeadings := true)
 {
-    order := ["New Features", "Improvements", "Bug Fixes",
-        "Removed Features", "Other Changes"]
+    order := ["New Features", "Improvements", "Introducing AutoFish",
+        "Removed Features", "Other Changes", "Bug Fixes"]
     combined := Map()
     for category in order
         combined[category] := []
@@ -291,7 +291,7 @@ BuildCategorizedUpdateNotes(records, includeVersionHeadings := true)
                 continue
             if RegExMatch(line, "^[-*+][ `t]+(.+)$", &bullet)
                 sections[current].Push("- " bullet[1])
-            else if line != "" && current = "Other Changes"
+            else if line != "" && (current = "Other Changes" || current = "Introducing AutoFish")
                 sections[current].Push(line)
         }
         for category in order {
