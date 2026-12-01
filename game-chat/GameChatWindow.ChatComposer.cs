@@ -10,6 +10,7 @@ internal sealed partial class GameChatWindow
     // docked host by the same amount: chat history must not lose height.
     const int ChatComposerHeight = 84, ChatComposerSpace = ChatComposerHeight + 5;
     static readonly Lazy<string> ChatComposerScript = GameChatWeb.Page("discord-chat-composer.js");
+    static readonly Lazy<string> ChatComposerEmptyScript = GameChatWeb.Page("check-composer-empty.js");
     readonly Panel chatComposerViewport = new() { Visible = false, BackColor = Color.FromArgb(23, 18, 14) };
     readonly Label chatComposerStatus = new()
     {
@@ -20,6 +21,7 @@ internal sealed partial class GameChatWindow
     WebView2? chatComposerBrowser;
     Size composerClip;
     bool composerNavigationReady;
+    bool composerSendInProgress;
     DateTime nextComposerAttempt;
 
     void InitializeChatComposer()
@@ -128,7 +130,6 @@ internal sealed partial class GameChatWindow
                     if (browser == chatComposerBrowser) CloseChatComposer();
                 }));
             };
-            bool sendInProgress = false;
             core.WebMessageReceived += async (_, e) =>
             {
                 if (browser != chatComposerBrowser || !IsComposerRoute(e.Source) || !IsComposerRoute(core.Source) ||
@@ -139,8 +140,8 @@ internal sealed partial class GameChatWindow
                     if (!message.RootElement.TryGetProperty("type", out var type)) return;
                     if (type.GetString() == "tes3np-composer-send")
                     {
-                        if (sendInProgress || !composerNavigationReady || !chatOpen) return;
-                        sendInProgress = true;
+                        if (composerSendInProgress || !composerNavigationReady || !chatOpen) return;
+                        composerSendInProgress = true;
                         try
                         {
                             // Use the same key input as Enter in the focused Discord editor.
@@ -154,7 +155,7 @@ internal sealed partial class GameChatWindow
                         {
                             Log("CHAT | Discord composer send button: " + ex.GetType().Name);
                         }
-                        finally { sendInProgress = false; }
+                        finally { if (browser == chatComposerBrowser) composerSendInProgress = false; }
                         return;
                     }
                     if (type.GetString() != "tes3np-composer" ||
@@ -211,10 +212,34 @@ internal sealed partial class GameChatWindow
         var browser = chatComposerBrowser;
         chatComposerBrowser = null;
         composerNavigationReady = false;
+        composerSendInProgress = false;
         composerClip = Size.Empty;
         browser?.Dispose();
         SetComposerStatus("Opening Discord composer…");
     }
 
     bool ChatComposerHasFocus => chatComposerBrowser?.ContainsFocus == true;
+
+    bool ChatComposerBusy => ChatComposerHasFocus || composerSendInProgress;
+
+    async Task<bool> ChatComposerIsEmptyForRefresh()
+    {
+        if (ChatComposerBusy) return false;
+        var browser = chatComposerBrowser;
+        // With no composer instance there is no current editor to interrupt.
+        if (browser == null) return true;
+        if (browser.IsDisposed || !composerNavigationReady ||
+            browser.CoreWebView2 is not { } core || !IsComposerRoute(core.Source)) return false;
+        try
+        {
+            // Only a boolean crosses the browser boundary; never retrieve,
+            // archive or log the user's draft. Unknown state defers refresh.
+            string result = await core.ExecuteScriptAsync(ChatComposerEmptyScript.Value)
+                .WaitAsync(TimeSpan.FromSeconds(2));
+            return result == "true" && browser == chatComposerBrowser &&
+                !browser.IsDisposed && composerNavigationReady && !ChatComposerBusy &&
+                browser.CoreWebView2 == core && IsComposerRoute(core.Source);
+        }
+        catch (Exception) { return false; }
+    }
 }

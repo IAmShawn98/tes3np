@@ -327,7 +327,7 @@ expect(
     and "nextLiveTailRecovery = now.AddMinutes(2);" in chat_history
     and "nextLiveMaintenanceRefresh = now.AddMinutes(10);" in chat_history
     and "LiveMaintenanceRefreshDue(nextLiveMaintenanceRefresh, now)" in chat_history
-    and "if (MaintainLiveSourceRefresh()) return;" in chat_history
+    and "if (liveSourceRefreshChecking || MaintainLiveSourceRefresh()) return;" in chat_history
     and "return RefreshHiddenLiveSource(true, now);" in chat_history
     and "core.Reload();" in chat_history
     and "id != 0 && id >= latestMessageId" in chat_history
@@ -388,14 +388,14 @@ expect(
     and "e.NavigationId != messagePageNavigationId" in source,
 )
 discord_auth = section_between(source, "async Task CheckDiscordAuthentication()", "static readonly Lazy<string> DiscordSignInScript")
-discord_recovery = section_between(source, "void RetryStalledDiscordChannel(", "async Task CheckDiscordAuthentication()")
+discord_recovery = section_between(source, "async Task RetryStalledDiscordChannel(", "async Task CheckDiscordAuthentication()")
 expect(
     "First login waits for actual message rows and only retries a stalled channel once",
     "channelRetryAt = DateTime.UtcNow.AddSeconds(8);" in source
     and "web.CoreWebView2.DOMContentLoaded +=" in source
     and ".some(row => /^chat-messages-[0-9]+-[0-9]+$/.test(row.id))" in discord_auth
-    and in_order(discord_recovery, "DateTime.UtcNow < retryAt", "channelRetryAt = null;",
-                 "core.Stop();", "core.Navigate(Channel);")
+    and in_order(discord_recovery, "DateTime.UtcNow < retryAt", "await ChatComposerIsEmptyForRefresh()",
+                 "channelRetryAt = null;", "core.Stop();", "core.Navigate(Channel);")
     and "bool keepChatVisible = discordSignInRequested &&" in source
     and 'path is "/quest-home" or "/quests" or "/shop" or "/store"' in source
     and in_order(
@@ -653,6 +653,28 @@ expect(
 
 composer = (chat_root / "GameChatWindow.ChatComposer.cs").read_text(encoding="utf-8-sig")
 composer_page = (chat_web / "discord-chat-composer.js").read_text(encoding="utf-8-sig")
+composer_empty_check = (chat_web / "check-composer-empty.js").read_text(encoding="utf-8-sig")
+expect(
+    "Silent and fault-driven live-source recovery defer while the composer has any draft or an unknown state",
+    'GameChatWeb.Page("check-composer-empty.js")' in composer
+    and "bool ChatComposerBusy => ChatComposerHasFocus || composerSendInProgress;" in composer
+    and "if (ChatComposerBusy) return false;" in composer
+    and "ExecuteScriptAsync(ChatComposerEmptyScript.Value)" in composer
+    and 'result == "true" && browser == chatComposerBrowser' in composer
+    and "await ChatComposerIsEmptyForRefresh()" in discord_recovery
+    and in_order(chat_history, "async Task RefreshHiddenLiveSourceAfterDraftCheck(",
+                 "await ChatComposerIsEmptyForRefresh()", "nextLiveTailRecovery = now.AddMinutes(2);",
+                 "nextLiveMaintenanceRefresh = now.AddMinutes(10);", "core.Reload();")
+    and "composer != chatComposerBrowser || ChatComposerBusy" in chat_history
+    and "navigationId != discordNavigationId" in chat_history
+    and "nextLiveDraftCheck = now.AddSeconds(2);" in chat_history
+    and "editor.cloneNode(true)" in composer_empty_check
+    and "(copy.textContent ?? '').length !== 0" in composer_empty_check
+    and "[data-slate-placeholder" in composer_empty_check
+    and "[data-slate-zero-width]" in composer_empty_check
+    and "[data-slate-void]" in composer_empty_check
+    and "chrome.webview.postMessage" not in composer_empty_check,
+)
 expect(
     "Live Game Chat uses Discord's own signed-in, channel-scoped composer",
     'GameChatWeb.Page("discord-chat-composer.js")' in composer

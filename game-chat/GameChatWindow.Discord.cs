@@ -249,17 +249,29 @@ internal sealed partial class GameChatWindow
         catch (Exception ex) { Log("Discord sign-in event: " + ex.GetType().Name); }
     }
 
-    void RetryStalledDiscordChannel(CoreWebView2 core)
+    async Task RetryStalledDiscordChannel(CoreWebView2 core)
     {
         if (channelRetryAt is not { } retryAt || DateTime.UtcNow < retryAt) return;
-        channelRetryAt = null;
-        Log("CHAT | First Discord feed stalled; retrying the channel");
+        if (liveSourceRefreshChecking || ChatComposerBusy || DateTime.UtcNow < nextLiveDraftCheck) return;
+        nextLiveDraftCheck = DateTime.UtcNow.AddSeconds(2);
+        liveSourceRefreshChecking = true;
         try
         {
+            var composer = chatComposerBrowser;
+            ulong navigationId = discordNavigationId;
+            bool wasNavigating = discordNavigationInProgress;
+            if (!await ChatComposerIsEmptyForRefresh() || closingChat || IsDisposed || signingOutDiscord ||
+                composer != chatComposerBrowser || ChatComposerBusy ||
+                channelRetryAt != retryAt || navigationId != discordNavigationId ||
+                wasNavigating != discordNavigationInProgress || web.CoreWebView2 != core ||
+                IsDiscordSignInRoute(core.Source ?? "")) return;
+            channelRetryAt = null;
+            Log("CHAT | First Discord feed stalled; retrying the channel");
             core.Stop();
             core.Navigate(Channel);
         }
         catch (Exception ex) { Log("Discord channel retry: " + ex.GetType().Name); }
+        finally { liveSourceRefreshChecking = false; }
     }
 
     async Task CheckDiscordAuthentication()
@@ -281,7 +293,7 @@ internal sealed partial class GameChatWindow
             }
             if (discordNavigationInProgress)
             {
-                RetryStalledDiscordChannel(core);
+                await RetryStalledDiscordChannel(core);
                 return;
             }
             string state = await core.ExecuteScriptAsync(
@@ -328,7 +340,7 @@ internal sealed partial class GameChatWindow
                 _ = RefreshDiscordAccount(core, navigationId, url);
             if (!onChannel || state != "\"chat\"")
             {
-                RetryStalledDiscordChannel(core);
+                await RetryStalledDiscordChannel(core);
                 return;
             }
             channelRetryAt = null;
@@ -350,7 +362,7 @@ internal sealed partial class GameChatWindow
             Log("Discord auth check: " + ex.GetType().Name);
             if (!closingChat && !IsDisposed && !signingOutDiscord && web.CoreWebView2 is { } core &&
                 !IsDiscordSignInRoute(core.Source ?? ""))
-                RetryStalledDiscordChannel(core);
+                await RetryStalledDiscordChannel(core);
         }
         finally { checkingDiscordAuthentication = false; }
     }

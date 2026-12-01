@@ -33,7 +33,8 @@ internal sealed partial class GameChatWindow
 
     async Task LoadOlderMessages(bool forHappyHour = false)
     {
-        if (loadingHistory || happyHourTailSeeking || !discordChannelReady || discordLoginVisible || discordNavigationInProgress ||
+        if (loadingHistory || happyHourTailSeeking || liveSourceRefreshChecking ||
+            !discordChannelReady || discordLoginVisible || discordNavigationInProgress ||
             web.CoreWebView2 == null ||
             DateTime.UtcNow - lastHistoryRequest < TimeSpan.FromMilliseconds(300) ||
             DateTime.UtcNow < historyBackoffUntil ||
@@ -157,6 +158,8 @@ internal sealed partial class GameChatWindow
     DateTime nextLiveTailRecovery = DateTime.MinValue;
     DateTime nextLiveTailMonitor = DateTime.MinValue;
     DateTime nextLiveMaintenanceRefresh = DateTime.MinValue;
+    DateTime nextLiveDraftCheck = DateTime.MinValue;
+    bool liveSourceRefreshChecking;
     DateTime lastLiveFeedRead = DateTime.MinValue;
     ulong lastLiveFeedReadNavigationId;
     ulong restoredTailId;
@@ -267,18 +270,41 @@ internal sealed partial class GameChatWindow
 
     bool RefreshHiddenLiveSource(bool scheduled, DateTime now)
     {
-        if (!CanRefreshHiddenLiveSource() || web.CoreWebView2 is not { } core) return false;
-        nextLiveTailRecovery = now.AddMinutes(2);
-        nextLiveMaintenanceRefresh = now.AddMinutes(10);
-        liveTailProblemSince = DateTime.MinValue;
-        lastLiveFeedRead = DateTime.MinValue;
-        waitingForLiveFeedAfterHistory = true;
-        BeginHappyHourDiscovery();
-        channelRetryAt = now.AddSeconds(8);
-        Log(scheduled ? "CHAT | Scheduled 10-minute refresh of hidden Discord source"
-            : "CHAT | Sustained live-tail stall; reopening hidden Discord channel");
+        if (!CanRefreshHiddenLiveSource() || liveSourceRefreshChecking || ChatComposerBusy ||
+            (chatOpen && historyCatchupActive) || now < nextLiveDraftCheck) return false;
+        nextLiveDraftCheck = now.AddSeconds(2);
+        liveSourceRefreshChecking = true;
+        _ = RefreshHiddenLiveSourceAfterDraftCheck(scheduled, discordNavigationId);
+        return true;
+    }
+
+    async Task RefreshHiddenLiveSourceAfterDraftCheck(bool scheduled, ulong navigationId)
+    {
         try
         {
+            var composer = chatComposerBrowser;
+            if (!await ChatComposerIsEmptyForRefresh() ||
+                !CanRefreshHiddenLiveSource() || navigationId != discordNavigationId ||
+                composer != chatComposerBrowser || ChatComposerBusy ||
+                (chatOpen && historyCatchupActive)) return;
+            var now = DateTime.UtcNow;
+            if (now < nextLiveTailRecovery ||
+                (scheduled && (!LiveMaintenanceRefreshDue(nextLiveMaintenanceRefresh, now) ||
+                    happyHourTailSeeking || (!initialBackfillComplete && happyHourTailConfirmed))) ||
+                (!scheduled && !LiveTailRecoveryDue(liveTailProblemSince, nextLiveTailRecovery, now)) ||
+                web.CoreWebView2 is not { } core) return;
+
+            // Advance the recovery and maintenance deadlines only after an
+            // empty draft is confirmed. A deferred refresh stays due.
+            nextLiveTailRecovery = now.AddMinutes(2);
+            nextLiveMaintenanceRefresh = now.AddMinutes(10);
+            liveTailProblemSince = DateTime.MinValue;
+            lastLiveFeedRead = DateTime.MinValue;
+            waitingForLiveFeedAfterHistory = true;
+            BeginHappyHourDiscovery();
+            channelRetryAt = now.AddSeconds(8);
+            Log(scheduled ? "CHAT | Scheduled 10-minute refresh of hidden Discord source"
+                : "CHAT | Sustained live-tail stall; reopening hidden Discord channel");
             // Keep the native renderer, archive, composer and all other
             // browsers intact. Reload the authenticated channel document only.
             core.Stop();
@@ -287,7 +313,7 @@ internal sealed partial class GameChatWindow
             else core.Navigate(Channel);
         }
         catch (Exception ex) { Log("CHAT | Live-tail recovery failed: " + ex.GetType().Name); }
-        return true;
+        finally { liveSourceRefreshChecking = false; }
     }
 
     bool MaintainLiveSourceRefresh()
@@ -581,7 +607,7 @@ internal sealed partial class GameChatWindow
     void RestoreLiveSourceAfterManualHistory()
     {
         if (!manualHistorySourceMoved || closingChat || IsDisposed ||
-            !initialBackfillComplete || loadingHistory || discordNavigationInProgress ||
+            !initialBackfillComplete || loadingHistory || liveSourceRefreshChecking || discordNavigationInProgress ||
             !discordChannelReady || discordLoginVisible || web.CoreWebView2 == null)
             return;
         bool atLatest = browserScrollHeight - browserClientHeight - browserScrollTop <= 96;
@@ -602,7 +628,7 @@ internal sealed partial class GameChatWindow
         // The scan runs in the hidden source regardless of the
         // visible chat's open/closed state or manual scroll position.
         if (nativeMode) {
-            if (MaintainLiveSourceRefresh()) return;
+            if (liveSourceRefreshChecking || MaintainLiveSourceRefresh()) return;
             if (!initialBackfillComplete)
                 BackfillUntilHappyHour();
             else
