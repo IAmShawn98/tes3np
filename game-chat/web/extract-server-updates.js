@@ -137,6 +137,84 @@
       Number(!!hit && row.contains(hit))].map(safe);
   }
 
+  // A message's native context menu is an independent path to Add Reaction.
+  // Bind the portal menu to a trusted contextmenu event on the exact row.
+  const contextMenus = () => [...document.querySelectorAll('[role="menu"]')]
+    .filter(menu => menu.getClientRects().length && getComputedStyle(menu).visibility === 'visible');
+  const contextKey = '__tes3npReactionContext';
+  const contextPoint = (control) => {
+    if (!control || control.disabled || control.getAttribute('aria-disabled') === 'true' ||
+        !control.getClientRects().length) return null;
+    const css = getComputedStyle(control), rect = control.getBoundingClientRect();
+    if (css.visibility !== 'visible' || css.display === 'none' || css.pointerEvents === 'none' ||
+        Number(css.opacity) === 0 || rect.width <= 0 || rect.height <= 0) return null;
+    const x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+    if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return null;
+    const hit = document.elementFromPoint(x, y);
+    return hit && control.contains(hit)
+      ? { X: x, Y: y, ViewWidth: window.innerWidth, ViewHeight: window.innerHeight } : null;
+  };
+  function armReactionContext(row) {
+    const previous = window[contextKey];
+    if (previous?.cancel) previous.cancel();
+    delete window[contextKey];
+    if (contextMenus().length) return null;
+    const point = pickerHoverPoint(row);
+    if (!point) return null;
+    const hit = document.elementFromPoint(point.X, point.Y);
+    if (!hit || !row.contains(hit) || hit.closest('a, button, [role="button"], input, [contenteditable="true"], img, video')) return null;
+    const state = { row, expires: Date.now() + 8000, trusted: false, menu: null, action: null };
+    const cancel = () => document.removeEventListener('contextmenu', observe, true);
+    const observe = event => {
+      cancel();
+      state.trusted = event.isTrusted && row.isConnected && row.contains(event.target) &&
+        Math.abs(event.clientX - point.X) <= 2 && Math.abs(event.clientY - point.Y) <= 2;
+    };
+    state.cancel = cancel;
+    document.addEventListener('contextmenu', observe, true);
+    window[contextKey] = state;
+    return point;
+  }
+  function contextReactionAction(row) {
+    const state = window[contextKey];
+    if (!state?.trusted || state.row !== row || !row.isConnected || Date.now() > state.expires) return null;
+    const menus = contextMenus();
+    // Only the actual Discord message menu, created after the scoped right click.
+    const messageMenus = menus.filter(menu => menu.id === 'message' ||
+      /^message actions$/i.test(menu.getAttribute('aria-label') || ''));
+    if (messageMenus.length !== 1) return null;
+    const menu = messageMenus[0];
+    if (state.menu && state.menu !== menu) return null;
+    state.menu = menu;
+    const actions = [...menu.querySelectorAll('[role="menuitem"]')].filter(item =>
+      item.closest('[role="menu"]') === menu &&
+      (item.id === 'message-add-reaction' ||
+        /^add reaction$/i.test((item.getAttribute('aria-label') || item.textContent || '').trim())));
+    if (actions.length !== 1) return null;
+    const action = actions[0];
+    if (state.action && state.action !== action) return null;
+    state.action = action;
+    return contextPoint(action);
+  }
+  function contextOtherReaction(row) {
+    const state = window[contextKey];
+    if (!state?.trusted || state.row !== row || !row.isConnected || Date.now() > state.expires ||
+        !state.menu?.isConnected || !state.action?.isConnected) return null;
+    if (!contextMenus().includes(state.menu)) return null;
+    const action = state.action;
+    const controlled = action.getAttribute('aria-controls');
+    const submenus = contextMenus().filter(menu => menu !== state.menu &&
+      ((controlled && menu.id === controlled) ||
+        (action.id && menu.getAttribute('aria-labelledby') === action.id) ||
+        /^message-add-reaction(?:-|$)/.test(menu.id || '')));
+    if (submenus.length !== 1) return null;
+    const menu = submenus[0];
+    const choices = [...menu.querySelectorAll('[role="menuitem"]')].filter(item =>
+      item.closest('[role="menu"]') === menu &&
+      /^(other(?:\.\.\.|…)?|more reactions(?:\.\.\.|…)?|add reaction(?:\.\.\.|…)?)$/i
+        .test((item.getAttribute('aria-label') || item.textContent || '').trim()));
+    return choices.length === 1 ? contextPoint(choices[0]) : null;
+  }
   if (request) {
     const row = [...rows].find(item => messageId(item) === request.Id);
     if (!row) return 'missing';
@@ -151,6 +229,9 @@
       reaction.button.click();
       return 'clicked';
     }
+    if (request.Kind === 'picker-context-arm') return armReactionContext(row);
+    if (request.Kind === 'picker-context-action') return contextReactionAction(row);
+    if (request.Kind === 'picker-context-other') return contextOtherReaction(row);
     if (request.Kind === 'picker-probe') return pickerProbe(row);
     if (request.Kind === 'picker-hover') return pickerHoverPoint(row);
     if (request.Kind === 'picker')

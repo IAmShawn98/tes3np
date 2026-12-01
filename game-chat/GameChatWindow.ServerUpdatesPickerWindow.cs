@@ -266,6 +266,77 @@ internal sealed partial class GameChatWindow
             hoverDispatched = true;
         }
 
+        bool ContextRouteActive(CoreWebView2 core) =>
+            !IsDisposed && IsPickerWindowActive() &&
+            (IsServerUpdatesRoute(core.Source) || IsServerUpdatesMessageRoute(core.Source));
+
+        async Task<PickerHoverPoint?> ReadContextPoint(CoreWebView2 core, string kind)
+        {
+            if (!ContextRouteActive(core)) return null;
+            string result = await RunServerUpdateAction(core, new(kind, postId));
+            if (!ContextRouteActive(core) || !result.StartsWith('{') || result.Length > 512) return null;
+            var point = JsonSerializer.Deserialize<PickerHoverPoint>(result);
+            return point is { IsValid: true } ? point : null;
+        }
+
+        async Task DispatchContextPointer(CoreWebView2 core, PickerHoverPoint point, string type, string button, int buttons)
+        {
+            await core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",
+                JsonSerializer.Serialize(new { type, x = point.X, y = point.Y,
+                    button, buttons, clickCount = type == "mouseMoved" ? 0 : 1, pointerType = "mouse" }))
+                .WaitAsync(TimeSpan.FromSeconds(3));
+        }
+
+        async Task ClickContextPoint(CoreWebView2 core, PickerHoverPoint point, string button)
+        {
+            if (!ContextRouteActive(core)) return;
+            await DispatchContextPointer(core, point, "mousePressed", button, button == "right" ? 2 : 1);
+            // Complete the matching release so a lost focus cannot leave the browser button held.
+            if (!IsDisposed) await DispatchContextPointer(core, point, "mouseReleased", button, 0);
+        }
+
+        async Task<bool> TryContextReactionPicker(CoreWebView2 core)
+        {
+            var target = await ReadContextPoint(core, "picker-context-arm");
+            if (target == null || !ContextRouteActive(core)) return false;
+            await ClickContextPoint(core, target, "right");
+            for (int attempt = 0; attempt < 8 && ContextRouteActive(core); attempt++)
+            {
+                var action = await ReadContextPoint(core, "picker-context-action");
+                if (action == null) { await Task.Delay(150); continue; }
+                // Hover the exact Add Reaction item first; Discord may expose a submenu.
+                await DispatchContextPointer(core, action, "mouseMoved", "none", 0);
+                for (int wait = 0; wait < 5 && ContextRouteActive(core); wait++)
+                {
+                    await Task.Delay(150);
+                    if ((await ReadPickerView(core))?.Picker != null) return true;
+                    var other = await ReadContextPoint(core, "picker-context-other");
+                    if (other != null)
+                    {
+                        await ClickContextPoint(core, other, "left");
+                        return true;
+                    }
+                }
+                // Some Discord versions open the full picker by clicking Add Reaction.
+                action = await ReadContextPoint(core, "picker-context-action");
+                if (action == null || !ContextRouteActive(core)) return false;
+                await ClickContextPoint(core, action, "left");
+                for (int wait = 0; wait < 5 && ContextRouteActive(core); wait++)
+                {
+                    await Task.Delay(150);
+                    if ((await ReadPickerView(core))?.Picker != null) return true;
+                    var other = await ReadContextPoint(core, "picker-context-other");
+                    if (other != null)
+                    {
+                        await ClickContextPoint(core, other, "left");
+                        return true;
+                    }
+                }
+                return false;
+            }
+            return false;
+        }
+
         async Task CapturePickerProbe(CoreWebView2 core, int attempt)
         {
             if (pickerProbes.Count >= 3 || IsDisposed || !IsPickerWindowActive() ||
@@ -335,6 +406,9 @@ internal sealed partial class GameChatWindow
                     if (IsDisposed || !IsPickerWindowActive()) return PickerOpenResult.NeedsFocus;
                     if (attempt == 8)
                     {
+                        if (await TryContextReactionPicker(core)) break;
+                        if (!ContextRouteActive(core)) return IsPickerWindowActive()
+                            ? PickerOpenResult.PageUnavailable : PickerOpenResult.NeedsFocus;
                         SavePickerFailureProbe();
                         return PickerOpenResult.TriggerMissing;
                     }

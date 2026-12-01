@@ -580,6 +580,21 @@ expect(
     and "return clickAddReaction(row) ? 'clicked' : 'unavailable';" in updates_extract,
 )
 expect(
+    "Reaction picker context fallback is bound to the exact selected message and native menu action",
+    "function armReactionContext(row)" in updates_extract
+    and "event.isTrusted && row.isConnected && row.contains(event.target)" in updates_extract
+    and "state.row !== row" in updates_extract
+    and "messageMenus.length !== 1" in updates_extract
+    and "item.id === 'message-add-reaction'" in updates_extract
+    and "submenus.length !== 1" in updates_extract
+    and "choices.length === 1 ? contextPoint(choices[0]) : null" in updates_extract
+    and 'ReadContextPoint(core, "picker-context-arm")' in source
+    and 'await ClickContextPoint(core, target, "right");' in source
+    and 'ReadContextPoint(core, "picker-context-action")' in source
+    and 'ReadContextPoint(core, "picker-context-other")' in source
+    and "if (await TryContextReactionPicker(core)) break;" in source,
+)
+expect(
     "First-reaction failure diagnostics are bounded, read-only and scoped to the selected post",
     "function pickerProbe(row)" in updates_extract
     and "request.Kind === 'picker-probe'" in updates_extract
