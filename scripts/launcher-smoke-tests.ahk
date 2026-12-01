@@ -4026,7 +4026,7 @@ CheckDisplaySettingsAndReleaseNotes()
     longWord := ""
     Loop 180
         longWord .= "M"
-    notes := "First paragraph.`n`n`n### Section heading`n`n- First bullet.`n" longWord
+    notes := "First paragraph.`n`n`n### Section heading`n`n- First bullet.`n- Second bullet.`n" longWord
     for percent in [50, 100]
     {
         LauncherScale := percent
@@ -4050,7 +4050,7 @@ CheckDisplaySettingsAndReleaseNotes()
             if !DllCall("user32\IsWindowVisible", "Ptr", tab.Hwnd, "Int")
                 || !DllCall("user32\IsWindowVisible", "Ptr", footer.Hwnd, "Int")
                 throw Error("Release note tabs or footer buttons did not become visible.")
-            paragraphY := 0, headingY := 0, bulletY := 0, rowHeight := 0
+            paragraphY := 0, headingY := 0, bulletY := 0, secondBulletY := 0, rowHeight := 0
             for row in panel
             {
                 if !row.Visible || row.Text = ""
@@ -4065,6 +4065,8 @@ CheckDisplaySettingsAndReleaseNotes()
                     headingY := top
                 else if row.Text = "• First bullet."
                     bulletY := top
+                else if row.Text = "• Second bullet."
+                    secondBulletY := top
                 if top >= Round(170 * scale) && top < Round(516 * scale) && width = Round(686 * scale)
                 {
                     if height < ReleaseNoteLineHeight(row) || top + height > Round(516 * scale)
@@ -4072,9 +4074,20 @@ CheckDisplaySettingsAndReleaseNotes()
                         throw Error("A release note does not fit inside its row.")
                 }
             }
-            spacing := Max(1, Round(2 * scale)) + Max(1, Round(4 * scale))
-            if !paragraphY || headingY - paragraphY != rowHeight + spacing || bulletY - headingY != rowHeight + spacing
-                throw Error("Release notes contain a missing heading, bullet, or extra section space.")
+            ; Independently verify the approved spacing in the actual native rows.
+            ; Section, paragraph and bullet gaps intentionally differ now.
+            lineGap := Max(1, Round(2 * scale))
+            sectionSpacing := lineGap + Max(2, Round(8 * scale))
+            paragraphSpacing := lineGap + Max(1, Round(4 * scale))
+            bulletSpacing := lineGap + Max(1, Round(3 * scale))
+            if !paragraphY || !headingY || !bulletY || !secondBulletY
+                || headingY - paragraphY != rowHeight + sectionSpacing
+                || bulletY - headingY != rowHeight + paragraphSpacing
+                || secondBulletY - bulletY != rowHeight + bulletSpacing
+                throw Error("Release-note native spacing differs from the approved section, paragraph or bullet gap: scale=" scale
+                    . ", section=" (headingY - paragraphY - rowHeight) "/" sectionSpacing
+                    . ", paragraph=" (bulletY - headingY - rowHeight) "/" paragraphSpacing
+                    . ", bullet=" (secondBulletY - bulletY - rowHeight) "/" bulletSpacing ".")
         }
         finally
         {
