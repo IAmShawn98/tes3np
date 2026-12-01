@@ -2959,7 +2959,17 @@ expect(
     and '--tes3np-list-editor-v2' in macro_menu_ui
     and 'ListV2CommandText(serial, listValues)' in macro_menu_ui
     and 'FileGetSize(path) > 8192' in macro_menu_ui
-    and 'PaintNativeListV2(wParam, lParam)' in native_renderer,
+    and 'PaintNativeListV2(wParam, lParam)' in macro_menu_ui
+    and 'PaintNativeListV2(wParam, lParam)' not in native_renderer
+    and 'CallbackCreate(NativeListV2ParentDrawProc, "Fast", 6)' in macro_menu_ui
+    and 'NativeListV2PaintProbe(editor, editor.Rows' in launcher_smoke_tests
+    and 'CheckNativeListV2Paint(editor)' in launcher_smoke_tests,
+)
+v2_open = section_between(macro_menu_ui, "\nOpenNativeListV2Editor(panel)\n{", "\nCloseNativeListV2Editor(editor)")
+expect(
+    "List instance popup completes geometry and row population before reveal",
+    in_order(v2_open, 'ScaleOwnedMenuContent(popup, scale)', 'NativeListV2SetItemHeights(editor)',
+             'NativeListV2RefreshRows(editor, 1)', 'ShowGoldNativePrompt(popup, scale)'),
 )
 expect(
     "Compiled menu smoke failures retain their sanitized assertion in a disposable build receipt",

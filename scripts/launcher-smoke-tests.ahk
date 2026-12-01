@@ -6203,6 +6203,8 @@ CheckNativeListV2Window()
         NativeListV2SetItemHeights(editor)
         fixtureGui.Show("NA w660 h" editor.Height)
         editor.Mode.Choose(1), NativeMacroListSwitch(editor)
+        if !CheckNativeListV2Paint(editor)
+            throw Error("Native ordered-list synchronous repaint lost row or heading content.")
         editor.Rows.Choose(2), NativeListV2UpdateActions(editor)
         NativeListV2Action(editor, "edit")
         if !IsObject(editor.Child) || !editor.Child.HasOwnProp("Rows")
@@ -6235,5 +6237,75 @@ CheckNativeListV2Window()
         DestroyScaledMenu(fixtureGui)
         if IsObject(editor)
             NativeListV2ReleaseCallback(editor)
+    }
+}
+
+; Exercise the actual installed parent subclass through synchronous
+; WM_DRAWITEM, including when script message monitors cannot interrupt.
+CheckNativeListV2Paint(editor)
+{
+    if DllCall("SendMessageW", "Ptr", editor.Rows.Hwnd, "UInt", 0x018B,
+        "Ptr", 0, "Ptr", 0, "Int") != editor.Lists[editor.Index].Length
+        return false
+    return NativeListV2PaintProbe(editor, editor.Rows, 2, 0, 1, DllCall("GetSysColor", "Int", 13, "UInt"))
+        && NativeListV2PaintProbe(editor, editor.Rows, 2, 1, 0, 0x121C24)
+        && NativeListV2PaintProbe(editor, editor.Choice, 3, 0, 0, 0x9DC9E0)
+}
+
+NativeListV2PaintProbe(editor, control, kind, itemIndex, state, background)
+{
+    width := 280, height := kind = 2 ? editor.RowHeight : editor.ChoiceHeight
+    sourceDC := DllCall("user32\GetDC", "Ptr", control.Hwnd, "Ptr")
+    memoryDC := 0, bitmap := 0, oldBitmap := 0
+    if !sourceDC
+        return false
+    try
+    {
+        memoryDC := DllCall("gdi32\CreateCompatibleDC", "Ptr", sourceDC, "Ptr")
+        bitmap := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", sourceDC, "Int", width, "Int", height, "Ptr")
+        if !memoryDC || !bitmap
+            return false
+        oldBitmap := DllCall("gdi32\SelectObject", "Ptr", memoryDC, "Ptr", bitmap, "Ptr")
+        if !oldBitmap || oldBitmap = -1
+            return false
+        if !DllCall("gdi32\PatBlt", "Ptr", memoryDC, "Int", 0, "Int", 0,
+            "Int", width, "Int", height, "UInt", 0xFF0062, "Int")
+            return false
+        item := Buffer(A_PtrSize = 8 ? 64 : 48, 0)
+        id := DllCall("user32\GetDlgCtrlID", "Ptr", control.Hwnd, "Int")
+        NumPut("UInt", kind, "UInt", id, "UInt", itemIndex, "UInt", 1, "UInt", state, item)
+        NumPut("Ptr", control.Hwnd, item, A_PtrSize = 8 ? 24 : 20)
+        NumPut("Ptr", memoryDC, item, A_PtrSize = 8 ? 32 : 24)
+        NumPut("Int", 0, "Int", 0, "Int", width, "Int", height, item, A_PtrSize = 8 ? 40 : 28)
+        previousCritical := A_IsCritical
+        Critical("On")
+        try result := DllCall("user32\SendMessageW", "Ptr", editor.Gui.Hwnd, "UInt", 0x002B,
+            "Ptr", id, "Ptr", item, "Ptr")
+        finally Critical(previousCritical)
+        if result != 1 || DllCall("gdi32\GetPixel", "Ptr", memoryDC, "Int", 1, "Int", height - 2, "UInt") != background
+            return false
+        ; Background-only drawing is insufficient: check real caption ink
+        ; in the text lane, excluding the inline action icons.
+        Loop Min(180, width - height * 2 - 8)
+        {
+            x := A_Index + 5
+            Loop height - 2
+            {
+                pixel := DllCall("gdi32\GetPixel", "Ptr", memoryDC, "Int", x, "Int", A_Index, "UInt")
+                if pixel != background && pixel != 0xFFFFFFFF
+                    return true
+            }
+        }
+        return false
+    }
+    finally
+    {
+        if oldBitmap && oldBitmap != -1
+            DllCall("gdi32\SelectObject", "Ptr", memoryDC, "Ptr", oldBitmap)
+        if bitmap
+            DllCall("gdi32\DeleteObject", "Ptr", bitmap)
+        if memoryDC
+            DllCall("gdi32\DeleteDC", "Ptr", memoryDC)
+        DllCall("user32\ReleaseDC", "Ptr", control.Hwnd, "Ptr", sourceDC)
     }
 }

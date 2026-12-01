@@ -5081,6 +5081,25 @@ NativeListV2HandleMessage(handle, message, wParam, lParam)
     return 0
 }
 
+; Synchronous owner-draw messages must not depend on the script message
+; monitor being interruptible. Scope the native callback to this popup.
+NativeListV2ParentDrawProc(handle, message, wParam, lParam, subclassId, data)
+{
+    if message = 0x002B ; WM_DRAWITEM
+    {
+        try
+        {
+            if PaintNativeListV2(wParam, lParam)
+                return 1
+        }
+        catch
+        {
+            ; Preserve the original procedure for unhandled native messages.
+        }
+    }
+    return DllCall("comctl32\DefSubclassProc", "Ptr", handle, "UInt", message, "Ptr", wParam, "Ptr", lParam, "Ptr")
+}
+
 NativeListV2AttachControls(editor)
 {
     draw := NativeListV2DrawRegistry(), subclasses := NativeListV2SubclassRegistry()
@@ -5103,11 +5122,21 @@ NativeListV2AttachControls(editor)
         editor.Subclasses.Push(handle)
         subclasses[handle] := {Editor: editor, Role: entry[2]}
     }
+    editor.ParentDrawCallback := CallbackCreate(NativeListV2ParentDrawProc, "Fast", 6)
+    if !DllCall("comctl32\SetWindowSubclass", "Ptr", editor.Gui.Hwnd,
+        "Ptr", editor.ParentDrawCallback, "UPtr", 0x4C33, "UPtr", 0, "Int")
+        return false
+    editor.ParentDrawHandle := editor.Gui.Hwnd
     return true
 }
 
 NativeListV2DetachControls(editor)
 {
+    parent := editor.ParentDrawHandle
+    if parent && (!DllCall("IsWindow", "Ptr", parent)
+        || DllCall("comctl32\RemoveWindowSubclass", "Ptr", parent,
+            "Ptr", editor.ParentDrawCallback, "UPtr", 0x4C33, "Int"))
+        editor.ParentDrawHandle := 0
     draw := NativeListV2DrawRegistry(), subclasses := NativeListV2SubclassRegistry()
     for handle in editor.DrawHandles
         if draw.Has(handle)
@@ -5128,6 +5157,12 @@ NativeListV2DetachControls(editor)
 
 NativeListV2ReleaseCallback(editor)
 {
+    if !editor.ParentDrawHandle || !DllCall("IsWindow", "Ptr", editor.ParentDrawHandle)
+    {
+        editor.ParentDrawHandle := 0
+        if editor.ParentDrawCallback
+            CallbackFree(editor.ParentDrawCallback), editor.ParentDrawCallback := 0
+    }
     for handle in editor.Subclasses
         if DllCall("IsWindow", "Ptr", handle)
             return
@@ -5150,7 +5185,8 @@ NativeListV2Content(popup, parent, spec, view, width)
     editor := {Version: 2, Gui: popup, Parent: parent, Spec: spec, View: view, Lists: view.Lists,
         Index: 1, Buttons: Map(), Busy: false, Closed: false, Child: 0, DragFrom: 0, DragMessage: 0,
         DragCallback: 0, ParentWasEnabled: false, ChoiceRows: [], RowLabels: [], LastChoice: 2, Choosing: false,
-        Subclasses: [], DrawHandles: [], SubclassCallback: 0, IconPressed: 0, NextIds: []}
+        Subclasses: [], DrawHandles: [], SubclassCallback: 0, ParentDrawCallback: 0,
+        ParentDrawHandle: 0, IconPressed: 0, NextIds: []}
     for rows in editor.Lists
     {
         highest := 0
@@ -5362,9 +5398,13 @@ OpenNativeListV2Editor(panel)
         popup.OnEvent("Close", CloseNativeMacroListEditor.Bind(panel))
         editor.ParentWasEnabled := !!DllCall("IsWindowEnabled", "Ptr", panel.Gui.Hwnd)
         DllCall("EnableWindow", "Ptr", panel.Gui.Hwnd, "Int", 0)
-        ShowGoldNativePrompt(popup)
+        ; Finish the row geometry and contents before revealing the popup.
+        scale := Min(GetOwnedMenuScale(), GetOwnedMenuFitScale(popup.NativePromptBackdrop,
+            popup.NativePromptWidth, popup.NativePromptHeight))
+        ScaleOwnedMenuContent(popup, scale)
         NativeListV2SetItemHeights(editor)
         NativeListV2RefreshRows(editor, 1)
+        ShowGoldNativePrompt(popup, scale)
     }
     catch
     {

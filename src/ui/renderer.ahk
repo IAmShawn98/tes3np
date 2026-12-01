@@ -617,8 +617,6 @@ DisposeLauncherFaceCache()
 PaintButton(wParam, lParam, args*)
 {
     global ButtonFaces, ButtonPaint
-    if PaintNativeListV2(wParam, lParam)
-        return 1
     if !lParam || !IsSet(ButtonPaint) || ButtonPaint.Disposed
         return
     handle := NumGet(lParam, A_PtrSize = 8 ? 24 : 20, "Ptr")
