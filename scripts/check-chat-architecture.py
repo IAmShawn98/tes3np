@@ -425,7 +425,7 @@ expect(
 )
 
 discord_sign_in_handler = section_between(
-    source, "void HandleDiscordSignInMessage(", "void RetryStalledDiscordChannel("
+    source, "void HandleDiscordSignInMessage(", "async Task RetryStalledDiscordChannel("
 )
 expect(
     "Discord credential submission updates the launcher using profile-checking state",
