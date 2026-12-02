@@ -1748,7 +1748,8 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
             ? " --tes3np-maintenance-v1" : ""
         listArg := NativeMacroListEditorEnabled(panelSpec)
             ? (panelSpec.ListEditor.Version = 2
-                ? ((panelSpec.ListEditor.NumericProperties ? " --tes3np-list-numeric-v1" : "") " --tes3np-list-editor-v2")
+                ? ((panelSpec.ListEditor.NumericProperties ? " --tes3np-list-numeric-v1" : "")
+                    (panelSpec.ListEditor.RouteTiming ? " --tes3np-list-route-timing-v1" : "") " --tes3np-list-editor-v2")
                 : " --tes3np-list-editor-v1") : ""
         Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg panelOnlyArg existingArg overlayArg maintenanceArg listArg, directory, , &pid)
         link.Handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", pid, "Ptr")
@@ -2176,9 +2177,12 @@ ReadNativeMacroListEditorSpec(path, actions)
         names.Push(label)
     }
     numeric := IniRead(path, "ListEditor", "NumericProperties", "0")
+    routeTiming := IniRead(path, "ListEditor", "RouteTiming", "0")
     if !RegExMatch(numeric, "^[01]$") || (numeric = "1" && protocol != "2")
+        || !RegExMatch(routeTiming, "^[01]$") || (routeTiming = "1" && (numeric != "1" || protocol != "2"))
         return 0
-    return {Enabled: true, Version: protocol + 0, Button: button, Title: title, Names: names, NumericProperties: numeric = "1"}
+    return {Enabled: true, Version: protocol + 0, Button: button, Title: title, Names: names,
+        NumericProperties: numeric = "1", RouteTiming: routeTiming = "1"}
 }
 
 NativeMacroListTokenText(items)
@@ -2443,6 +2447,8 @@ NativeMacroListAction(editor, action, *)
 {
     if editor.HasOwnProp("Version") && editor.Version = 2
     {
+        if editor.HasOwnProp("IsDetail") && editor.IsDetail
+            return NativeListV2DetailAction(editor, action)
         if editor.HasOwnProp("IsChild") && editor.IsChild
             return NativeListV2PropertyAction(editor, action)
         return NativeListV2Action(editor, action)
@@ -4696,17 +4702,30 @@ ListV2ParseView(text, expectedAck, expectedLists)
             kind := bits[2], context := ListV2Unhex(bits[3], 2000), count := ListV2Number(bits[4], 0, 100)
             if InStr(context, "#")
                 return 0
-            route := {Context: context, Steps: [], ByToken: Map()}
+            route := {Context: context, Steps: [], ByToken: Map(), Timing: Map()}
             Loop count
             {
                 step := StrSplit(lines[offset++], Chr(9))
-                if step.Length != 3 || step[1] != "S" || !ListV2Id(step[2])
+                if (step.Length != 3 && step.Length != 5) || step[1] != "S" || !ListV2Id(step[2])
                     return 0
                 caption := ListV2Unhex(step[3], 120)
                 if caption = "" || (route.ByToken.Has(step[2]) && route.ByToken[step[2]] != caption)
                     return 0
+                if step.Length = 5
+                {
+                    fallback := step[4], first := step[5]
+                    if !ListV2RouteField(types[kind], fallback) || (first != "" && !ListV2RouteField(types[kind], first))
+                        return 0
+                    if route.Timing.Has(step[2]) && (route.Timing[step[2]].Fallback != fallback || route.Timing[step[2]].First != first)
+                        return 0
+                    route.Timing[step[2]] := {Fallback: fallback, First: first}
+                }
                 route.ByToken[step[2]] := caption, route.Steps.Push(step[2])
             }
+            if route.Timing.Count
+                for token in route.Steps
+                    if !route.Timing.Has(token)
+                        return 0
             routes[kind] := route
         }
         Loop listCount
@@ -4808,6 +4827,23 @@ ListV2OrderTokens(row, view)
     return ListV2OrderMatches(tokens, route) ? tokens : 0
 }
 
+; Step overrides stay attached to their ordered token occurrence, not a page.
+ListV2RouteField(type, id)
+{
+    for field in type.NumericFields
+        if field.Id == id && field.Low = 0 && field.High = 3600000
+            return field
+    return 0
+}
+
+ListV2StepParts(value)
+{
+    bits := StrSplit(value, "~")
+    if (bits.Length != 1 && bits.Length != 2) || !ListV2Id(bits[1])
+        throw Error("Invalid ordered step.")
+    return {Token: bits[1], Delay: bits.Length = 2 ? String(ListV2Number(bits[2], 0, 3600000)) : ""}
+}
+
 ListV2OrderMatches(tokens, route)
 {
     if tokens.Length != route.Steps.Length
@@ -4815,8 +4851,14 @@ ListV2OrderMatches(tokens, route)
     remaining := Map()
     for token in route.Steps
         remaining[token] := remaining.Has(token) ? remaining[token] + 1 : 1
-    for token in tokens
+    for entry in tokens
     {
+        try step := ListV2StepParts(entry)
+        catch
+            return false
+        token := step.Token
+        if step.Delay != "" && (!route.HasOwnProp("Timing") || !route.Timing.Has(token))
+            return false
         if !remaining.Has(token) || remaining[token] = 0
             return false
         remaining[token] -= 1
@@ -4851,6 +4893,10 @@ ReadNativeListV2View(link, spec)
         if IsObject(view) && (!spec.HasOwnProp("NumericProperties") || !spec.NumericProperties)
             for kind, type in view.Types
                 if type.NumericFields.Length
+                    return 0
+        if IsObject(view) && (!spec.HasOwnProp("RouteTiming") || !spec.RouteTiming)
+            for kind, route in view.Routes
+                if route.Timing.Count
                     return 0
         return view
     }
@@ -5100,6 +5146,17 @@ NativeListV2HandleMessage(handle, message, wParam, lParam)
     if registry.Has(handle)
     {
         entry := registry[handle], editor := entry.Editor
+        if entry.Role = "route-rows" && message = 0x0203
+        {
+            child := entry.Child
+            index := NativeListV2PointIndex(handle, lParam)
+            if !editor.Closed && !child.Closed && !child.Stale && !child.DragFrom && !IsObject(child.Detail)
+                && index >= 1 && index <= child.Steps.Length && child.Route.Timing.Count
+            {
+                SetTimer(NativeListV2EditRouteAt.Bind(child, index, child.Steps[index]), -1)
+                return {Value: 0}
+            }
+        }
         if !editor.Closed && !editor.Busy && !IsObject(editor.Child)
         {
             if entry.Role = "rows" && (message = 0x001F || message = 0x0215)
@@ -5113,8 +5170,17 @@ NativeListV2HandleMessage(handle, message, wParam, lParam)
                     editor.IconPressed := hit
                     return {Value: 0}
                 }
-                if message = 0x0203 && IsObject(hit)
-                    return {Value: 0}
+                if message = 0x0203
+                {
+                    if IsObject(hit)
+                        return {Value: 0}
+                    index := NativeListV2PointIndex(handle, lParam), items := editor.Lists[editor.Index]
+                    if !editor.DragFrom && !IsObject(editor.IconPressed) && index >= 1 && index <= items.Length
+                    {
+                        SetTimer(NativeListV2ActivateIcon.Bind(editor, {Index: index, Id: items[index].Id, List: editor.Index, Action: "edit"}), -1)
+                        return {Value: 0}
+                    }
+                }
                 if message = 0x0202 && IsObject(editor.IconPressed)
                 {
                     prior := editor.IconPressed, editor.IconPressed := 0
@@ -5520,37 +5586,44 @@ OpenNativeListV2Property(editor, mode, index, row)
         popup := CreateGoldNativePrompt(editor.Gui, "tes3np - Edit event", 560, 400)
         child := {Version: 2, IsChild: true, Gui: popup, Editor: editor, Mode: mode, Index: index, Row: row,
             Type: type, Closed: false, Buttons: Map(), Route: 0, Steps: [], UseDefault: row.Value = "", Stale: false,
-            ParentWasEnabled: false, DragFrom: 0, DragMessage: 0, DragCallback: 0}
+            ParentWasEnabled: false, DragFrom: 0, DragMessage: 0, DragCallback: 0,
+            Detail: 0, RouteHandle: 0, DraftName: row.Name, DraftValue: row.Value,
+            Numeric: ListV2NumericValues(ListV2NumericRow(row), type.NumericFields)}
         editor.Child := child
         y := 18
         SetAccessibleTextFont(popup, "s17 Bold cC5A45C", LauncherThemeFont())
         y += 34 + AddGoldPromptCopy(popup, 28, y, width, 34, "Edit event", true) + 6
         SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
         y += 22 + AddGoldPromptCopy(popup, 28, y, width, 22, ListV2RowCaption(row, editor.View, false), true) + 8
-        y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, "Custom display name (optional)")
-        SetAccessibleTextFont(popup, "s11 Norm c382314", LauncherThemeFont())
-        child.NameEdit := popup.Add("Edit", "x28 y" y " w" width " Limit64 BackgroundE0C99D c382314", row.Name)
-        child.NameEdit.GetPos(, , , &height), y += height + 8
-        y := AddNativeMacroListButtons(popup, child, [["reset-name", "Restore original name"]], y, width)
-        SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
-        if type.Editor = "text"
+        y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, "Properties - double-click to edit")
+        SetAccessibleTextFont(popup, "s11 Norm cEDE1C9", LauncherThemeFont())
+        propertyCount := 1 + (type.Editor = "text" ? 1 : 0) + type.NumericFields.Length
+        child.Properties := popup.Add("ListBox", "x28 y" y " w" width " r" propertyCount " +0x100000 Background241C12 cEDE1C9", [])
+        child.Properties.GetPos(, , , &height), y += height + 6
+        child.Properties.OnEvent("DoubleClick", (*) => NativeListV2PropertyAction(child, "edit-property"))
+        y := AddNativeMacroListButtons(popup, child, [["edit-property", "Edit selected property"]], y, width)
+        NativeListV2PropertyRefresh(child, 1)
+        if type.Editor = "order"
         {
-            y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, type.Label)
-            SetAccessibleTextFont(popup, "s11 Norm c382314", LauncherThemeFont())
-            child.ValueEdit := popup.Add("Edit", "x28 y" y " w" width " Limit" type.MaxLength " BackgroundE0C99D c382314", row.Value)
-            child.ValueEdit.GetPos(, , , &height), y += height + 8
-        }
-        else if type.Editor = "order"
-        {
+            SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
             y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, type.Label)
             if editor.View.Routes.Has(row.Kind)
             {
                 child.Route := editor.View.Routes[row.Kind], tokens := ListV2OrderTokens(row, editor.View)
                 child.Stale := !IsObject(tokens), child.Steps := child.Stale ? [] : tokens
                 SetAccessibleTextFont(popup, "s11 Norm cEDE1C9", LauncherThemeFont())
-                child.Rows := popup.Add("ListBox", "x28 y" y " w" width " r6 +0x100000 Background241C12 cEDE1C9", [])
-                child.Rows.GetPos(, , , &height), y += height + 8
-                y := AddNativeMacroListButtons(popup, child, [["route-up", "Move up"], ["route-down", "Move down"]], y, width)
+                if child.Route.Timing.Count
+                {
+                    SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+                    y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, "Double-click a step to edit its delay. * = custom delay.")
+                    SetAccessibleTextFont(popup, "s11 Norm cEDE1C9", LauncherThemeFont())
+                }
+                child.Rows := popup.Add("ListBox", "x28 y" y " w" width " r5 +0x100000 Background241C12 cEDE1C9", [])
+                child.Rows.GetPos(, , , &height), y += height + 6
+                buttons := [["route-up", "Move up"], ["route-down", "Move down"]]
+                if child.Route.Timing.Count
+                    buttons.Push(["edit-step", "Edit step"])
+                y := AddNativeMacroListButtons(popup, child, buttons, y, width)
                 child.Rows.OnEvent("Change", NativeListV2RouteSelection.Bind(child))
                 if !NativeListV2AttachRouteDrag(child)
                     throw Error("Could not initialize ordered property drag list.")
@@ -5560,27 +5633,8 @@ OpenNativeListV2Property(editor, mode, index, row)
                 child.Stale := row.Value != ""
                 y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, "The current route can use its default order only.")
             }
-            y := AddNativeMacroListButtons(popup, child, [["reset-route", "Restore default order"]], y, width)
-        }
-        child.NumericEdits := Map()
-        numeric := ListV2NumericValues(ListV2NumericRow(row), type.NumericFields)
-        if type.NumericFields.Length
-        {
-            SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
-            y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, "Leave blank to use the default shown.")
-            for field in type.NumericFields
-            {
-                SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
-                labelWidth := width - 130
-                label := AddGoldPromptCopyControl(popup, 28, y, labelWidth, 30, field.Label " (default " field.Default ")")
-                label.Control.GetPos(, , , &labelHeight)
-                SetAccessibleTextFont(popup, "s11 Norm c382314", LauncherThemeFont())
-                edit := popup.Add("Edit", "x" (28 + labelWidth + 10) " y" y " w120 Limit7 BackgroundE0C99D c382314",
-                    numeric.Has(field.Id) ? String(numeric[field.Id]) : "")
-                edit.GetPos(, , , &height)
-                child.NumericEdits[field.Id] := edit
-                y += Max(labelHeight, height) + 6
-            }
+            resetCaption := IsObject(child.Route) && child.Route.Timing.Count ? "Restore default route and step delays" : "Restore default order"
+            y := AddNativeMacroListButtons(popup, child, [["reset-route", resetCaption]], y, width)
         }
         SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
         child.Feedback := AddGoldPromptText(popup, "x28 y" y " w" width " BackgroundTrans +Wrap", "", true)
@@ -5615,6 +5669,9 @@ CloseNativeListV2Property(child, *)
     if child.Closed
         return
     child.Closed := true, editor := child.Editor, editor.Child := 0
+    if IsObject(child.Detail)
+        CloseNativeListV2Detail(child.Detail)
+    NativeListV2DetachRouteDoubleClick(child)
     if child.DragMessage && IsObject(child.DragCallback)
         OnMessage(child.DragMessage, child.DragCallback, 0)
     if child.ParentWasEnabled && !editor.Closed && DllCall("IsWindow", "Ptr", editor.Gui.Hwnd)
@@ -5626,12 +5683,16 @@ CloseNativeListV2Property(child, *)
 
 NativeListV2PropertyAction(child, action, *)
 {
-    if child.Closed
+    if child.Closed || IsObject(child.Detail)
         return
     switch action
     {
         case "cancel": CloseNativeListV2Property(child)
-        case "reset-name": child.NameEdit.Value := ""
+        case "edit-property": NativeListV2OpenPropertyAt(child, child.Properties.Value)
+        case "edit-step":
+            index := child.Rows.Value
+            if index >= 1 && index <= child.Steps.Length
+                NativeListV2EditRouteAt(child, index, child.Steps[index])
         case "reset-route":
             child.Steps := IsObject(child.Route) ? child.Route.Steps.Clone() : []
             child.Stale := false, child.UseDefault := true, child.Feedback.Text := ""
@@ -5645,10 +5706,8 @@ NativeListV2PropertyAction(child, action, *)
                 NativeListV2RouteRefresh(child, target)
             }
         case "ok":
-            name := child.NameEdit.Value, value := child.Row.Value
-            if child.Type.Editor = "text"
-                value := child.ValueEdit.Value
-            else if child.Type.Editor = "order"
+            name := child.DraftName, value := child.DraftValue
+            if child.Type.Editor = "order"
             {
                 if child.Stale
                 {
@@ -5670,16 +5729,8 @@ NativeListV2PropertyAction(child, action, *)
             numeric := ""
             for field in child.Type.NumericFields
             {
-                input := child.NumericEdits[field.Id].Value
-                if input = ""
-                    continue
-                try number := ListV2Number(input, field.Low, field.High)
-                catch
-                {
-                    child.Feedback.Text := field.Label " must be " field.Low " to " field.High "."
-                    return
-                }
-                numeric .= (numeric = "" ? "" : ";") field.Id "=" number
+                if child.Numeric.Has(field.Id)
+                    numeric .= (numeric = "" ? "" : ";") field.Id "=" child.Numeric[field.Id]
             }
             row := {Id: child.Row.Id, Kind: child.Row.Kind, Name: name, Value: value, Numeric: numeric}
             if !NativeListV2CommitRow(child.Editor, child.Mode, child.Index, row)
@@ -5694,8 +5745,20 @@ NativeListV2PropertyAction(child, action, *)
 NativeListV2RouteRefresh(child, selected := 0)
 {
     labels := []
-    for index, token in child.Steps
-        labels.Push(Format("{:02}", index) "    " child.Route.ByToken[token])
+    extent := 0
+    for index, entry in child.Steps
+    {
+        step := ListV2StepParts(entry), caption := Format("{:02}", index) "    "
+        if child.Route.Timing.Count
+        {
+            timing := NativeListV2RouteTiming(child, index)
+            caption .= timing.Effective " ms" (step.Delay = "" ? "" : "*") "  |  "
+        }
+        caption .= child.Route.ByToken[step.Token]
+        labels.Push(caption)
+        extent := Max(extent, MeasureAccessibleSingleLineText(child.Rows, caption).Width)
+    }
+    DllCall("SendMessageW", "Ptr", child.Rows.Hwnd, "UInt", 0x0194, "Ptr", extent + 16, "Ptr", 0)
     child.Rows.Delete()
     if labels.Length
     {
@@ -5713,6 +5776,8 @@ NativeListV2RouteSelection(child, *)
     index := child.Rows.Value
     child.Buttons["route-up"].Enabled := !child.Stale && index > 1
     child.Buttons["route-down"].Enabled := !child.Stale && index >= 1 && index < child.Steps.Length
+    if child.Buttons.Has("edit-step")
+        child.Buttons["edit-step"].Enabled := !child.Stale && index >= 1 && index <= child.Steps.Length
 }
 
 NativeListV2AttachRouteDrag(child)
@@ -5724,12 +5789,21 @@ NativeListV2AttachRouteDrag(child)
         return false
     child.DragCallback := NativeListV2RouteDrag.Bind(child)
     OnMessage(child.DragMessage, child.DragCallback, 1)
+    if child.Route.Timing.Count
+    {
+        handle := child.Rows.Hwnd, editor := child.Editor
+        if !DllCall("comctl32\SetWindowSubclass", "Ptr", handle, "Ptr", editor.SubclassCallback, "UPtr", 0x4C32, "UPtr", 0, "Int")
+            return false
+        child.RouteHandle := handle
+        NativeListV2SubclassRegistry()[handle] := {Editor: editor, Child: child, Role: "route-rows"}
+        editor.Subclasses.Push(handle)
+    }
     return true
 }
 
 NativeListV2RouteDrag(child, wParam, lParam, msg, hwnd)
 {
-    if child.Closed || child.Stale || !lParam || hwnd != child.Gui.Hwnd || NumGet(lParam, A_PtrSize, "Ptr") != child.Rows.Hwnd
+    if child.Closed || child.Stale || IsObject(child.Detail) || !lParam || hwnd != child.Gui.Hwnd || NumGet(lParam, A_PtrSize, "Ptr") != child.Rows.Hwnd
         return
     notification := NumGet(lParam, 0, "UInt"), point := NumGet(lParam, A_PtrSize * 2, "Int64")
     index := DllCall("comctl32\LBItemFromPt", "Ptr", child.Rows.Hwnd, "Int64", point, "Int", notification = 1158, "Int") + 1
@@ -5763,4 +5837,204 @@ NativeListV2RouteDrag(child, wParam, lParam, msg, hwnd)
             NativeListV2RouteSelection(child)
             return 0
     }
+}
+
+; Compact property list: edits are local until Apply event, then Apply, then
+; the extension's ordinary Save Settings. A nested dialog never sends input.
+NativeListV2PropertyRefresh(child, selected := 1)
+{
+    entries := [{Kind: "name", Label: "Display name", Value: child.DraftName,
+        Default: "Original event name", Limit: 64}], labels := []
+    if child.Type.Editor = "text"
+        entries.Push({Kind: "value", Label: child.Type.Label, Value: child.DraftValue, Limit: child.Type.MaxLength})
+    for field in child.Type.NumericFields
+        entries.Push({Kind: "numeric", Label: field.Label, Field: field,
+            Value: child.Numeric.Has(field.Id) ? String(child.Numeric[field.Id]) : "", Default: String(field.Default), Limit: 7})
+    extent := 0
+    for entry in entries
+    {
+        caption := entry.Label ": " (entry.Value = "" && entry.HasOwnProp("Default") ? entry.Default " (default)" : entry.Value)
+        labels.Push(caption)
+        extent := Max(extent, MeasureAccessibleSingleLineText(child.Properties, caption).Width)
+    }
+    child.PropertyEntries := entries
+    child.Properties.Delete()
+    child.Properties.Add(labels)
+    child.Properties.Choose(Min(Max(selected, 1), labels.Length))
+    DllCall("SendMessageW", "Ptr", child.Properties.Hwnd, "UInt", 0x0194, "Ptr", extent + 16, "Ptr", 0)
+}
+
+NativeListV2RouteTiming(child, index)
+{
+    seen := Map()
+    for position, entry in child.Steps
+    {
+        step := ListV2StepParts(entry), timing := child.Route.Timing[step.Token]
+        id := timing.Fallback
+        if timing.First != "" && !seen.Has(timing.First)
+        {
+            id := timing.First
+            seen[id] := true
+        }
+        if position = index
+        {
+            field := ListV2RouteField(child.Type, id)
+            inherited := child.Numeric.Has(id) ? child.Numeric[id] : field.Default
+            return {Default: inherited, Effective: step.Delay = "" ? inherited : step.Delay + 0, Step: step}
+        }
+    }
+    throw Error("Unknown route step.")
+}
+
+NativeListV2OpenPropertyAt(child, index)
+{
+    if child.Closed || IsObject(child.Detail) || index < 1 || index > child.PropertyEntries.Length
+        return
+    NativeListV2OpenDetail(child, child.PropertyEntries[index], index)
+}
+
+NativeListV2EditRouteAt(child, index, expected)
+{
+    if child.Closed || child.Stale || IsObject(child.Detail) || index < 1 || index > child.Steps.Length
+        || child.Steps[index] != expected || !child.Route.Timing.Count
+        return
+    child.Rows.Choose(index)
+    timing := NativeListV2RouteTiming(child, index)
+    entry := {Kind: "step", Label: "Delay after step (ms)", Value: timing.Step.Delay,
+        Default: String(timing.Default), Limit: 7, StepCaption: child.Route.ByToken[timing.Step.Token], Expected: expected}
+    NativeListV2OpenDetail(child, entry, index)
+}
+
+NativeListV2OpenDetail(child, entry, index)
+{
+    if child.Closed || IsObject(child.Detail)
+        return
+    popup := 0, width := 444
+    try
+    {
+        popup := CreateGoldNativePrompt(child.Gui, "tes3np - Edit property", 500, 260)
+        detail := {Version: 2, IsDetail: true, Gui: popup, Parent: child, Entry: entry, Index: index,
+            Closed: false, ParentWasEnabled: false, Buttons: Map()}
+        child.Detail := detail
+        y := 18
+        SetAccessibleTextFont(popup, "s17 Bold cC5A45C", LauncherThemeFont())
+        y += 34 + AddGoldPromptCopy(popup, 28, y, width, 34, "Edit property", true) + 6
+        SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+        if entry.HasOwnProp("StepCaption")
+            y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, entry.StepCaption, true) + 4
+        y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, entry.Label)
+        if entry.HasOwnProp("Default")
+            y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, "Default: " entry.Default " (leave blank to inherit)")
+        SetAccessibleTextFont(popup, "s11 Norm c382314", LauncherThemeFont())
+        detail.Edit := popup.Add("Edit", "x28 y" y " w" width " Limit" entry.Limit " BackgroundE0C99D c382314", entry.Value)
+        detail.Edit.GetPos(, , , &height), y += height + 6
+        if entry.HasOwnProp("Default")
+            y := AddNativeMacroListButtons(popup, detail, [["default", "Restore default"]], y, width)
+        SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+        detail.Feedback := AddGoldPromptText(popup, "x28 y" y " w" width " BackgroundTrans +Wrap", "", true)
+        height := NativeMacroStatusHeight(detail.Feedback, "Enter a value within the allowed range.")
+        detail.Feedback.Move(, , , height), y += height + 6
+        y := AddNativeMacroListButtons(popup, detail, [["ok", "Apply"], ["cancel", "Cancel"]], y, width)
+        popup.NativePromptHeight := y + 12
+        popup.NativePromptBackground.Move(, , , popup.NativePromptHeight - 4)
+        popup.OnEvent("Close", CloseNativeListV2Detail.Bind(detail))
+        popup.OnEvent("Escape", CloseNativeListV2Detail.Bind(detail))
+        detail.ParentWasEnabled := !!DllCall("IsWindowEnabled", "Ptr", child.Gui.Hwnd)
+        DllCall("EnableWindow", "Ptr", child.Gui.Hwnd, "Int", 0)
+        ShowGoldNativePrompt(popup)
+    }
+    catch
+    {
+        if IsObject(child.Detail)
+            CloseNativeListV2Detail(child.Detail)
+        else if IsObject(popup)
+            try CloseGoldNativePrompt(popup)
+        child.Feedback.Text := "Could not open the property editor."
+    }
+}
+
+CloseNativeListV2Detail(detail, *)
+{
+    if detail.Closed
+        return
+    detail.Closed := true, child := detail.Parent, child.Detail := 0
+    if detail.ParentWasEnabled && !child.Closed && DllCall("IsWindow", "Ptr", child.Gui.Hwnd)
+        DllCall("EnableWindow", "Ptr", child.Gui.Hwnd, "Int", 1)
+    try CloseGoldNativePrompt(detail.Gui)
+}
+
+NativeListV2DetailAction(detail, action, *)
+{
+    if detail.Closed
+        return
+    if action = "cancel"
+        return CloseNativeListV2Detail(detail)
+    if action = "default"
+    {
+        detail.Edit.Value := ""
+        return
+    }
+    if action != "ok"
+        return
+    child := detail.Parent, entry := detail.Entry, value := detail.Edit.Value
+    try
+    {
+        if !ListV2Text(value, entry.Limit)
+            throw Error("Use a single-line value within the field limit.")
+        switch entry.Kind
+        {
+            case "name": child.DraftName := value
+            case "value": child.DraftValue := value
+            case "numeric":
+                field := entry.Field
+                if value = ""
+                {
+                    if child.Numeric.Has(field.Id)
+                        child.Numeric.Delete(field.Id)
+                }
+                else
+                    child.Numeric[field.Id] := ListV2Number(value, field.Low, field.High)
+            case "step":
+                index := detail.Index
+                if child.Stale || index > child.Steps.Length || child.Steps[index] != entry.Expected
+                    throw Error("The selected step has changed.")
+                token := ListV2StepParts(entry.Expected).Token
+                child.Steps[index] := value = "" ? token : token "~" ListV2Number(value, 0, 3600000)
+                ; Returning every step to the advertised order and inherited
+                ; timing should not pin a previously default-only route.
+                child.UseDefault := true
+                for position, stepValue in child.Steps
+                    if stepValue != child.Route.Steps[position]
+                        child.UseDefault := false
+        }
+    }
+    catch
+    {
+        detail.Feedback.Text := "Enter a valid value within the allowed range."
+        return
+    }
+    if entry.Kind != "step"
+        NativeListV2PropertyRefresh(child, detail.Index)
+    if child.HasOwnProp("Rows")
+        NativeListV2RouteRefresh(child, entry.Kind = "step" ? detail.Index : child.Rows.Value)
+    CloseNativeListV2Detail(detail)
+}
+
+NativeListV2DetachRouteDoubleClick(child)
+{
+    handle := child.RouteHandle
+    if !handle
+        return
+    registry := NativeListV2SubclassRegistry(), editor := child.Editor
+    if registry.Has(handle)
+        registry.Delete(handle)
+    if !DllCall("IsWindow", "Ptr", handle) || DllCall("comctl32\RemoveWindowSubclass", "Ptr", handle,
+        "Ptr", editor.SubclassCallback, "UPtr", 0x4C32, "Int")
+        for index, saved in editor.Subclasses
+            if saved = handle
+            {
+                editor.Subclasses.RemoveAt(index)
+                break
+            }
+    child.RouteHandle := 0
 }

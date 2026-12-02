@@ -6126,13 +6126,13 @@ NativeListV2Fixture()
     source .= ListV2Line("G", "main", ListV2Hex("General")) ListV2Line("G", "other", ListV2Hex("Other"))
     source .= ListV2Line("T", "note", "text", 1, ListV2Hex("Text"), ListV2Hex("Note "), "", 80)
     source .= ListV2Line("T", "group", "order", 1, ListV2Hex("Order"), ListV2Hex("Run group"), "", 3000,
-        ListV2Hex("delay|Delay (ms)|500|0|3600000;hold|Hold (ms)|75|1|1000"))
+        ListV2Hex("delay|Delay (ms)|500|0|3600000;hold|Hold (ms)|75|1|1000;first|First (ms)|3000|0|3600000"))
     source .= ListV2Line("T", "fixed", "none", 1, "", ListV2Hex("Fixed"), "", 0)
     source .= ListV2Line("C", "main", "note", ListV2Hex("Note"), "")
     source .= ListV2Line("C", "main", "group", ListV2Hex("Group"), "")
     source .= ListV2Line("C", "other", "fixed", ListV2Hex("Fixed"), "")
     source .= ListV2Line("O", "group", ListV2Hex("context"), 2)
-    source .= ListV2Line("S", "one", ListV2Hex("First")) ListV2Line("S", "two", ListV2Hex("Second"))
+    source .= ListV2Line("S", "one", ListV2Hex("First"), "delay", "first") ListV2Line("S", "two", ListV2Hex("Second"), "delay", "")
     rows := [{Id: 1, Kind: "note", Value: "a:b, café 雪", Name: "Custom"}, {Id: 2, Kind: "group", Value: "", Name: "", Numeric: "delay=0"}]
     source .= ListV2Line("L", ListV2RowText(rows)) ListV2Line("L", "v2|")
     return {Source: source, Spec: {Version: 2, Title: "Order items", Names: ["First list", "Second list"]}}
@@ -6151,7 +6151,7 @@ CheckNativeListV2Data()
     clone := ListV2CloneRows(view.Lists[1]), clone[1].Name := "Different"
     if view.Lists[1][1].Name != "Custom"
         return false
-    view.Lists[1][2].Value := ListV2OrderValue(["two", "one"], view.Routes["group"])
+    view.Lists[1][2].Value := ListV2OrderValue(["two~0", "one~1250"], view.Routes["group"])
     if !IsObject(ListV2OrderTokens(view.Lists[1][2], view))
         return false
     command := ListV2CommandText(8, view.Lists)
@@ -6159,6 +6159,8 @@ CheckNativeListV2Data()
         return false
     decoded := ListV2ParseCommand(command, 8, 2)
     if decoded[1][2].Numeric != "delay=0" || view.Types["group"].NumericFields[1].Default != 500
+        || ListV2OrderTokens(decoded[1][2], view)[1] != "two~0"
+        || ListV2OrderMatches(["two~3600001", "one"], view.Routes["group"])
         return false
     for invalid in ["delay=-1", "hold=0", "delay=3600001", "delay=1;delay=2", "unknown=1"]
     {
@@ -6258,17 +6260,66 @@ CheckNativeListV2Window()
         NativeListV2PropertyAction(child, "cancel")
         if IsObject(editor.Child) || !DllCall("IsWindowEnabled", "Ptr", fixtureGui.Hwnd) || editor.Lists[1][2].Value != ""
             return false
-        NativeListV2Action(editor, "edit")
-        if !IsObject(editor.Child) || editor.Child.NumericEdits["delay"].Value != "0"
+        ; Dispatch the same native text double-click used by the real list.
+        rect := Buffer(16, 0)
+        DllCall("SendMessageW", "Ptr", editor.Rows.Hwnd, "UInt", 0x0198, "Ptr", 1, "Ptr", rect)
+        point := 8 | ((NumGet(rect, 4, "Int") + 4) << 16)
+        DllCall("SendMessageW", "Ptr", editor.Rows.Hwnd, "UInt", 0x0203, "Ptr", 1, "Ptr", point)
+        Loop 20
+        {
+            if IsObject(editor.Child)
+                break
+            Sleep(25)
+        }
+        if !IsObject(editor.Child) || editor.Child.Numeric["delay"] != 0
             return false
         child := editor.Child
-        child.NumericEdits["hold"].Value := "0"
-        NativeListV2PropertyAction(child, "ok")
-        if !IsObject(editor.Child) || editor.Lists[1][2].Numeric != "delay=0"
+        NativeListV2OpenPropertyAt(child, 3)
+        if !IsObject(child.Detail) || child.Detail.Entry.Field.Id != "hold"
             return false
-        child.NumericEdits["hold"].Value := "100", child.NumericEdits["delay"].Value := ""
+        detail := child.Detail
+        detail.Edit.Value := "0"
+        NativeListV2DetailAction(detail, "ok")
+        if !IsObject(child.Detail) || child.Numeric.Has("hold")
+            return false
+        detail.Edit.Value := "100"
+        NativeListV2DetailAction(detail, "ok")
+        if IsObject(child.Detail) || child.Numeric["hold"] != 100
+            return false
+        NativeListV2OpenPropertyAt(child, 2)
+        child.Detail.Edit.Value := ""
+        NativeListV2DetailAction(child.Detail, "ok")
+        if child.Numeric.Has("delay")
+            return false
+        if NativeListV2RouteTiming(child, 1).Default != 3000 || NativeListV2RouteTiming(child, 2).Default != 500
+            return false
+        DllCall("SendMessageW", "Ptr", child.Rows.Hwnd, "UInt", 0x0198, "Ptr", 0, "Ptr", rect)
+        point := 8 | ((NumGet(rect, 4, "Int") + 4) << 16)
+        DllCall("SendMessageW", "Ptr", child.Rows.Hwnd, "UInt", 0x0203, "Ptr", 1, "Ptr", point)
+        Loop 20
+        {
+            if IsObject(child.Detail)
+                break
+            Sleep(25)
+        }
+        if !IsObject(child.Detail) || child.Detail.Entry.Kind != "step"
+            return false
+        child.Detail.Edit.Value := "1250"
+        NativeListV2DetailAction(child.Detail, "cancel")
+        if IsObject(child.Detail) || child.Steps[1] != "one" || !DllCall("IsWindowEnabled", "Ptr", child.Gui.Hwnd)
+            return false
+        NativeListV2EditRouteAt(child, 1, "one")
+        child.Detail.Edit.Value := "0"
+        NativeListV2DetailAction(child.Detail, "ok")
+        if child.Steps[1] != "one~0" || NativeListV2RouteTiming(child, 1).Effective != 0
+            return false
+        child.Rows.Choose(1)
+        NativeListV2PropertyAction(child, "route-down")
+        if child.Steps[2] != "one~0"
+            return false
         NativeListV2PropertyAction(child, "ok")
         if IsObject(editor.Child) || editor.Lists[1][2].Numeric != "hold=100"
+            || ListV2OrderTokens(editor.Lists[1][2], view)[2] != "one~0"
             return false
         if !CheckNativeListV2ModalClose(fixtureGui, fixture.Spec, view)
             throw Error("Closing the ordered-list modal did not leave its settings owner visible and enabled.")
