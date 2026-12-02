@@ -3132,6 +3132,15 @@ expect(
     in_order(v2_open, 'ScaleOwnedMenuContent(popup, scale)', 'NativeListV2SetItemHeights(editor)',
              'NativeListV2RefreshRows(editor, 1)', 'ShowGoldNativePrompt(popup, scale)'),
 )
+v1_close = section_between(macro_menu_ui, "\nCloseNativeMacroListEditor(panel, *)\n{", "\nReadNativeMacroPanelSpec(folder)")
+v2_close = section_between(macro_menu_ui, "\nCloseNativeListV2Editor(editor)\n{", "\nOpenNativeListV2Property(")
+expect(
+    "List modal closes re-enable their settings owner before popup destruction without forcing focus",
+    in_order(v1_close, 'DllCall("EnableWindow", "Ptr", panel.Gui.Hwnd, "Int", 1)', 'CloseGoldNativePrompt(editor.Gui)')
+    and in_order(v2_close, 'DllCall("EnableWindow", "Ptr", editor.Parent.Gui.Hwnd, "Int", 1)', 'CloseGoldNativePrompt(editor.Gui)', 'NativeListV2ReleaseCallback(editor)')
+    and not any(token in v1_close + v2_close for token in ['WinActivate(', 'WinRestore(', 'Show("Restore")'])
+    and 'CheckNativeListV2ModalClose(fixtureGui, fixture.Spec, view)' in launcher_smoke_tests,
+)
 expect(
     "Compiled menu smoke failures retain their sanitized assertion in a disposable build receipt",
     'A_Args[1] = "--check-owned-menu-scaling"' in launcher_smoke_tests

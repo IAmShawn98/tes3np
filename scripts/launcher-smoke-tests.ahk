@@ -6245,6 +6245,8 @@ CheckNativeListV2Window()
         NativeListV2PropertyAction(child, "cancel")
         if IsObject(editor.Child) || !DllCall("IsWindowEnabled", "Ptr", fixtureGui.Hwnd) || editor.Lists[1][2].Value != ""
             return false
+        if !CheckNativeListV2ModalClose(fixtureGui, fixture.Spec, view)
+            throw Error("Closing the ordered-list modal did not leave its settings owner visible and enabled.")
         return true
     }
     finally
@@ -6260,6 +6262,39 @@ CheckNativeListV2Window()
         DestroyScaledMenu(fixtureGui)
         if IsObject(editor)
             NativeListV2ReleaseCallback(editor)
+    }
+}
+
+CheckNativeListV2ModalClose(owner, spec, view)
+{
+    parent := {Gui: owner, ListEditor: 0}
+    popup := CreateGoldNativePrompt(owner, "Native list close fixture", 660, 620)
+    try
+    {
+        parent.ListEditor := NativeListV2Content(popup, parent, spec, view, 604)
+        editor := parent.ListEditor
+        if !AttachNativeMacroListDrag(editor) || !NativeListV2AttachControls(editor)
+            return false
+        editor.ParentWasEnabled := !!DllCall("IsWindowEnabled", "Ptr", owner.Hwnd)
+        DllCall("EnableWindow", "Ptr", owner.Hwnd, "Int", 0)
+        popup.NativePromptHeight := editor.Height
+        popup.NativePromptBackground.Move(, , , editor.Height - 4)
+        ShowGoldNativePrompt(popup)
+        popupHwnd := popup.Hwnd, backdropHwnd := popup.NativePromptBackdrop.Hwnd
+        CloseNativeMacroListEditor(parent)
+        return !IsObject(parent.ListEditor)
+            && !DllCall("IsWindow", "Ptr", popupHwnd)
+            && !DllCall("IsWindow", "Ptr", backdropHwnd)
+            && DllCall("IsWindowEnabled", "Ptr", owner.Hwnd)
+            && DllCall("IsWindowVisible", "Ptr", owner.Hwnd)
+            && !DllCall("IsIconic", "Ptr", owner.Hwnd)
+    }
+    finally
+    {
+        if IsObject(parent.ListEditor)
+            CloseNativeMacroListEditor(parent)
+        else
+            try CloseGoldNativePrompt(popup)
     }
 }
 

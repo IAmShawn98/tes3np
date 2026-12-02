@@ -2604,9 +2604,10 @@ CloseNativeMacroListEditor(panel, *)
         return CloseNativeListV2Editor(editor)
     editor.Closed := true
     try DetachNativeMacroListDrag(editor)
-    try CloseGoldNativePrompt(editor.Gui)
+    ; Re-enable the modal owner before Windows chooses the next active window.
     if editor.ParentWasEnabled && DllCall("IsWindow", "Ptr", panel.Gui.Hwnd)
         DllCall("EnableWindow", "Ptr", panel.Gui.Hwnd, "Int", 1)
+    try CloseGoldNativePrompt(editor.Gui)
 }
 
 ReadNativeMacroPanelSpec(folder)
@@ -5425,10 +5426,11 @@ CloseNativeListV2Editor(editor)
         CloseNativeListV2Property(editor.Child)
     try NativeListV2DetachControls(editor)
     try DetachNativeMacroListDrag(editor)
-    try CloseGoldNativePrompt(editor.Gui)
-    try NativeListV2ReleaseCallback(editor)
+    ; Keep the settings owner eligible for activation during popup destruction.
     if editor.ParentWasEnabled && DllCall("IsWindow", "Ptr", editor.Parent.Gui.Hwnd)
         DllCall("EnableWindow", "Ptr", editor.Parent.Gui.Hwnd, "Int", 1)
+    try CloseGoldNativePrompt(editor.Gui)
+    try NativeListV2ReleaseCallback(editor)
 }
 
 ; Per-instance properties are local to the nested draft. The host edits text
