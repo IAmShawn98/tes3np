@@ -51,8 +51,9 @@ SetGameLoginProgressStage(stage)
     global LoginProgressHardDeadline, Client
     if LoginProgressMode != "login" || stage < 1 || stage > 4
         return
-    ; Collapse all three credential-entry events into one visual section.
-    visualStage := stage = 1 ? 1 : 2
+    ; The game-window event starts the username wait; submission stays
+    ; in that cell until the password wait begins. No input timing changes.
+    visualStage := GameLoginProgressVisualStage(stage)
     if LoginProgressStage != visualStage
     {
         LoginProgressStage := visualStage
@@ -70,6 +71,11 @@ SetGameLoginProgressStage(stage)
     UpdateGameLoginProgress()
 }
 
+GameLoginProgressVisualStage(stage)
+{
+    return stage <= 2 ? 2 : 3
+}
+
 CompleteGameLoginProgress(name, pid, hwnd)
 {
     global LoginProgressMode, LoginProgressStage, LoginProgressName
@@ -78,13 +84,14 @@ CompleteGameLoginProgress(name, pid, hwnd)
     if LoginProgressMode != "login"
         return
     LoginProgressMode := "complete"
-    LoginProgressStage := 3
+    LoginProgressStage := 4
     LoginProgressStageStarted := A_TickCount
     LoginProgressName := name
     LoginProgressPid := pid
     LoginProgressHwnd := hwnd
-    ; Two seconds of character-loading fill, then two seconds of green
-    ; completion. Neither interval delays the actual client watchdog.
+    ; Transfer the two-second visual character-loading fill to the
+    ; checkmark cell, then retain two seconds of green completion.
+    ; Neither interval delays the actual client watchdog.
     LoginProgressCloseAt := LoginProgressStageStarted + 4000
     ; Generation-safe independent dismissal if repainting is interrupted.
     SetTimer(DismissCompletedLoginProgress.Bind(LoginProgressGeneration), -4100)
@@ -341,7 +348,7 @@ MeasureGameLoginProgressPlan(scale, name, width)
 
 GameLoginProgressCaptions()
 {
-    return ["Waiting For Game Client...", "Querying Character Data...", "Character Loading..."]
+    return ["Waiting For Game Client...", "Waiting For Username...", "Waiting For Password..."]
 }
 
 FitAccessibleGameLoginProgress(area, gameWindow, normalScale, name)
@@ -385,13 +392,15 @@ GameLoginProgressFill(index, stage, complete, elapsedMs, durationMs)
 
 GameLoginProgressDuration(stage)
 {
-    global Client
-    if stage = 3
+    global Client, AppConfig
+    if stage = 4
         return 2000
-    if stage = 1 && IsObject(Client) && Client.HasOwnProp("UsernameDelay")
+    if stage = 1
+        return Max(1, AppConfig.GameWindowWaitMs)
+    if stage = 2 && IsObject(Client) && Client.HasOwnProp("UsernameDelay")
         return Max(1, Round(Client.UsernameDelay * 1000))
-    if stage = 2 && IsObject(Client) && Client.HasOwnProp("PasswordDelay")
-        return Max(1, Round(Client.PasswordDelay * 1000) + 350)
+    if stage = 3 && IsObject(Client) && Client.HasOwnProp("PasswordDelay")
+        return Max(1, Round(Client.PasswordDelay * 1000))
     return 350
 }
 
@@ -402,9 +411,10 @@ GameLoginProgressFinished(mode, elapsed)
 
 GameLoginProgressCaption(index, caption, stage, complete, elapsed)
 {
-    if index != 1 || stage != 1 || complete
+    if index != stage || complete
         return caption
-    return "Waiting For Game Client" SubStr("...", 1, Mod(Floor(Max(0, elapsed) / 350), 4))
+    return SubStr(caption, 1, StrLen(caption) - 3)
+        . SubStr("...", 1, Mod(Floor(Max(0, elapsed) / 350), 4))
 }
 
 CreateGameLoginProgress(layout)
@@ -460,6 +470,7 @@ CreateGameLoginProgress(layout)
     LoginProgressCompletion := CreateGameLoginProgressPicture(window, framePath, plan.FinishX, plan.Rim,
         plan.FinishW, plan.BodyH, "completion")
     window.ProgressComplete := -1
+    window.ProgressFinishFill := -1
     window.Show("Hide x" layout.X " y" layout.Y " w" layout.Width " h" layout.Height)
 }
 
@@ -572,11 +583,13 @@ RenderGameLoginProgress()
             dirty := true
         }
     }
-    if LoginProgressGui.ProgressComplete != complete
+    finishFill := GameLoginProgressFill(4, stage, complete, elapsed, duration)
+    if LoginProgressGui.ProgressComplete != complete || LoginProgressGui.ProgressFinishFill != finishFill
     {
         PaintGameLoginProgressCell(LoginProgressCompletion, LoginProgressGui.ProgressCheckFont, "✔",
-            plan.FinishW, plan.BodyH, plan.Pad, complete ? 100 : 0, complete ? 0x00D0E4F2 : 0x0053606A)
+            plan.FinishW, plan.BodyH, plan.Pad, finishFill, finishFill > 0 ? 0x00D0E4F2 : 0x0053606A)
         LoginProgressGui.ProgressComplete := complete
+        LoginProgressGui.ProgressFinishFill := finishFill
         dirty := true
     }
     if dirty

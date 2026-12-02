@@ -2825,16 +2825,26 @@ expect(
     and 'LoginProgressCompletion := CreateGameLoginProgressPicture(window, framePath' in login_progress
     and 'Login strip frame bitmap does not cover the planned window.' in launcher_smoke_tests
     and 'GameLoginProgressFill(index, stage, complete, elapsed, duration)' in login_progress
-    and 'visualStage := stage = 1 ? 1 : 2' in login_progress
+    and 'visualStage := GameLoginProgressVisualStage(stage)' in login_progress
+    and 'return stage <= 2 ? 2 : 3' in login_progress
+    and 'LoginProgressStage := 4' in login_progress
+    and 'if index != stage || complete' in login_progress
+    and 'SubStr(caption, 1, StrLen(caption) - 3)' in login_progress
+    and 'Mod(Floor(Max(0, elapsed) / 350), 4)' in login_progress
     and 'LoginProgressCloseAt := LoginProgressStageStarted + 4000' in login_progress
     and 'return mode = "complete" && elapsed >= 2000' in login_progress
     and 'fill = 100 ? 0x003B6437 : 0x0034618A' in login_progress
     and 'GameLoginProgressCaption(index, row.Caption, stage, complete, elapsed)' in login_progress
-    and 'complete ? 100 : 0' in login_progress
+    and 'finishFill := GameLoginProgressFill(4, stage, complete, elapsed, duration)' in login_progress
+    and 'LoginProgressGui.ProgressFinishFill := finishFill' in login_progress
+    and 'if stage = 4' in login_progress
+    and 'GameLoginProgressVisualStage(1) != 2' in launcher_smoke_tests
+    and 'GameLoginProgressFill(4, 4, false, 1000, 2000) != 50' in launcher_smoke_tests
+    and 'LoginProgressGui.ProgressFinishFill != 100' in launcher_smoke_tests
     and 'portrait := p(68)' in login_progress
     and 'profileW := portrait + 3 * pad + nameW' in login_progress
     and 'GameLoginProgressFontSize(18, layout.Scale)' in login_progress
-    and 'return ["Waiting For Game Client...", "Querying Character Data...", "Character Loading..."]' in login_progress
+    and 'return ["Waiting For Game Client...", "Waiting For Username...", "Waiting For Password..."]' in login_progress
     and 'LoginProgressRows.Length != 3' in launcher_smoke_tests
     and 'if complete || index < stage' in login_progress
     and 'return Min(95, Max(0, Floor(100 * elapsedMs / Max(1, durationMs))))' in login_progress

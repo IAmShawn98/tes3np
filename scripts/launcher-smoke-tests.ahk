@@ -228,10 +228,10 @@ CheckGameLoginProgressFit()
             || fitted.Width <= fitted.Height
             return false
     }
-    Loop 3
+    Loop 4
     {
         stage := A_Index
-        Loop 3
+        Loop 4
         {
             index := A_Index
             expected := index < stage ? 100 : index = stage ? 50 : 0
@@ -246,8 +246,28 @@ CheckGameLoginProgressFit()
         || GameLoginProgressFinished("login", 9999)
         || GameLoginProgressCaption(1, "Waiting For Game Client...", 1, false, 350) != "Waiting For Game Client."
         || GameLoginProgressCaption(1, "Waiting For Game Client...", 2, false, 350) != "Waiting For Game Client..."
-        || GameLoginProgressCaption(2, "Querying Character Data...", 2, false, 350) != "Querying Character Data..."
+        || GameLoginProgressVisualStage(1) != 2 || GameLoginProgressVisualStage(2) != 2
+        || GameLoginProgressVisualStage(3) != 3 || GameLoginProgressVisualStage(4) != 3
+        || GameLoginProgressFill(4, 4, false, 1000, 2000) != 50
+        || GameLoginProgressFill(4, 4, false, 1999, 2000) != 95
+        || GameLoginProgressFill(4, 4, true, 2000, 2000) != 100
         return false
+    captions := GameLoginProgressCaptions()
+    if captions.Length != 3 || captions[2] != "Waiting For Username..." || captions[3] != "Waiting For Password..."
+        return false
+    for index, caption in captions
+    {
+        base := SubStr(caption, 1, StrLen(caption) - 3)
+        Loop 5
+        {
+            elapsed := (A_Index - 1) * 350
+            expected := base SubStr("...", 1, Mod(A_Index - 1, 4))
+            if GameLoginProgressCaption(index, caption, index, false, elapsed) != expected
+                || GameLoginProgressCaption(index, caption, index, true, elapsed) != caption
+                || GameLoginProgressCaption(index, caption, index = 1 ? 2 : 1, false, elapsed) != caption
+                return false
+        }
+    }
     return !IsObject(FitGameLoginProgress({X: 0, Y: 0, Width: 0, Height: 100}, game, 1))
 }
 
@@ -2914,11 +2934,11 @@ CheckMeasuredFooterVersionAndLoginCard()
                         throw Error("Login profile clips or overlaps portrait.")
                     if LoginProgressRows.Length != 3 || pw != plan.Portrait
                         throw Error("Login strip must contain three stages and the measured portrait.")
-                    for stage in [1, 2, 3, 4]
+                    for stage in [1, 2, 3, 4, 5]
                     {
-                        LoginProgressStage := Min(stage, 3)
-                        LoginProgressMode := stage >= 3 ? "complete" : "login"
-                        LoginProgressStageStarted := A_TickCount - (stage = 4 ? 2000 : 0)
+                        LoginProgressStage := Min(stage, 4)
+                        LoginProgressMode := stage >= 4 ? "complete" : "login"
+                        LoginProgressStageStarted := A_TickCount - (stage = 5 ? 2000 : stage = 4 ? 1000 : 0)
                         RenderGameLoginProgress()
                         previousRight := plan.Rim + plan.ProfileW
                         for index, row in LoginProgressRows
@@ -2933,8 +2953,11 @@ CheckMeasuredFooterVersionAndLoginCard()
                         }
                         LoginProgressCompletion.GetPos(&x, &y, &w, &h)
                         if x < previousRight + plan.Divider || x + w > layout.Width - plan.Rim
-                            || y != plan.Rim || h != plan.BodyH || LoginProgressGui.ProgressComplete != (stage = 4)
-                            throw Error("Login completion cell clips or completes prematurely.")
+                            || y != plan.Rim || h != plan.BodyH || LoginProgressGui.ProgressComplete != (stage = 5)
+                            || (stage < 4 && LoginProgressGui.ProgressFinishFill != 0)
+                            || (stage = 4 && (LoginProgressGui.ProgressFinishFill < 50 || LoginProgressGui.ProgressFinishFill >= 100))
+                            || (stage = 5 && LoginProgressGui.ProgressFinishFill != 100)
+                            throw Error("Login completion cell clips, has invalid fill or completes prematurely.")
                     }
                 }
                 finally
