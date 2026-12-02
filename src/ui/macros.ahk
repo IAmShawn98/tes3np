@@ -1747,7 +1747,9 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
         maintenanceArg := IsObject(panelSpec) && panelSpec.HasOwnProp("MaintenanceRestart") && panelSpec.MaintenanceRestart
             ? " --tes3np-maintenance-v1" : ""
         listArg := NativeMacroListEditorEnabled(panelSpec)
-            ? (panelSpec.ListEditor.Version = 2 ? " --tes3np-list-editor-v2" : " --tes3np-list-editor-v1") : ""
+            ? (panelSpec.ListEditor.Version = 2
+                ? ((panelSpec.ListEditor.NumericProperties ? " --tes3np-list-numeric-v1" : "") " --tes3np-list-editor-v2")
+                : " --tes3np-list-editor-v1") : ""
         Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg panelOnlyArg existingArg overlayArg maintenanceArg listArg, directory, , &pid)
         link.Handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", pid, "Ptr")
         if !link.Handle
@@ -2173,7 +2175,10 @@ ReadNativeMacroListEditorSpec(path, actions)
             return 0
         names.Push(label)
     }
-    return {Enabled: true, Version: protocol + 0, Button: button, Title: title, Names: names}
+    numeric := IniRead(path, "ListEditor", "NumericProperties", "0")
+    if !RegExMatch(numeric, "^[01]$") || (numeric = "1" && protocol != "2")
+        return 0
+    return {Enabled: true, Version: protocol + 0, Button: button, Title: title, Names: names, NumericProperties: numeric = "1"}
 }
 
 NativeMacroListTokenText(items)
@@ -4515,6 +4520,60 @@ ListV2Number(value, low, high)
     return value + 0
 }
 
+; Optional extension-declared bounded numeric properties. Old rows and types
+; retain their exact wire representation when no overrides are present.
+ListV2NumericFields(value)
+{
+    fields := [], seen := Map()
+    if value = ""
+        return fields
+    if !ListV2Text(value, 512)
+        throw Error("Invalid numeric property definitions.")
+    for record in StrSplit(value, ";")
+    {
+        bits := StrSplit(record, "|")
+        if bits.Length != 5 || fields.Length >= 4 || !ListV2Id(bits[1]) || seen.Has(bits[1])
+            || bits[2] = "" || !ListV2Text(bits[2], 64)
+            throw Error("Invalid numeric property definition.")
+        low := ListV2Number(bits[4], 0, 3600000), high := ListV2Number(bits[5], low, 3600000)
+        fields.Push({Id: bits[1], Label: bits[2], Default: ListV2Number(bits[3], low, high), Low: low, High: high})
+        seen[bits[1]] := true
+    }
+    return fields
+}
+
+ListV2NumericValues(value, fields := 0)
+{
+    values := Map()
+    if value = ""
+        return values
+    if !ListV2Text(value, 128)
+        throw Error("Invalid numeric property values.")
+    for record in StrSplit(value, ";")
+    {
+        bits := StrSplit(record, "=")
+        if bits.Length != 2 || values.Count >= 4 || !ListV2Id(bits[1]) || values.Has(bits[1])
+            throw Error("Invalid numeric property value.")
+        number := ListV2Number(bits[2], 0, 3600000)
+        if IsObject(fields)
+        {
+            valid := false
+            for field in fields
+                if field.Id == bits[1] && number >= field.Low && number <= field.High
+                    valid := true
+            if !valid
+                throw Error("Numeric property is outside its allowed range.")
+        }
+        values[bits[1]] := number
+    }
+    return values
+}
+
+ListV2NumericRow(row)
+{
+    return row.HasOwnProp("Numeric") ? row.Numeric : ""
+}
+
 ; Generic row values are UI properties, not domain-specific storage values.
 ListV2RowText(rows)
 {
@@ -4527,7 +4586,11 @@ ListV2RowText(rows)
             || seen.Has(row.Id) || !ListV2Id(row.Kind) || !ListV2Text(row.Name, 64) || !ListV2Text(row.Value, 3000)
             throw Error("Invalid list row.")
         seen[row.Id] := true
+        numeric := ListV2NumericRow(row)
+        ListV2NumericValues(numeric)
         result .= (index = 1 ? "" : ",") row.Id ":" row.Kind ":" ListV2Hex(row.Value) ":" ListV2Hex(row.Name)
+        if numeric != ""
+            result .= ":" ListV2Hex(numeric)
     }
     if StrLen(result) > 30000
         throw Error("List row data exceeds limit.")
@@ -4543,10 +4606,13 @@ ListV2ParseRows(value)
         for record in StrSplit(body, ",")
         {
             bits := StrSplit(record, ":")
-            if bits.Length != 4 || rows.Length >= 100 || !ListV2Id(bits[2])
+            if (bits.Length != 4 && bits.Length != 5) || rows.Length >= 100 || !ListV2Id(bits[2])
                 throw Error("Invalid row record.")
-            rows.Push({Id: ListV2Number(bits[1], 1, 999999999), Kind: bits[2],
-                Value: ListV2Unhex(bits[3], 3000), Name: ListV2Unhex(bits[4], 64)})
+            row := {Id: ListV2Number(bits[1], 1, 999999999), Kind: bits[2],
+                Value: ListV2Unhex(bits[3], 3000), Name: ListV2Unhex(bits[4], 64)}
+            if bits.Length = 5
+                row.Numeric := ListV2Unhex(bits[5], 128)
+            rows.Push(row)
         }
     if !(ListV2RowText(rows) == value)
         throw Error("Noncanonical list rows.")
@@ -4599,13 +4665,14 @@ ListV2ParseView(text, expectedAck, expectedLists)
         Loop typeCount
         {
             bits := StrSplit(lines[offset++], Chr(9))
-            if bits.Length != 8 || bits[1] != "T" || !ListV2Id(bits[2]) || types.Has(bits[2])
+            if (bits.Length != 8 && bits.Length != 9) || bits[1] != "T" || !ListV2Id(bits[2]) || types.Has(bits[2])
                 || !RegExMatch(bits[3], "^(none|text|order)$") || !RegExMatch(bits[4], "^[01]$")
                 return 0
             ; Hidden/saved-only types remain displayable but cannot be added.
             types[bits[2]] := {Id: bits[2], Editor: bits[3], Addable: bits[4] = "1",
                 Label: ListV2Unhex(bits[5], 64), Prefix: ListV2Unhex(bits[6], 120), Suffix: ListV2Unhex(bits[7], 120),
-                MaxLength: ListV2Number(bits[8], 0, 3000)}
+                MaxLength: ListV2Number(bits[8], 0, 3000),
+                NumericFields: ListV2NumericFields(bits.Length = 9 ? ListV2Unhex(bits[9], 512) : "")}
         }
         Loop choiceCount
         {
@@ -4649,8 +4716,11 @@ ListV2ParseView(text, expectedAck, expectedLists)
                 return 0
             rows := ListV2ParseRows(bits[2])
             for row in rows
+            {
                 if !types.Has(row.Kind) || StrLen(row.Value) > types[row.Kind].MaxLength
                     return 0
+                ListV2NumericValues(ListV2NumericRow(row), types[row.Kind].NumericFields)
+            }
             lists.Push(rows)
         }
         if offset != lines.Length + 1
@@ -4777,7 +4847,12 @@ ReadNativeListV2View(link, spec)
         path := link.Folder "\list-view-v2.txt"
         if !FileExist(path) || InStr(FileExist(path), "L") || FileGetSize(path) > 262144
             return 0
-        return ListV2ParseView(FileRead(path, "UTF-8"), link.PanelSerial, spec.Names.Length)
+        view := ListV2ParseView(FileRead(path, "UTF-8"), link.PanelSerial, spec.Names.Length)
+        if IsObject(view) && (!spec.HasOwnProp("NumericProperties") || !spec.NumericProperties)
+            for kind, type in view.Types
+                if type.NumericFields.Length
+                    return 0
+        return view
     }
     catch
         return 0
@@ -5363,12 +5438,14 @@ NativeListV2Action(editor, action, *)
     {
         case "edit":
             source := items[selected]
-            OpenNativeListV2Property(editor, "replace", selected, {Id: source.Id, Kind: source.Kind, Value: source.Value, Name: source.Name})
+            OpenNativeListV2Property(editor, "replace", selected, ListV2CloneRows([source])[1])
             return
         case "remove": items.RemoveAt(selected)
         case "duplicate":
             source := items[selected]
-            NativeListV2CommitRow(editor, "add", selected + 1, {Id: editor.NextIds[editor.Index], Kind: source.Kind, Value: source.Value, Name: source.Name})
+            copy := ListV2CloneRows([source])[1]
+            copy.Id := editor.NextIds[editor.Index]
+            NativeListV2CommitRow(editor, "add", selected + 1, copy)
             return
         case "up", "down":
             target := selected + (action = "up" ? -1 : 1)
@@ -5485,6 +5562,26 @@ OpenNativeListV2Property(editor, mode, index, row)
             }
             y := AddNativeMacroListButtons(popup, child, [["reset-route", "Restore default order"]], y, width)
         }
+        child.NumericEdits := Map()
+        numeric := ListV2NumericValues(ListV2NumericRow(row), type.NumericFields)
+        if type.NumericFields.Length
+        {
+            SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+            y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, "Leave blank to use the default shown.")
+            for field in type.NumericFields
+            {
+                SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+                labelWidth := width - 130
+                label := AddGoldPromptCopyControl(popup, 28, y, labelWidth, 30, field.Label " (default " field.Default ")")
+                label.Control.GetPos(, , , &labelHeight)
+                SetAccessibleTextFont(popup, "s11 Norm c382314", LauncherThemeFont())
+                edit := popup.Add("Edit", "x" (28 + labelWidth + 10) " y" y " w120 Limit7 BackgroundE0C99D c382314",
+                    numeric.Has(field.Id) ? String(numeric[field.Id]) : "")
+                edit.GetPos(, , , &height)
+                child.NumericEdits[field.Id] := edit
+                y += Max(labelHeight, height) + 6
+            }
+        }
         SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
         child.Feedback := AddGoldPromptText(popup, "x28 y" y " w" width " BackgroundTrans +Wrap", "", true)
         height := Max(MeasureAccessibleWrappedText(child.Feedback, "The saved order needs review. Restore its default order to continue.", width),
@@ -5520,9 +5617,9 @@ CloseNativeListV2Property(child, *)
     child.Closed := true, editor := child.Editor, editor.Child := 0
     if child.DragMessage && IsObject(child.DragCallback)
         OnMessage(child.DragMessage, child.DragCallback, 0)
-    try CloseGoldNativePrompt(child.Gui)
     if child.ParentWasEnabled && !editor.Closed && DllCall("IsWindow", "Ptr", editor.Gui.Hwnd)
         DllCall("EnableWindow", "Ptr", editor.Gui.Hwnd, "Int", 1)
+    try CloseGoldNativePrompt(child.Gui)
     if !editor.Closed
         NativeListV2UpdateActions(editor)
 }
@@ -5570,7 +5667,21 @@ NativeListV2PropertyAction(child, action, *)
                 child.Feedback.Text := "Use single-line values within the field limits."
                 return
             }
-            row := {Id: child.Row.Id, Kind: child.Row.Kind, Name: name, Value: value}
+            numeric := ""
+            for field in child.Type.NumericFields
+            {
+                input := child.NumericEdits[field.Id].Value
+                if input = ""
+                    continue
+                try number := ListV2Number(input, field.Low, field.High)
+                catch
+                {
+                    child.Feedback.Text := field.Label " must be " field.Low " to " field.High "."
+                    return
+                }
+                numeric .= (numeric = "" ? "" : ";") field.Id "=" number
+            }
+            row := {Id: child.Row.Id, Kind: child.Row.Kind, Name: name, Value: value, Numeric: numeric}
             if !NativeListV2CommitRow(child.Editor, child.Mode, child.Index, row)
             {
                 child.Feedback.Text := "The list exceeds its data limit. Shorten this property."

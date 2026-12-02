@@ -3142,6 +3142,16 @@ expect(
     and 'CheckNativeListV2ModalClose(fixtureGui, fixture.Spec, view)' in launcher_smoke_tests,
 )
 expect(
+    "Native list numeric properties are extension-defined, bounded and opt-in",
+    '--tes3np-list-numeric-v1' in macro_menu_ui
+    and 'ListV2NumericValues(ListV2NumericRow(row), types[row.Kind].NumericFields)' in macro_menu_ui
+    and 'ListV2CloneRows([source])[1]' in macro_menu_ui
+    and 'child.NumericEdits[field.Id]' in macro_menu_ui
+    and 'ListV2Number(input, field.Low, field.High)' in macro_menu_ui
+    and 'decoded[1][2].Numeric != "delay=0"' in launcher_smoke_tests
+    and 'editor.Lists[1][2].Numeric != "hold=100"' in launcher_smoke_tests,
+)
+expect(
     "Compiled menu smoke failures retain their sanitized assertion in a disposable build receipt",
     'A_Args[1] = "--check-owned-menu-scaling"' in launcher_smoke_tests
     and 'FileAppend(detail, A_Args[2], "UTF-8-RAW")' in launcher_smoke_tests

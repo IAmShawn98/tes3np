@@ -6125,14 +6125,15 @@ NativeListV2Fixture()
     source := ListV2Line("LIST2", 7, 2, 2, 3, 3, 1)
     source .= ListV2Line("G", "main", ListV2Hex("General")) ListV2Line("G", "other", ListV2Hex("Other"))
     source .= ListV2Line("T", "note", "text", 1, ListV2Hex("Text"), ListV2Hex("Note "), "", 80)
-    source .= ListV2Line("T", "group", "order", 1, ListV2Hex("Order"), ListV2Hex("Run group"), "", 3000)
+    source .= ListV2Line("T", "group", "order", 1, ListV2Hex("Order"), ListV2Hex("Run group"), "", 3000,
+        ListV2Hex("delay|Delay (ms)|500|0|3600000;hold|Hold (ms)|75|1|1000"))
     source .= ListV2Line("T", "fixed", "none", 1, "", ListV2Hex("Fixed"), "", 0)
     source .= ListV2Line("C", "main", "note", ListV2Hex("Note"), "")
     source .= ListV2Line("C", "main", "group", ListV2Hex("Group"), "")
     source .= ListV2Line("C", "other", "fixed", ListV2Hex("Fixed"), "")
     source .= ListV2Line("O", "group", ListV2Hex("context"), 2)
     source .= ListV2Line("S", "one", ListV2Hex("First")) ListV2Line("S", "two", ListV2Hex("Second"))
-    rows := [{Id: 1, Kind: "note", Value: "a:b, café 雪", Name: "Custom"}, {Id: 2, Kind: "group", Value: "", Name: ""}]
+    rows := [{Id: 1, Kind: "note", Value: "a:b, café 雪", Name: "Custom"}, {Id: 2, Kind: "group", Value: "", Name: "", Numeric: "delay=0"}]
     source .= ListV2Line("L", ListV2RowText(rows)) ListV2Line("L", "v2|")
     return {Source: source, Spec: {Version: 2, Title: "Order items", Names: ["First list", "Second list"]}}
 }
@@ -6156,6 +6157,18 @@ CheckNativeListV2Data()
     command := ListV2CommandText(8, view.Lists)
     if !IsObject(ListV2ParseCommand(command, 8, 2)) || IsObject(ListV2ParseCommand(command, 7, 2))
         return false
+    decoded := ListV2ParseCommand(command, 8, 2)
+    if decoded[1][2].Numeric != "delay=0" || view.Types["group"].NumericFields[1].Default != 500
+        return false
+    for invalid in ["delay=-1", "hold=0", "delay=3600001", "delay=1;delay=2", "unknown=1"]
+    {
+        rejected := false
+        try ListV2NumericValues(invalid, view.Types["group"].NumericFields)
+        catch
+            rejected := true
+        if !rejected
+            return false
+    }
     view.Lists[1][2].Value := "old-context#one,two"
     if IsObject(ListV2OrderTokens(view.Lists[1][2], view))
         return false
@@ -6244,6 +6257,18 @@ CheckNativeListV2Window()
             return false
         NativeListV2PropertyAction(child, "cancel")
         if IsObject(editor.Child) || !DllCall("IsWindowEnabled", "Ptr", fixtureGui.Hwnd) || editor.Lists[1][2].Value != ""
+            return false
+        NativeListV2Action(editor, "edit")
+        if !IsObject(editor.Child) || editor.Child.NumericEdits["delay"].Value != "0"
+            return false
+        child := editor.Child
+        child.NumericEdits["hold"].Value := "0"
+        NativeListV2PropertyAction(child, "ok")
+        if !IsObject(editor.Child) || editor.Lists[1][2].Numeric != "delay=0"
+            return false
+        child.NumericEdits["hold"].Value := "100", child.NumericEdits["delay"].Value := ""
+        NativeListV2PropertyAction(child, "ok")
+        if IsObject(editor.Child) || editor.Lists[1][2].Numeric != "hold=100"
             return false
         if !CheckNativeListV2ModalClose(fixtureGui, fixture.Spec, view)
             throw Error("Closing the ordered-list modal did not leave its settings owner visible and enabled.")
