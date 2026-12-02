@@ -2713,6 +2713,22 @@ expect(
 )
 
 expect(
+    "Direct-session observers rearm across terminal lifetimes and only claim unambiguous managed targets",
+    'ContinuousAttach: !panelOnly && IsObject(existingSpec)' in macro_menu_ui
+    and 'RearmDirectMacroSession(link)' in macro_menu_ui
+    and 'TryAttachDirectMacroSession(link)' in macro_menu_ui
+    and 'link.State != "Ended" && link.State != "Failed"' in macro_menu_ui
+    and 'record.Link != link || record.State != link.State' in macro_menu_ui
+    and 'link.FollowCharacter == characterKey' in macro_menu_ui
+    and 'if IsObject(candidate)' in macro_menu_ui
+    and 'MacroExistingClaimAvailable(candidate)' in macro_menu_ui
+    and 'MacroWaitingForCharacter(other, record.CharacterKey)' in macro_menu_ui
+    and 'GetWaitingMacroSession(profile.Name)' in session
+    and 'CharacterKey: profile.Name' in session
+    and 'CheckDirectMacroSessionLifecycle()' in launcher_smoke_tests,
+)
+
+expect(
     "Optional native macro overlays use bounded extension-defined controls and host-owned profile display",
     'ReadNativeMacroOverlaySpec(path)' in macro_menu_ui
     and 'ReadNativeMacroOverlayView(link, spec, record)' in macro_menu_ui

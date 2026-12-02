@@ -1715,7 +1715,9 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
             throw Error("Macro session directory already exists")
         DirCreate(folder)
         link := {Folder: folder, Handle: 0, Serial: 1, State: "Waiting", Record: 0, LastPayload: "",
-            PanelSpec: panelSpec, PanelSerial: 0, IdleOnly: panelOnly, Overlay: 0}
+            PanelSpec: panelSpec, PanelSerial: 0, IdleOnly: panelOnly, Overlay: 0,
+            ContinuousAttach: !panelOnly && IsObject(existingSpec) && existingSpec.Enabled && existingSpec.Mode = "direct",
+            FollowCharacter: ""}
         if panelOnly
             link.State := "Stopped"
         existingArg := ""
@@ -1725,6 +1727,8 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
             link.Record := record
             record.Link := link
             link.State := "Ready"
+            if DirectMacroSessionEnabled(link)
+                link.FollowCharacter := record.CharacterKey
             existingArg := " --tes3np-existing-v1 " choice.Id " " choice.Claim.Birth
         }
         else if choice.Action = "idle"
@@ -2034,24 +2038,104 @@ PollMacroSessionLinks(*)
                 continue
             }
             RefreshMacroSessionRequest(link)
-            PublishMacroSessionLink(link)
-            RefreshNativeMacroOverlay(link)
+            RearmDirectMacroSession(link)
         }
         for pid in dead
             if MacroSessionLinks.Has(pid)
                 DisposeMacroSessionLink(MacroSessionLinks.Delete(pid))
+        ; Refresh all requests before considering competing waiting links.
+        for _, link in MacroSessionLinks
+        {
+            TryAttachDirectMacroSession(link)
+            PublishMacroSessionLink(link)
+            RefreshNativeMacroOverlay(link)
+        }
         if !MacroSessionLinks.Count
             SetTimer(PollMacroSessionLinks, 0)
     }
     finally checking := false
 }
 
-GetWaitingMacroSession()
+DirectMacroSessionEnabled(link)
+{
+    return link.HasOwnProp("ContinuousAttach") && link.ContinuousAttach
+        && !(link.HasOwnProp("IdleOnly") && link.IdleOnly)
+}
+
+MacroWaitingForCharacter(link, characterKey)
+{
+    return link.State = "Waiting" && !IsObject(link.Record)
+        && !(link.HasOwnProp("IdleOnly") && link.IdleOnly)
+        && (!DirectMacroSessionEnabled(link) || (characterKey != ""
+            && (link.FollowCharacter = "" || link.FollowCharacter == characterKey)))
+}
+
+RearmDirectMacroSession(link)
+{
+    ; Direct observers remain armed across a terminal game lifetime, but
+    ; never turn a deliberate stop into an arm or detach a recovery queue.
+    if !DirectMacroSessionEnabled(link) || (link.State != "Ended" && link.State != "Failed")
+        return false
+    record := link.Record
+    if !IsObject(record) || record.Link != link || record.State != link.State
+        return false
+    link.FollowCharacter := record.CharacterKey
+    DetachMacroSessionLink(link)
+    link.State := "Waiting"
+    return true
+}
+
+TryAttachDirectMacroSession(link)
+{
+    global MacroSessionLinks, TES3NPCrashRecovery
+    if !DirectMacroSessionEnabled(link) || link.State != "Waiting"
+        return false
+    previous := Critical("On")
+    try
+    {
+        RefreshMacroSessionRequest(link)
+        if !MacroSessionLinkAlive(link) || link.State != "Waiting" || IsObject(link.Record)
+            return false
+        candidate := 0
+        for handle, record in TES3NPCrashRecovery
+        {
+            if !MacroWaitingForCharacter(link, record.CharacterKey)
+                continue
+            claim := {Record: record, Handle: handle, PID: record.PID, HWND: record.HWND, Birth: record.Birth}
+            if !MacroExistingClaimAvailable(claim)
+                continue
+            if IsObject(candidate)
+                return false
+            candidate := claim
+        }
+        if !IsObject(candidate)
+            return false
+        record := candidate.Record
+        ; A background search must not pick between competing direct
+        ; observers. The explicit Play path retains its existing selection.
+        for _, other in MacroSessionLinks
+            if other != link && DirectMacroSessionEnabled(other)
+                && MacroWaitingForCharacter(other, record.CharacterKey) && MacroSessionLinkAlive(other)
+                return false
+        RefreshMacroSessionRequest(link)
+        if !MacroWaitingForCharacter(link, record.CharacterKey) || !MacroSessionLinkAlive(link)
+            || !MacroExistingClaimAvailable(candidate)
+            return false
+        record.Link := link
+        link.Record := record
+        link.FollowCharacter := record.CharacterKey
+        link.State := "Ready"
+        return true
+    }
+    finally Critical(previous)
+}
+
+GetWaitingMacroSession(characterKey)
 {
     global MacroSessionLinks
     PollMacroSessionLinks()
     for _, link in MacroSessionLinks
-        if link.State = "Waiting" && !(link.HasOwnProp("IdleOnly") && link.IdleOnly) && MacroSessionLinkAlive(link)
+        if MacroWaitingForCharacter(link, characterKey) && MacroSessionLinkAlive(link)
             return {Link: link, Serial: link.Serial}
     return 0
 }
@@ -2063,11 +2147,13 @@ AttachWaitingMacroSession(record, claim)
     link := claim.Link
     RefreshMacroSessionRequest(link)
     ; A delayed expansion approval must not bind a stopped/rearmed macro.
-    if link.Serial != claim.Serial || link.State != "Waiting" || !MacroSessionLinkAlive(link)
-        || (link.HasOwnProp("IdleOnly") && link.IdleOnly)
+    if link.Serial != claim.Serial || !MacroWaitingForCharacter(link, record.CharacterKey)
+        || !MacroSessionLinkAlive(link) || IsObject(record.Link)
         return
     record.Link := link
     link.Record := record
+    if DirectMacroSessionEnabled(link)
+        link.FollowCharacter := record.CharacterKey
     link.State := "LoggingIn"
 }
 
@@ -2105,6 +2191,8 @@ RefreshMacroSessionRequest(link)
                 }
                 DetachMacroSessionLink(link)
                 idleOnly := link.HasOwnProp("IdleOnly") && link.IdleOnly
+                if request.Action = "arm" && DirectMacroSessionEnabled(link)
+                    link.FollowCharacter := ""
                 link.State := request.Action = "arm" && !idleOnly ? "Waiting" : "Stopped"
             }
         }

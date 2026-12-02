@@ -5981,11 +5981,51 @@ CheckNativeMacroExistingChoices()
         if MacroExistingClaimMatches(record, claim)
             return false
         return MacroSessionPayload({Record: 0, State: "Stopped", Serial: 1}) = "1|1|Stopped|0|0|0"
+            && CheckDirectMacroSessionLifecycle()
     }
     catch
         return false
     finally
         try DirDelete(folder, true)
+}
+
+
+CheckDirectMacroSessionLifecycle()
+{
+    profile := NewCharacterProfile()
+    profile.Name := "Example"
+    for terminal in ["Ended", "Failed"]
+    {
+        record := NewTrackedGameSession(profile)
+        link := {ContinuousAttach: true, IdleOnly: false, FollowCharacter: "Example",
+            Serial: 7, State: "Ready", Record: record}
+        record.Link := link
+        SetTrackedGameState(record, "Recovering")
+        if RearmDirectMacroSession(link) || link.Record != record
+            return false
+        SetTrackedGameState(record, terminal)
+        if !RearmDirectMacroSession(link) || IsObject(record.Link) || IsObject(link.Record)
+            || link.State != "Waiting" || link.Serial != 7 || record.State != terminal
+            || MacroSessionPayload(link) != "1|7|Waiting|0|0|0"
+            || !MacroWaitingForCharacter(link, "Example") || MacroWaitingForCharacter(link, "Other")
+            || MacroWaitingForCharacter(link, "")
+            return false
+        link.State := "Stopped"
+        if RearmDirectMacroSession(link) || MacroWaitingForCharacter(link, "Example")
+            return false
+    }
+    record := NewTrackedGameSession(profile)
+    link := {ContinuousAttach: false, IdleOnly: false, FollowCharacter: "", State: "Ended", Record: record}
+    record.Link := link
+    record.State := "Ended"
+    if RearmDirectMacroSession(link) || link.Record != record
+        return false
+    link.ContinuousAttach := true, link.IdleOnly := true
+    if RearmDirectMacroSession(link) || link.Record != record
+        return false
+    link.IdleOnly := false, link.Record := 0, link.State := "Waiting"
+    return MacroWaitingForCharacter(link, "Example") && MacroWaitingForCharacter(link, "Other")
+        && !MacroWaitingForCharacter(link, "")
 }
 
 

@@ -99,7 +99,7 @@ LaunchProfileIndex(index)
         return
     profile := Profiles[index]
     executable := GetSharedExecutable()
-    claim := GetWaitingMacroSession()
+    claim := GetWaitingMacroSession(profile.Name)
     if IsObject(claim) && !profile.AutoReconnect
     {
         answer := MsgBox("A session-aware macro is waiting for a character. Crash Assist is disabled for this character."
@@ -337,6 +337,7 @@ ReadTES3MPExitCode(handle)
 NewTrackedGameSession(profile)
 {
     return {Profile: profile.AutoReconnect ? profile : 0, CharacterLabel: SubStr(profile.Name, 1, 100),
+        CharacterKey: profile.Name,
         CharacterSpecies: NormalizeCharacterSpecies(profile.HasOwnProp("Species") ? profile.Species : ""),
         CharacterPortrait: NormalizeCustomPortraitFile(profile.HasOwnProp("PortraitFile") ? profile.PortraitFile : ""),
         Link: 0, State: "LoggingIn", PID: 0, HWND: 0, Handle: 0,
