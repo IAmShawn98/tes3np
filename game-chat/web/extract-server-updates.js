@@ -128,22 +128,37 @@
   // The first native move may produce only enter events. Resolve a second
   // distinct point without scrolling or resetting the trace; re-hit-test
   // against the same row after the first move has had time to render.
-  function pickerHoverNext(row) {
-    const trace = window[hoverTraceKey];
-    if (trace?.row !== row) return null;
-    const point = trace.point;
-    if (point.ViewWidth !== window.innerWidth || point.ViewHeight !== window.innerHeight) return null;
+  function pickerHoverNext(row, point) {
+    // Use the coordinates actually dispatched by the host. The selected
+    // message can be re-rendered between calls; the trace is observational.
+    if (!point || ![point.X, point.Y, point.ViewWidth, point.ViewHeight].every(Number.isFinite))
+      return 'invalid-origin';
+    if (point.ViewWidth !== window.innerWidth || point.ViewHeight !== window.innerHeight)
+      return 'viewport-changed';
+    if (point.X < 0 || point.Y < 0 || point.X >= window.innerWidth || point.Y >= window.innerHeight)
+      return 'invalid-origin';
     const message = row.querySelector('[class^="message_"], [class*=" message_"]') ?? row;
-    const bounds = message.getBoundingClientRect();
-    for (const [dx, dy] of [[16, 0], [-16, 0], [0, 16], [0, -16], [8, 8], [-8, 8]]) {
-      const x = point.X + dx, y = point.Y + dy;
-      if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight ||
-          x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) continue;
-      const hit = document.elementFromPoint(x, y);
-      if (hit && row.contains(hit))
-        return { X: x, Y: y, ViewWidth: window.innerWidth, ViewHeight: window.innerHeight };
+    // Match the initial resolver's inner-message/row fallback. Do not
+    // require the second point to fit a potentially narrow inner element.
+    for (const target of [message, row]) {
+      const bounds = target.getBoundingClientRect();
+      const left = Math.max(0, bounds.left), right = Math.min(window.innerWidth, bounds.right);
+      const top = Math.max(0, bounds.top), bottom = Math.min(window.innerHeight, bounds.bottom);
+      if (right - left < 2 || bottom - top < 2) continue;
+      const points = [[16, 0], [-16, 0], [0, 16], [0, -16], [32, 0], [-32, 0], [0, 32], [0, -32]]
+        .map(([dx, dy]) => [point.X + dx, point.Y + dy]);
+      for (const fy of [0.1, 0.25, 0.5, 0.75])
+        for (const fx of [0.5, 0.25, 0.75])
+          points.push([left + (right - left) * fx, top + (bottom - top) * fy]);
+      for (const [x, y] of points) {
+        if (Math.abs(x - point.X) + Math.abs(y - point.Y) < 8 ||
+            x < left || x >= right || y < top || y >= bottom) continue;
+        const hit = document.elementFromPoint(x, y);
+        if (hit && row.contains(hit))
+          return { X: x, Y: y, ViewWidth: window.innerWidth, ViewHeight: window.innerHeight };
+      }
     }
-    return null;
+    return 'no-safe-point';
   }
 
   // Read-only failure evidence: fixed numeric fields, no message text, labels,
@@ -215,7 +230,7 @@
       if (point) beginPickerHoverTrace(row, point);
       return point;
     }
-    if (request.Kind === 'picker-hover-next') return pickerHoverNext(row);
+    if (request.Kind === 'picker-hover-next') return pickerHoverNext(row, request.HoverPoint);
     if (request.Kind === 'picker')
       return clickAddReaction(row) ? 'clicked' : 'unavailable';
     return 'unavailable';

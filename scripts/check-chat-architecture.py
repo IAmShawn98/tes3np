@@ -596,16 +596,20 @@ expect(
 )
 expect(
     "Discord reaction hover produces distinct native moves on the exact selected row",
-    "function pickerHoverNext(row)" in updates_extract
-    and "trace?.row !== row" in updates_extract
+    "function pickerHoverNext(row, point)" in updates_extract
+    and "pickerHoverNext(row, request.HoverPoint)" in updates_extract
     and "point.ViewWidth !== window.innerWidth" in updates_extract
-    and "point.X + dx, y = point.Y + dy" in updates_extract
+    and ".map(([dx, dy]) => [point.X + dx, point.Y + dy])" in updates_extract
+    and "Math.abs(x - point.X) + Math.abs(y - point.Y) < 8" in updates_extract
+    and "PickerHoverPoint? HoverPoint = null" in source
+    and 'secondHoverStatus = "dispatched";' in source
+    and "nativeHoverMoves, secondHoverStatus, probe" in source
     and "if (point) beginPickerHoverTrace(row, point);" in updates_extract
     and "request.Kind === 'picker-hover-next'" in updates_extract
     and in_order(section_between(source, "async Task MovePointerOverUpdate(", "async Task CapturePickerProbe("),
                  'RunServerUpdateAction(core, new("picker-hover", postId))',
                  'x = point.X, y = point.Y', "hoverDispatched = true;", "await Task.Delay(100);",
-                 'RunServerUpdateAction(core, new("picker-hover-next", postId))',
+                 'RunServerUpdateAction(core, new("picker-hover-next", postId, HoverPoint: point))',
                  "Math.Abs(next.X - point.X) + Math.Abs(next.Y - point.Y) < 8",
                  'x = next.X, y = next.Y', "lastHoverPoint = next;"),
 )

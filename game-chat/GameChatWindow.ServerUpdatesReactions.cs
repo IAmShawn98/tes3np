@@ -4,7 +4,8 @@ using Microsoft.Web.WebView2.Core;
 
 internal sealed partial class GameChatWindow
 {
-    sealed record ServerUpdateAction(string Kind, string Id, string? Key = null, bool? Mine = null);
+    sealed record ServerUpdateAction(string Kind, string Id, string? Key = null, bool? Mine = null,
+        PickerHoverPoint? HoverPoint = null);
 
     ServerUpdate[] displayedServerUpdates = [];
     bool workingServerUpdateReaction;

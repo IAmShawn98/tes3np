@@ -7,13 +7,14 @@ const script = new vm.Script(code);
 
 function fixture({ inline = true, other = false, disabled = false, ariaDisabled = false,
   hidden = false, covered = false, nonbutton = false, offscreen = false,
-  longPost = false } = {}) {
+  longPost = false, narrowInner = false, blockNearby = false } = {}) {
   let clicks = 0, scrolls = 0, toolbarMounted = inline, alignment, nextBlocked = false;
   const listeners = new Map();
   const scrollport = { scrollHeight: 2400, clientHeight: 300, scrollTop: 500 };
   const body = {
     matches(selector) { return selector === ':hover' && toolbarMounted; },
     getBoundingClientRect() {
+      if (narrowInner) return { left: 154, right: 156, top: 53, bottom: 55 };
       if (longPost) {
         const top = alignment === 'start' ? 500 - scrollport.scrollTop : -600;
         return { left: 10, right: 300, top, bottom: top + 1500 };
@@ -46,7 +47,7 @@ function fixture({ inline = true, other = false, disabled = false, ariaDisabled 
     contains(node) { return node === this || node === body || (node === button && !other); },
     parentElement: longPost ? scrollport : null,
     scrollIntoView(options) { scrolls++; alignment = options.block; if (longPost) scrollport.scrollTop = 500; },
-    getBoundingClientRect: body.getBoundingClientRect
+    getBoundingClientRect: narrowInner ? () => ({ left: 10, right: 300, top: 30, bottom: 100 }) : body.getBoundingClientRect
   };
   const document = {
     readyState: 'complete',
@@ -57,7 +58,8 @@ function fixture({ inline = true, other = false, disabled = false, ariaDisabled 
     removeEventListener(type, fn) { if (listeners.get(type) === fn) listeners.delete(type); },
     querySelector() { return { querySelectorAll() { return [row]; } }; },
     elementFromPoint(x, y) {
-      if (covered || nextBlocked) return {};
+      if (covered || nextBlocked || (blockNearby && Math.abs(x - 155) + Math.abs(y - 54) > 0 &&
+          Math.abs(x - 155) + Math.abs(y - 54) <= 32)) return {};
       const bounds = button.getBoundingClientRect();
       return x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom ? button : body;
     }
@@ -67,8 +69,13 @@ function fixture({ inline = true, other = false, disabled = false, ariaDisabled 
     getComputedStyle(node) { return { visibility: 'visible', display: 'block', pointerEvents: 'auto', opacity: '1',
       overflowY: node === scrollport ? 'auto' : 'visible' }; }
   });
+  let lastPoint;
   return {
-    call(kind, id = '123') { return run({ Kind: kind, Id: id }); },
+    call(kind, id = '123', suppliedPoint = lastPoint) {
+      const result = run({ Kind: kind, Id: id, HoverPoint: suppliedPoint });
+      if (kind === 'picker-hover') lastPoint = result;
+      return result;
+    },
     mountToolbar() { toolbarMounted = true; },
     blockNext() { nextBlocked = true; },
     event(type, trusted = true, target = 'body') {
@@ -173,7 +180,7 @@ test = fixture({ other: true });
 assert.equal(test.call('picker-probe')[22], 1);
 assert.equal(test.clicks, 0);
 test = fixture({ inline: false });
-assert.equal(test.call('picker-hover-next'), null);
+assert.equal(test.call('picker-hover-next'), 'invalid-origin');
 test.call('picker-hover');
 test.event('pointerenter', true, 'row');
 const next = test.call('picker-hover-next');
@@ -181,7 +188,27 @@ assert.equal(next.X, 171);
 assert.equal(test.call('picker-probe')[27], 1, 'second point preserves trace');
 assert.equal(test.call('picker-hover-next', '456'), 'missing');
 test.blockNext();
-assert.equal(test.call('picker-hover-next'), null);
+assert.equal(test.call('picker-hover-next'), 'no-safe-point');
 assert.equal(test.scrolls, 1);
 assert.equal(test.clicks, 0);
-console.log('PASS: reaction discovery, distinct hit-tested hover points, and trusted event counters');
+// The initial point can be inside a narrow inner element. A second
+// point must use the same exact-row fallback, not stop at that element.
+test = fixture({ inline: false, narrowInner: true });
+const narrow = test.call('picker-hover');
+const rowNext = test.call('picker-hover-next');
+assert.equal(narrow.X, 155);
+assert.equal(rowNext.X, 171);
+assert.equal(test.scrolls, 1);
+assert.equal(test.clicks, 0);
+test = fixture({ inline: false, blockNearby: true });
+const initial = test.call('picker-hover');
+const wide = test.call('picker-hover-next');
+assert.equal(Math.abs(wide.X - initial.X) + Math.abs(wide.Y - initial.Y) > 32, true);
+assert.equal(test.scrolls, 1);
+assert.equal(test.clicks, 0);
+test = fixture({ inline: false });
+assert.equal(test.call('picker-hover-next', '123', { X: 155, Y: 54, ViewWidth: 401, ViewHeight: 300 }), 'viewport-changed');
+assert.equal(test.call('picker-hover-next', '123', { X: -1, Y: 54, ViewWidth: 400, ViewHeight: 300 }), 'invalid-origin');
+assert.deepEqual({ ...test.call('picker-hover-next', '123', { X: 155, Y: 54, ViewWidth: 400, ViewHeight: 300 }) }, { X: 171, Y: 54, ViewWidth: 400, ViewHeight: 300 });
+assert.equal(test.clicks, 0);
+console.log('PASS: reaction discovery, distinct exact-row points, layout fallback, and bounded diagnostic reasons');

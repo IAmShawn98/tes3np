@@ -162,6 +162,8 @@ internal sealed partial class GameChatWindow
         readonly List<object> pickerProbes = new();
         PickerHoverPoint? lastHoverPoint;
         bool hoverDispatched;
+        string secondHoverStatus = "not-attempted";
+        int nativeHoverMoves;
         static readonly string[] ProbeFields = ["viewWidth", "viewHeight", "rowLeft", "rowTop", "rowRight", "rowBottom", "rowHovered", "documentFocused", "documentVisible", "rowButtons", "toolbarNodes", "reactionNamed", "globalMatches", "candidates", "outsideRow", "disabled", "notButton", "hidden", "offscreen", "occluded", "usable", "rowCenterHit", "otherMessageMatches", "unscopedMatches", "messageHovered", "messageIsRow", "trustedPointerOver", "trustedPointerEnter", "trustedPointerMove", "trustedMouseOver", "trustedMouseEnter", "trustedMouseMove", "rowEnterEvents", "messageEnterEvents"];
 
         internal DiscordReactionPickerForm(string postId, bool useCacheOptions, Rectangle anchor)
@@ -284,6 +286,7 @@ internal sealed partial class GameChatWindow
                     button = "none", buttons = 0, pointerType = "mouse" }))
                 .WaitAsync(TimeSpan.FromSeconds(3));
             hoverDispatched = true;
+            nativeHoverMoves++;
 
             // A native enter at one coordinate is not always followed by a
             // mousemove. Give Discord a distinct in-message motion, using a
@@ -291,19 +294,37 @@ internal sealed partial class GameChatWindow
             await Task.Delay(100);
             if (IsDisposed || !IsPickerWindowActive() ||
                 (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))) return;
-            result = await RunServerUpdateAction(core, new("picker-hover-next", postId));
+            result = await RunServerUpdateAction(core, new("picker-hover-next", postId, HoverPoint: point));
             if (IsDisposed || !IsPickerWindowActive() ||
-                (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source)) ||
-                result.Length == 0 || result[0] != '{') return;
+                (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))) return;
+            // Only fixed diagnostic codes; never store raw browser output.
+            if (result.Length == 0 || result[0] != '{')
+            {
+                secondHoverStatus = result switch
+                {
+                    "\"invalid-origin\"" => "invalid-origin",
+                    "\"viewport-changed\"" => "viewport-changed",
+                    "\"no-safe-point\"" => "no-safe-point",
+                    "\"missing\"" => "row-missing",
+                    _ => "no-point-result"
+                };
+                return;
+            }
             var next = JsonSerializer.Deserialize<PickerHoverPoint>(result);
             if (next is not { IsValid: true } || next.ViewWidth != point.ViewWidth ||
                 next.ViewHeight != point.ViewHeight ||
-                Math.Abs(next.X - point.X) + Math.Abs(next.Y - point.Y) < 8) return;
+                Math.Abs(next.X - point.X) + Math.Abs(next.Y - point.Y) < 8)
+            {
+                secondHoverStatus = "point-rejected";
+                return;
+            }
             await core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",
                 JsonSerializer.Serialize(new { type = "mouseMoved", x = next.X, y = next.Y,
                     button = "none", buttons = 0, pointerType = "mouse" }))
                 .WaitAsync(TimeSpan.FromSeconds(3));
             lastHoverPoint = next;
+            nativeHoverMoves++;
+            secondHoverStatus = "dispatched";
         }
 
         async Task CapturePickerProbe(CoreWebView2 core, int attempt)
@@ -323,7 +344,7 @@ internal sealed partial class GameChatWindow
                 pickerProbes.Add(new { attempt, nativeBrowserWidth = browser.ClientSize.Width,
                     nativeBrowserHeight = browser.ClientSize.Height, nativeClipWidth = viewport.ClientSize.Width,
                     nativeClipHeight = viewport.ClientSize.Height, browserFocused = browser.ContainsFocus,
-                    hoverDispatched, lastHoverPoint, probe });
+                    hoverDispatched, lastHoverPoint, nativeHoverMoves, secondHoverStatus, probe });
             }
             catch (Exception) { } // Diagnostic failure cannot block the picker.
         }
@@ -337,7 +358,7 @@ internal sealed partial class GameChatWindow
                 string path = opened
                     ? Path.Combine(Path.GetTempPath(), "tes3np-reaction-picker-success.json")
                     : Path.Combine(Path.GetTempPath(), "tes3np-reaction-picker-diagnostic.json");
-                File.WriteAllText(path, JsonSerializer.Serialize(new { schema = 2,
+                File.WriteAllText(path, JsonSerializer.Serialize(new { schema = 3,
                     capturedUtc = DateTime.UtcNow, outcome = opened ? "Opened" : "TriggerMissing",
                     probes = pickerProbes }, new JsonSerializerOptions { WriteIndented = true }));
             }
@@ -370,6 +391,8 @@ internal sealed partial class GameChatWindow
                 pickerProbes.Clear();
                 lastHoverPoint = null;
                 hoverDispatched = false;
+                nativeHoverMoves = 0;
+                secondHoverStatus = "not-attempted";
 
                 // The full native browser must be exposed to input while Discord
                 // resolves the message's reaction control. A large CSS viewport
@@ -416,6 +439,8 @@ internal sealed partial class GameChatWindow
                     {
                         hoverDispatched = false;
                         lastHoverPoint = null;
+                        nativeHoverMoves = 0;
+                        secondHoverStatus = "not-attempted";
                         await MovePointerOverUpdate(core);
                     }
                     await Task.Delay(250);
