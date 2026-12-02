@@ -78,6 +78,7 @@ function fixture({ inline = true, other = false, disabled = false, ariaDisabled 
     },
     mountToolbar() { toolbarMounted = true; },
     blockNext() { nextBlocked = true; },
+    unblockNext() { nextBlocked = false; },
     event(type, trusted = true, target = 'body') {
       listeners.get(type)?.({ type, isTrusted: trusted, target: target === 'row' ? row : target === 'other' ? {} : body });
     },
@@ -96,6 +97,7 @@ assert.equal(test.clicks, 1);
 // extractor must supply an exact-row point without clicking any control.
 test = fixture({ inline: false });
 assert.equal(test.call('picker'), 'unavailable');
+test.call('picker-position');
 const point = test.call('picker-hover');
 assert.deepEqual({ ...point }, { X: 155, Y: 54, ViewWidth: 400, ViewHeight: 300 });
 assert.equal(test.scrolls, 1);
@@ -110,6 +112,7 @@ assert.equal(test.clicks, 1);
 // header with room above it, then allow the real row-local action to mount.
 test = fixture({ inline: false, longPost: true });
 assert.equal(test.call('picker'), 'unavailable');
+test.call('picker-position');
 assert.deepEqual({ ...test.call('picker-hover') }, { X: 155, Y: 72, ViewWidth: 400, ViewHeight: 300 });
 assert.equal(test.alignment, 'start');
 assert.equal(test.scrollTop, 452);
@@ -127,6 +130,7 @@ for (const flag of ['other', 'disabled', 'ariaDisabled', 'hidden', 'covered', 'n
 }
 for (const flag of ['offscreen', 'covered']) {
   test = fixture({ [flag]: true });
+test.call('picker-position');
   assert.equal(test.call('picker-hover'), null, flag);
   assert.equal(test.clicks, 0, flag);
 }
@@ -159,6 +163,7 @@ for (const [flag, index] of [['other', 14], ['disabled', 15], ['ariaDisabled', 1
 }
 assert.equal(test.call('picker-probe', '456'), 'missing');
 test = fixture({ inline: false });
+test.call('picker-position');
 test.call('picker-hover');
 test.event('pointerover');
 test.event('pointerenter', true, 'row');
@@ -181,6 +186,7 @@ assert.equal(test.call('picker-probe')[22], 1);
 assert.equal(test.clicks, 0);
 test = fixture({ inline: false });
 assert.equal(test.call('picker-hover-next'), 'invalid-origin');
+test.call('picker-position');
 test.call('picker-hover');
 test.event('pointerenter', true, 'row');
 const next = test.call('picker-hover-next');
@@ -194,6 +200,7 @@ assert.equal(test.clicks, 0);
 // The initial point can be inside a narrow inner element. A second
 // point must use the same exact-row fallback, not stop at that element.
 test = fixture({ inline: false, narrowInner: true });
+test.call('picker-position');
 const narrow = test.call('picker-hover');
 const rowNext = test.call('picker-hover-next');
 assert.equal(narrow.X, 155);
@@ -201,6 +208,7 @@ assert.equal(rowNext.X, 171);
 assert.equal(test.scrolls, 1);
 assert.equal(test.clicks, 0);
 test = fixture({ inline: false, blockNearby: true });
+test.call('picker-position');
 const initial = test.call('picker-hover');
 const wide = test.call('picker-hover-next');
 assert.equal(Math.abs(wide.X - initial.X) + Math.abs(wide.Y - initial.Y) > 32, true);
@@ -211,4 +219,31 @@ assert.equal(test.call('picker-hover-next', '123', { X: 155, Y: 54, ViewWidth: 4
 assert.equal(test.call('picker-hover-next', '123', { X: -1, Y: 54, ViewWidth: 400, ViewHeight: 300 }), 'invalid-origin');
 assert.deepEqual({ ...test.call('picker-hover-next', '123', { X: 155, Y: 54, ViewWidth: 400, ViewHeight: 300 }) }, { X: 171, Y: 54, ViewWidth: 400, ViewHeight: 300 });
 assert.equal(test.clicks, 0);
-console.log('PASS: reaction discovery, distinct exact-row points, layout fallback, and bounded diagnostic reasons');
+// Exercise the actual staged protocol: position only once, keep the
+// initial trace, retry the hit-test when a temporary obstruction clears.
+test = fixture({ inline: false, longPost: true });
+assert.equal(test.call('picker-position'), 'positioned');
+assert.equal(test.scrolls, 1);
+const stagedPoint = test.call('picker-hover');
+assert.equal(test.scrolls, 1);
+test.event('pointerenter', true, 'row');
+test.blockNext();
+assert.equal(test.call('picker-hover-next'), 'no-safe-point');
+assert.equal(test.scrolls, 1);
+test.unblockNext();
+const settledPoint = test.call('picker-hover-next');
+assert.equal(Math.abs(settledPoint.X - stagedPoint.X) + Math.abs(settledPoint.Y - stagedPoint.Y) >= 8, true);
+test.event('pointermove');
+assert.equal(test.call('picker-probe')[27], 1);
+assert.equal(test.call('picker-probe')[28], 1);
+assert.equal(test.scrolls, 1);
+assert.equal(test.clicks, 0);
+test.mountToolbar();
+assert.equal(test.call('picker'), 'clicked');
+assert.equal(test.clicks, 1);
+test = fixture({ inline: false });
+assert.equal(test.call('picker-position', '456'), 'missing');
+assert.equal(test.scrolls, 0);
+assert.equal(test.call('picker-hover', '456'), 'missing');
+assert.equal(test.clicks, 0);
+console.log('PASS: reaction discovery, separated positioning, and retried exact-row hit tests');

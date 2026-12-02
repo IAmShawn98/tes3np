@@ -580,7 +580,9 @@ expect(
     and 'row.scrollIntoView({ block: \'start\', behavior: \'instant\' })' in updates_extract
     and 'parent.scrollTop = Math.max(0, parent.scrollTop - 48)' in updates_extract
     and 'const nearTop = Math.min(24, (bottom - top) / 2)' in updates_extract
-    and 'if (attempt == 0 || attempt == 4)' in source
+    and 'function positionPickerRow(row)' in updates_extract
+    and "request.Kind === 'picker-position'" in updates_extract
+    and 'else if (!hoverDispatched)' in source
     and 'await MovePointerOverUpdate(core);' in source
     and 'const hit = document.elementFromPoint(x, y);' in updates_extract
     and 'hit && row.contains(hit)' in updates_extract
@@ -608,10 +610,16 @@ expect(
     and "request.Kind === 'picker-hover-next'" in updates_extract
     and in_order(section_between(source, "async Task MovePointerOverUpdate(", "async Task CapturePickerProbe("),
                  'RunServerUpdateAction(core, new("picker-hover", postId))',
-                 'x = point.X, y = point.Y', "hoverDispatched = true;", "await Task.Delay(100);",
+                 'x = point.X, y = point.Y', "hoverDispatched = true;",
+                 "async Task MovePointerWithinUpdate(",
                  'RunServerUpdateAction(core, new("picker-hover-next", postId, HoverPoint: point))',
                  "Math.Abs(next.X - point.X) + Math.Abs(next.Y - point.Y) < 8",
-                 'x = next.X, y = next.Y', "lastHoverPoint = next;"),
+                 'x = next.X, y = next.Y', "lastHoverPoint = next;")
+    and in_order(section_between(source, "for (int attempt = 0; attempt < 9; attempt++)", "bool measured = false;"),
+                 'RunServerUpdateAction(core, new("picker", postId))',
+                 "if (!positioned)", 'RunServerUpdateAction(core, new("picker-position", postId))',
+                 "else if (!hoverDispatched)", "await MovePointerOverUpdate(core);",
+                 "else if (nativeHoverMoves < 3)", "await MovePointerWithinUpdate(core);", "await Task.Delay(250);"),
 )
 expect(
     "First-reaction failure diagnostics are bounded, read-only and scoped to the selected post",

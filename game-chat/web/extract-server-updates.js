@@ -71,7 +71,7 @@
   // A first reaction has no inline reaction controls. Find a point on
   // the exact message for the browser's native pointer movement, rather
   // than trying to synthesize React hover events from page JavaScript.
-  function pickerHoverPoint(row) {
+  function positionPickerRow(row) {
     // A long announcement can be taller than the viewport. Centering its
     // body leaves the toolbar at the message's top outside the scrollport.
     row.scrollIntoView({ block: 'start', behavior: 'instant' });
@@ -82,6 +82,10 @@
       parent.scrollTop = Math.max(0, parent.scrollTop - 48);
       break;
     }
+    return 'positioned';
+  }
+
+  function pickerHoverPoint(row) {
     const message = row.querySelector('[class^="message_"], [class*=" message_"]') ?? row;
     for (const target of [message, row]) {
       const bounds = target.getBoundingClientRect();
@@ -147,6 +151,7 @@
       if (right - left < 2 || bottom - top < 2) continue;
       const points = [[16, 0], [-16, 0], [0, 16], [0, -16], [32, 0], [-32, 0], [0, 32], [0, -32]]
         .map(([dx, dy]) => [point.X + dx, point.Y + dy]);
+      points.push([(left + right) / 2, (top + bottom) / 2]);
       for (const fy of [0.1, 0.25, 0.5, 0.75])
         for (const fx of [0.5, 0.25, 0.75])
           points.push([left + (right - left) * fx, top + (bottom - top) * fy]);
@@ -224,6 +229,7 @@
       reaction.button.click();
       return 'clicked';
     }
+    if (request.Kind === 'picker-position') return positionPickerRow(row);
     if (request.Kind === 'picker-probe') return pickerProbe(row);
     if (request.Kind === 'picker-hover') {
       const point = pickerHoverPoint(row);

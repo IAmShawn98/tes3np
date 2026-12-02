@@ -288,13 +288,16 @@ internal sealed partial class GameChatWindow
             hoverDispatched = true;
             nativeHoverMoves++;
 
-            // A native enter at one coordinate is not always followed by a
-            // mousemove. Give Discord a distinct in-message motion, using a
-            // freshly hit-tested point instead of repeating the first location.
-            await Task.Delay(100);
-            if (IsDisposed || !IsPickerWindowActive() ||
+        }
+
+        async Task MovePointerWithinUpdate(CoreWebView2 core)
+        {
+            // Poll the settled layout without re-scrolling or discarding the
+            // original hover trace. A blocked hit-test is retried at the next
+            // discovery poll, not treated as a completed motion.
+            if (lastHoverPoint is not { IsValid: true } point || IsDisposed || !IsPickerWindowActive() ||
                 (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))) return;
-            result = await RunServerUpdateAction(core, new("picker-hover-next", postId, HoverPoint: point));
+            string result = await RunServerUpdateAction(core, new("picker-hover-next", postId, HoverPoint: point));
             if (IsDisposed || !IsPickerWindowActive() ||
                 (!IsServerUpdatesRoute(core.Source) && !IsServerUpdatesMessageRoute(core.Source))) return;
             // Only fixed diagnostic codes; never store raw browser output.
@@ -358,7 +361,7 @@ internal sealed partial class GameChatWindow
                 string path = opened
                     ? Path.Combine(Path.GetTempPath(), "tes3np-reaction-picker-success.json")
                     : Path.Combine(Path.GetTempPath(), "tes3np-reaction-picker-diagnostic.json");
-                File.WriteAllText(path, JsonSerializer.Serialize(new { schema = 3,
+                File.WriteAllText(path, JsonSerializer.Serialize(new { schema = 4,
                     capturedUtc = DateTime.UtcNow, outcome = opened ? "Opened" : "TriggerMissing",
                     probes = pickerProbes }, new JsonSerializerOptions { WriteIndented = true }));
             }
@@ -416,6 +419,7 @@ internal sealed partial class GameChatWindow
                     return PickerOpenResult.PreparationFailed;
                 status.Hide();
                 browser.Focus();
+                bool positioned = false;
                 for (int attempt = 0; attempt < 9; attempt++)
                 {
                     if (IsDisposed || !IsPickerWindowActive()) return PickerOpenResult.NeedsFocus;
@@ -433,15 +437,21 @@ internal sealed partial class GameChatWindow
                         SavePickerProbe(false);
                         return PickerOpenResult.TriggerMissing;
                     }
-                    // Keep the pointer stable while Discord mounts its toolbar.
-                    // Retry positioning once if the first render did not expose it.
-                    if (attempt == 0 || attempt == 4)
+                    // Keep the already-visible native Add Reaction path first.
+                    // Otherwise scroll once, allow layout to settle, then resolve
+                    // the hover. Subsequent discovery polls re-hit-test the same
+                    // message without scrolling or resetting its trace.
+                    if (!positioned)
                     {
-                        hoverDispatched = false;
-                        lastHoverPoint = null;
-                        nativeHoverMoves = 0;
-                        secondHoverStatus = "not-attempted";
+                        positioned = await RunServerUpdateAction(core, new("picker-position", postId)) == "\"positioned\"";
+                    }
+                    else if (!hoverDispatched)
+                    {
                         await MovePointerOverUpdate(core);
+                    }
+                    else if (nativeHoverMoves < 3)
+                    {
+                        await MovePointerWithinUpdate(core);
                     }
                     await Task.Delay(250);
                 }
