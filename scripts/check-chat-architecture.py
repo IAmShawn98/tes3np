@@ -3163,13 +3163,14 @@ expect(
 )
 expect(
     "Timing property editors show effective values and preserve inherited defaults without blank input",
-    'initial := timing && entry.Value == "" ? entry.Default : entry.Value' in macro_menu_ui
-    and 'detail.Edit.Value := detail.Entry.Kind = "name" ? "" : detail.Entry.Default' in macro_menu_ui
-    and 'number := ListV2Number(value, low, high)' in macro_menu_ui
+    'initial := ListV2PropertyDisplay(entry, timing && entry.Value == "" ? entry.Default : entry.Value)' in macro_menu_ui
+    and 'detail.Edit.Value := detail.Entry.Kind = "name" ? "" : ListV2PropertyDisplay(detail.Entry, detail.Entry.Default)' in macro_menu_ui
+    and 'ListV2SecondsMilliseconds(value, low, high)' in macro_menu_ui
     and 'detail.RestoreDefault || detail.Entry.Value == ""' in macro_menu_ui
     and 'leave blank to inherit' not in macro_menu_ui
-    and 'detail.Edit.Value != "75"' in launcher_smoke_tests
-    and 'child.Detail.Edit.Value != "3000"' in launcher_smoke_tests,
+    and 'detail.Edit.Value != "0.075"' in launcher_smoke_tests
+    and 'child.Detail.Edit.Value != "3"' in launcher_smoke_tests
+    and 'ListV2SecondsText(timing.Effective) " s"' in macro_menu_ui,
 )
 expect(
     "Compiled menu smoke failures retain their sanitized assertion in a disposable build receipt",

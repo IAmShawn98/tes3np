@@ -5752,7 +5752,7 @@ NativeListV2RouteRefresh(child, selected := 0)
         if child.Route.Timing.Count
         {
             timing := NativeListV2RouteTiming(child, index)
-            caption .= timing.Effective " ms" (step.Delay = "" ? "" : "*") "  |  "
+            caption .= ListV2SecondsText(timing.Effective) " s" (step.Delay = "" ? "" : "*") "  |  "
         }
         caption .= child.Route.ByToken[step.Token]
         labels.Push(caption)
@@ -5849,11 +5849,14 @@ NativeListV2PropertyRefresh(child, selected := 1)
         entries.Push({Kind: "value", Label: child.Type.Label, Value: child.DraftValue, Limit: child.Type.MaxLength})
     for field in child.Type.NumericFields
         entries.Push({Kind: "numeric", Label: field.Label, Field: field,
-            Value: child.Numeric.Has(field.Id) ? String(child.Numeric[field.Id]) : "", Default: String(field.Default), Limit: 7})
+            Value: child.Numeric.Has(field.Id) ? String(child.Numeric[field.Id]) : "", Default: String(field.Default), Limit: 7,
+            Seconds: RegExMatch(field.Label, " \(ms\)$") != 0})
     extent := 0
     for entry in entries
     {
-        caption := entry.Label ": " (entry.Value = "" && entry.HasOwnProp("Default") ? entry.Default " (default)" : entry.Value)
+        effective := entry.Value == "" && entry.HasOwnProp("Default") ? entry.Default : entry.Value
+        caption := ListV2PropertyLabel(entry) ": " ListV2PropertyDisplay(entry, effective)
+            . (entry.Value == "" && entry.HasOwnProp("Default") ? " (default)" : "")
         labels.Push(caption)
         extent := Max(extent, MeasureAccessibleSingleLineText(child.Properties, caption).Width)
     }
@@ -5901,7 +5904,7 @@ NativeListV2EditRouteAt(child, index, expected)
     child.Rows.Choose(index)
     timing := NativeListV2RouteTiming(child, index)
     entry := {Kind: "step", Label: "Delay after step (ms)", Value: timing.Step.Delay,
-        Default: String(timing.Default), Limit: 7, StepCaption: child.Route.ByToken[timing.Step.Token], Expected: expected}
+        Default: String(timing.Default), Limit: 7, Seconds: true, StepCaption: child.Route.ByToken[timing.Step.Token], Expected: expected}
     NativeListV2OpenDetail(child, entry, index)
 }
 
@@ -5922,13 +5925,13 @@ NativeListV2OpenDetail(child, entry, index)
         SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
         if entry.HasOwnProp("StepCaption")
             y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, entry.StepCaption, true) + 4
-        y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, entry.Label)
+        y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, ListV2PropertyLabel(entry))
         timing := entry.Kind = "numeric" || entry.Kind = "step"
         if timing
-            y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, "Default: " entry.Default)
-        initial := timing && entry.Value == "" ? entry.Default : entry.Value
+            y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, "Default: " ListV2PropertyDisplay(entry, entry.Default))
+        initial := ListV2PropertyDisplay(entry, timing && entry.Value == "" ? entry.Default : entry.Value)
         SetAccessibleTextFont(popup, "s11 Norm c382314", LauncherThemeFont())
-        detail.Edit := popup.Add("Edit", "x28 y" y " w" width " Limit" entry.Limit " BackgroundE0C99D c382314", initial)
+        detail.Edit := popup.Add("Edit", "x28 y" y " w" width " Limit" ListV2PropertyLimit(entry) " BackgroundE0C99D c382314", initial)
         detail.Edit.GetPos(, , , &height), y += height + 6
         if entry.HasOwnProp("Default")
             y := AddNativeMacroListButtons(popup, detail, [["default", timing ? "Restore default" : "Restore original name"]], y, width)
@@ -5968,9 +5971,46 @@ CloseNativeListV2Detail(detail, *)
 ; Show the effective default without pinning an inherited value just by
 ; opening and applying its editor. Explicit zero and existing overrides stay
 ; distinct from inheritance; only Restore default clears an existing override.
+ListV2PropertySeconds(entry)
+{
+    return entry.HasOwnProp("Seconds") && entry.Seconds
+}
+
+ListV2PropertyLabel(entry)
+{
+    return ListV2PropertySeconds(entry) ? RegExReplace(entry.Label, " \(ms\)$", " (seconds)") : entry.Label
+}
+
+ListV2PropertyDisplay(entry, value)
+{
+    return ListV2PropertySeconds(entry) ? ListV2SecondsText(value + 0) : value
+}
+
+ListV2PropertyLimit(entry)
+{
+    return ListV2PropertySeconds(entry) ? 8 : entry.Limit
+}
+
+ListV2SecondsText(milliseconds)
+{
+    whole := milliseconds // 1000, fraction := Mod(milliseconds, 1000)
+    return fraction ? whole "." RTrim(Format("{:03}", fraction), "0") : String(whole)
+}
+
+ListV2SecondsMilliseconds(value, low, high)
+{
+    if !RegExMatch(value, "^(0|[1-9][0-9]{0,3})(?:\.([0-9]{1,3}))?$", &parts)
+        throw Error("Enter seconds with up to three decimal places.")
+    fraction := parts[2]
+    milliseconds := (parts[1] + 0) * 1000
+    if fraction != ""
+        milliseconds += SubStr(fraction "000", 1, 3) + 0
+    return ListV2Number(String(milliseconds), low, high)
+}
+
 NativeListV2TimingOverride(detail, value, low, high)
 {
-    number := ListV2Number(value, low, high)
+    number := ListV2PropertySeconds(detail.Entry) ? ListV2SecondsMilliseconds(value, low, high) : ListV2Number(value, low, high)
     if number = detail.Entry.Default + 0 && (detail.RestoreDefault || detail.Entry.Value == "")
         return ""
     return String(number)
@@ -5985,7 +6025,7 @@ NativeListV2DetailAction(detail, action, *)
     if action = "default"
     {
         detail.RestoreDefault := true
-        detail.Edit.Value := detail.Entry.Kind = "name" ? "" : detail.Entry.Default
+        detail.Edit.Value := detail.Entry.Kind = "name" ? "" : ListV2PropertyDisplay(detail.Entry, detail.Entry.Default)
         return
     }
     if action != "ok"
@@ -5993,7 +6033,7 @@ NativeListV2DetailAction(detail, action, *)
     child := detail.Parent, entry := detail.Entry, value := detail.Edit.Value
     try
     {
-        if !ListV2Text(value, entry.Limit)
+        if !ListV2Text(value, ListV2PropertyLimit(entry))
             throw Error("Use a single-line value within the field limit.")
         switch entry.Kind
         {
