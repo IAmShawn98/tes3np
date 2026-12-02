@@ -6278,18 +6278,36 @@ CheckNativeListV2Window()
         if !IsObject(child.Detail) || child.Detail.Entry.Field.Id != "hold"
             return false
         detail := child.Detail
-        detail.Edit.Value := "0"
-        NativeListV2DetailAction(detail, "ok")
-        if !IsObject(child.Detail) || child.Numeric.Has("hold")
+        if detail.Edit.Value != "75"
             return false
+        NativeListV2DetailAction(detail, "ok")
+        if IsObject(child.Detail) || child.Numeric.Has("hold")
+            return false
+        NativeListV2OpenPropertyAt(child, 3)
+        detail := child.Detail
+        for invalid in ["", "0"]
+        {
+            detail.Edit.Value := invalid
+            NativeListV2DetailAction(detail, "ok")
+            if !IsObject(child.Detail) || child.Numeric.Has("hold")
+                return false
+        }
         detail.Edit.Value := "100"
         NativeListV2DetailAction(detail, "ok")
         if IsObject(child.Detail) || child.Numeric["hold"] != 100
             return false
         NativeListV2OpenPropertyAt(child, 2)
-        child.Detail.Edit.Value := ""
+        if child.Detail.Edit.Value != "0"
+            return false
         NativeListV2DetailAction(child.Detail, "ok")
-        if child.Numeric.Has("delay")
+        if IsObject(child.Detail) || !child.Numeric.Has("delay") || child.Numeric["delay"] != 0
+            return false
+        NativeListV2OpenPropertyAt(child, 2)
+        NativeListV2DetailAction(child.Detail, "default")
+        if child.Detail.Edit.Value != "500"
+            return false
+        NativeListV2DetailAction(child.Detail, "ok")
+        if IsObject(child.Detail) || child.Numeric.Has("delay")
             return false
         if NativeListV2RouteTiming(child, 1).Default != 3000 || NativeListV2RouteTiming(child, 2).Default != 500
             return false
@@ -6302,8 +6320,12 @@ CheckNativeListV2Window()
                 break
             Sleep(25)
         }
-        if !IsObject(child.Detail) || child.Detail.Entry.Kind != "step"
+        if !IsObject(child.Detail) || child.Detail.Entry.Kind != "step" || child.Detail.Edit.Value != "3000"
             return false
+        NativeListV2DetailAction(child.Detail, "ok")
+        if IsObject(child.Detail) || child.Steps[1] != "one" || !child.UseDefault
+            return false
+        NativeListV2EditRouteAt(child, 1, "one")
         child.Detail.Edit.Value := "1250"
         NativeListV2DetailAction(child.Detail, "cancel")
         if IsObject(child.Detail) || child.Steps[1] != "one" || !DllCall("IsWindowEnabled", "Ptr", child.Gui.Hwnd)
@@ -6312,6 +6334,20 @@ CheckNativeListV2Window()
         child.Detail.Edit.Value := "0"
         NativeListV2DetailAction(child.Detail, "ok")
         if child.Steps[1] != "one~0" || NativeListV2RouteTiming(child, 1).Effective != 0
+            return false
+        NativeListV2EditRouteAt(child, 1, "one~0")
+        if child.Detail.Edit.Value != "0"
+            return false
+        NativeListV2DetailAction(child.Detail, "default")
+        if child.Detail.Edit.Value != "3000"
+            return false
+        NativeListV2DetailAction(child.Detail, "ok")
+        if IsObject(child.Detail) || child.Steps[1] != "one" || !child.UseDefault
+            return false
+        NativeListV2EditRouteAt(child, 1, "one")
+        child.Detail.Edit.Value := "0"
+        NativeListV2DetailAction(child.Detail, "ok")
+        if child.Steps[1] != "one~0"
             return false
         child.Rows.Choose(1)
         NativeListV2PropertyAction(child, "route-down")

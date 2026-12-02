@@ -5914,7 +5914,7 @@ NativeListV2OpenDetail(child, entry, index)
     {
         popup := CreateGoldNativePrompt(child.Gui, "tes3np - Edit property", 500, 260)
         detail := {Version: 2, IsDetail: true, Gui: popup, Parent: child, Entry: entry, Index: index,
-            Closed: false, ParentWasEnabled: false, Buttons: Map()}
+            Closed: false, ParentWasEnabled: false, Buttons: Map(), RestoreDefault: false}
         child.Detail := detail
         y := 18
         SetAccessibleTextFont(popup, "s17 Bold cC5A45C", LauncherThemeFont())
@@ -5923,13 +5923,15 @@ NativeListV2OpenDetail(child, entry, index)
         if entry.HasOwnProp("StepCaption")
             y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, entry.StepCaption, true) + 4
         y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, entry.Label)
-        if entry.HasOwnProp("Default")
-            y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, "Default: " entry.Default " (leave blank to inherit)")
+        timing := entry.Kind = "numeric" || entry.Kind = "step"
+        if timing
+            y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, "Default: " entry.Default)
+        initial := timing && entry.Value == "" ? entry.Default : entry.Value
         SetAccessibleTextFont(popup, "s11 Norm c382314", LauncherThemeFont())
-        detail.Edit := popup.Add("Edit", "x28 y" y " w" width " Limit" entry.Limit " BackgroundE0C99D c382314", entry.Value)
+        detail.Edit := popup.Add("Edit", "x28 y" y " w" width " Limit" entry.Limit " BackgroundE0C99D c382314", initial)
         detail.Edit.GetPos(, , , &height), y += height + 6
         if entry.HasOwnProp("Default")
-            y := AddNativeMacroListButtons(popup, detail, [["default", "Restore default"]], y, width)
+            y := AddNativeMacroListButtons(popup, detail, [["default", timing ? "Restore default" : "Restore original name"]], y, width)
         SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
         detail.Feedback := AddGoldPromptText(popup, "x28 y" y " w" width " BackgroundTrans +Wrap", "", true)
         height := NativeMacroStatusHeight(detail.Feedback, "Enter a value within the allowed range.")
@@ -5963,6 +5965,17 @@ CloseNativeListV2Detail(detail, *)
     try CloseGoldNativePrompt(detail.Gui)
 }
 
+; Show the effective default without pinning an inherited value just by
+; opening and applying its editor. Explicit zero and existing overrides stay
+; distinct from inheritance; only Restore default clears an existing override.
+NativeListV2TimingOverride(detail, value, low, high)
+{
+    number := ListV2Number(value, low, high)
+    if number = detail.Entry.Default + 0 && (detail.RestoreDefault || detail.Entry.Value == "")
+        return ""
+    return String(number)
+}
+
 NativeListV2DetailAction(detail, action, *)
 {
     if detail.Closed
@@ -5971,7 +5984,8 @@ NativeListV2DetailAction(detail, action, *)
         return CloseNativeListV2Detail(detail)
     if action = "default"
     {
-        detail.Edit.Value := ""
+        detail.RestoreDefault := true
+        detail.Edit.Value := detail.Entry.Kind = "name" ? "" : detail.Entry.Default
         return
     }
     if action != "ok"
@@ -5987,19 +6001,21 @@ NativeListV2DetailAction(detail, action, *)
             case "value": child.DraftValue := value
             case "numeric":
                 field := entry.Field
-                if value = ""
+                override := NativeListV2TimingOverride(detail, value, field.Low, field.High)
+                if override == ""
                 {
                     if child.Numeric.Has(field.Id)
                         child.Numeric.Delete(field.Id)
                 }
                 else
-                    child.Numeric[field.Id] := ListV2Number(value, field.Low, field.High)
+                    child.Numeric[field.Id] := override + 0
             case "step":
                 index := detail.Index
                 if child.Stale || index > child.Steps.Length || child.Steps[index] != entry.Expected
                     throw Error("The selected step has changed.")
                 token := ListV2StepParts(entry.Expected).Token
-                child.Steps[index] := value = "" ? token : token "~" ListV2Number(value, 0, 3600000)
+                override := NativeListV2TimingOverride(detail, value, 0, 3600000)
+                child.Steps[index] := override == "" ? token : token "~" override
                 ; Returning every step to the advertised order and inherited
                 ; timing should not pin a previously default-only route.
                 child.UseDefault := true

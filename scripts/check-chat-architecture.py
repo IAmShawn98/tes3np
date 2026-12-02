@@ -3147,7 +3147,7 @@ expect(
     and 'ListV2NumericValues(ListV2NumericRow(row), types[row.Kind].NumericFields)' in macro_menu_ui
     and 'ListV2CloneRows([source])[1]' in macro_menu_ui
     and 'NativeListV2PropertyRefresh(child' in macro_menu_ui
-    and 'ListV2Number(value, field.Low, field.High)' in macro_menu_ui
+    and 'NativeListV2TimingOverride(detail, value, field.Low, field.High)' in macro_menu_ui
     and 'decoded[1][2].Numeric != "delay=0"' in launcher_smoke_tests
     and 'editor.Lists[1][2].Numeric != "hold=100"' in launcher_smoke_tests,
 )
@@ -3158,8 +3158,18 @@ expect(
     and 'NativeListV2EditRouteAt.Bind(child, index, child.Steps[index])' in macro_menu_ui
     and 'NativeListV2ActivateIcon.Bind(editor, {Index: index' in macro_menu_ui
     and 'child.Properties.OnEvent("DoubleClick"' in macro_menu_ui
-    and 'child.Steps[index] := value = "" ? token : token "~" ListV2Number(value, 0, 3600000)' in macro_menu_ui
+    and 'child.Steps[index] := override == "" ? token : token "~" override' in macro_menu_ui
     and 'ListV2OrderTokens(editor.Lists[1][2], view)[2] != "one~0"' in launcher_smoke_tests,
+)
+expect(
+    "Timing property editors show effective values and preserve inherited defaults without blank input",
+    'initial := timing && entry.Value == "" ? entry.Default : entry.Value' in macro_menu_ui
+    and 'detail.Edit.Value := detail.Entry.Kind = "name" ? "" : detail.Entry.Default' in macro_menu_ui
+    and 'number := ListV2Number(value, low, high)' in macro_menu_ui
+    and 'detail.RestoreDefault || detail.Entry.Value == ""' in macro_menu_ui
+    and 'leave blank to inherit' not in macro_menu_ui
+    and 'detail.Edit.Value != "75"' in launcher_smoke_tests
+    and 'child.Detail.Edit.Value != "3000"' in launcher_smoke_tests,
 )
 expect(
     "Compiled menu smoke failures retain their sanitized assertion in a disposable build receipt",
