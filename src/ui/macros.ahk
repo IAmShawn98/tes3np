@@ -1753,7 +1753,8 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
         listArg := NativeMacroListEditorEnabled(panelSpec)
             ? (panelSpec.ListEditor.Version = 2
                 ? ((panelSpec.ListEditor.NumericProperties ? " --tes3np-list-numeric-v1" : "")
-                    (panelSpec.ListEditor.RouteTiming ? " --tes3np-list-route-timing-v1" : "") " --tes3np-list-editor-v2")
+                    (panelSpec.ListEditor.RouteTiming ? " --tes3np-list-route-timing-v1" : "")
+                    (panelSpec.ListEditor.RouteSubset ? " --tes3np-list-route-subset-v1" : "") " --tes3np-list-editor-v2")
                 : " --tes3np-list-editor-v1") : ""
         Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg panelOnlyArg existingArg overlayArg maintenanceArg listArg, directory, , &pid)
         link.Handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", pid, "Ptr")
@@ -2266,11 +2267,16 @@ ReadNativeMacroListEditorSpec(path, actions)
     }
     numeric := IniRead(path, "ListEditor", "NumericProperties", "0")
     routeTiming := IniRead(path, "ListEditor", "RouteTiming", "0")
+    routeSubset := IniRead(path, "ListEditor", "RouteSubset", "0")
+    choiceDefaults := IniRead(path, "ListEditor", "ChoiceDefaults", "0")
     if !RegExMatch(numeric, "^[01]$") || (numeric = "1" && protocol != "2")
         || !RegExMatch(routeTiming, "^[01]$") || (routeTiming = "1" && (numeric != "1" || protocol != "2"))
+        || !RegExMatch(routeSubset, "^[01]$") || (routeSubset = "1" && protocol != "2")
+        || !RegExMatch(choiceDefaults, "^[01]$") || (choiceDefaults = "1" && protocol != "2")
         return 0
     return {Enabled: true, Version: protocol + 0, Button: button, Title: title, Names: names,
-        NumericProperties: numeric = "1", RouteTiming: routeTiming = "1"}
+        NumericProperties: numeric = "1", RouteTiming: routeTiming = "1",
+        RouteSubset: routeSubset = "1", ChoiceDefaults: choiceDefaults = "1"}
 }
 
 NativeMacroListTokenText(items)
@@ -4733,7 +4739,7 @@ ListV2Lines(text, limit)
 
 ; V2 snapshot records: header, ordered groups, types, choices, ordered-route
 ; context/default steps, then lists. Exact record order is significant.
-ListV2ParseView(text, expectedAck, expectedLists)
+ListV2ParseView(text, expectedAck, expectedLists, allowSubset := false)
 {
     try
     {
@@ -4790,7 +4796,7 @@ ListV2ParseView(text, expectedAck, expectedLists)
             kind := bits[2], context := ListV2Unhex(bits[3], 2000), count := ListV2Number(bits[4], 0, 100)
             if InStr(context, "#")
                 return 0
-            route := {Context: context, Steps: [], ByToken: Map(), Timing: Map()}
+            route := {Context: context, Steps: [], ByToken: Map(), Timing: Map(), AllowSubset: allowSubset}
             Loop count
             {
                 step := StrSplit(lines[offset++], Chr(9))
@@ -4934,7 +4940,9 @@ ListV2StepParts(value)
 
 ListV2OrderMatches(tokens, route)
 {
-    if tokens.Length != route.Steps.Length
+    subset := route.HasOwnProp("AllowSubset") && route.AllowSubset
+    if tokens.Length > route.Steps.Length || (!tokens.Length && route.Steps.Length)
+        || (!subset && tokens.Length != route.Steps.Length)
         return false
     remaining := Map()
     for token in route.Steps
@@ -4977,7 +4985,8 @@ ReadNativeListV2View(link, spec)
         path := link.Folder "\list-view-v2.txt"
         if !FileExist(path) || InStr(FileExist(path), "L") || FileGetSize(path) > 262144
             return 0
-        view := ListV2ParseView(FileRead(path, "UTF-8"), link.PanelSerial, spec.Names.Length)
+        view := ListV2ParseView(FileRead(path, "UTF-8"), link.PanelSerial, spec.Names.Length,
+            spec.HasOwnProp("RouteSubset") && spec.RouteSubset)
         if IsObject(view) && (!spec.HasOwnProp("NumericProperties") || !spec.NumericProperties)
             for kind, type in view.Types
                 if type.NumericFields.Length
@@ -5580,8 +5589,10 @@ NativeListV2Action(editor, action, *)
         index := action = "add" ? (selected ? selected + 1 : items.Length + 1) : selected
         id := action = "add" ? editor.NextIds[editor.Index] : items[selected].Id
         row := {Id: id, Kind: choice.Kind, Name: "", Value: choice.Value}
-        if editor.View.Types[row.Kind].Editor != "none"
-            OpenNativeListV2Property(editor, action, index, row)
+        type := editor.View.Types[row.Kind]
+        defaults := editor.Spec.HasOwnProp("ChoiceDefaults") && editor.Spec.ChoiceDefaults
+        if type.Editor != "none" && (!defaults || (type.Editor = "text" && row.Value == ""))
+            OpenNativeListV2Property(editor, action, index, row, defaults)
         else
             NativeListV2CommitRow(editor, action, index, row)
         return
@@ -5666,7 +5677,7 @@ CloseNativeListV2Editor(editor)
 
 ; Per-instance properties are local to the nested draft. The host edits text
 ; or a bounded ordered multiset; semantic validation remains extension-owned.
-OpenNativeListV2Property(editor, mode, index, row)
+OpenNativeListV2Property(editor, mode, index, row, requiredValueOnly := false)
 {
     type := editor.View.Types[row.Kind], popup := 0, width := 504
     try
@@ -5676,6 +5687,7 @@ OpenNativeListV2Property(editor, mode, index, row)
             Type: type, Closed: false, Buttons: Map(), Route: 0, Steps: [], UseDefault: row.Value = "", Stale: false,
             ParentWasEnabled: false, DragFrom: 0, DragMessage: 0, DragCallback: 0,
             Detail: 0, RouteHandle: 0, DraftName: row.Name, DraftValue: row.Value,
+            RequiredValueOnly: requiredValueOnly,
             Numeric: ListV2NumericValues(ListV2NumericRow(row), type.NumericFields)}
         editor.Child := child
         y := 18
@@ -5685,7 +5697,7 @@ OpenNativeListV2Property(editor, mode, index, row)
         y += 22 + AddGoldPromptCopy(popup, 28, y, width, 22, ListV2RowCaption(row, editor.View, false), true) + 8
         y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, "Properties - double-click to edit")
         SetAccessibleTextFont(popup, "s11 Norm cEDE1C9", LauncherThemeFont())
-        propertyCount := 1 + (type.Editor = "text" ? 1 : 0) + type.NumericFields.Length
+        propertyCount := requiredValueOnly ? 1 : 1 + (type.Editor = "text" ? 1 : 0) + type.NumericFields.Length
         child.Properties := popup.Add("ListBox", "x28 y" y " w" width " r" propertyCount " +0x100000 Background241C12 cEDE1C9", [])
         child.Properties.GetPos(, , , &height), y += height + 6
         child.Properties.OnEvent("DoubleClick", (*) => NativeListV2PropertyAction(child, "edit-property"))
@@ -5721,6 +5733,8 @@ OpenNativeListV2Property(editor, mode, index, row)
                 child.Stale := row.Value != ""
                 y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, "The current route can use its default order only.")
             }
+            if IsObject(child.Route) && child.Route.AllowSubset
+                y := AddNativeMacroListButtons(popup, child, [["route-remove", "Remove selected step"]], y, width)
             resetCaption := IsObject(child.Route) && child.Route.Timing.Count ? "Restore default route and step delays" : "Restore default order"
             y := AddNativeMacroListButtons(popup, child, [["reset-route", resetCaption]], y, width)
         }
@@ -5741,6 +5755,8 @@ OpenNativeListV2Property(editor, mode, index, row)
         child.ParentWasEnabled := !!DllCall("IsWindowEnabled", "Ptr", editor.Gui.Hwnd)
         DllCall("EnableWindow", "Ptr", editor.Gui.Hwnd, "Int", 0)
         ShowGoldNativePrompt(popup)
+        if requiredValueOnly
+            NativeListV2OpenPropertyAt(child, 1)
     }
     catch
     {
@@ -5786,6 +5802,17 @@ NativeListV2PropertyAction(child, action, *)
             child.Stale := false, child.UseDefault := true, child.Feedback.Text := ""
             if child.HasOwnProp("Rows")
                 NativeListV2RouteRefresh(child, 1)
+        case "route-remove":
+            if child.HasOwnProp("Rows") && IsObject(child.Route) && child.Route.AllowSubset && !child.Stale
+            {
+                index := child.Rows.Value
+                if child.Steps.Length > 1 && index >= 1 && index <= child.Steps.Length
+                {
+                    child.Steps.RemoveAt(index)
+                    child.UseDefault := false
+                    NativeListV2RouteRefresh(child, Min(index, child.Steps.Length))
+                }
+            }
         case "route-up", "route-down":
             index := child.Rows.Value, target := index + (action = "route-up" ? -1 : 1)
             if !child.Stale && NativeMacroListMove(child.Steps, index, target)
@@ -5795,6 +5822,11 @@ NativeListV2PropertyAction(child, action, *)
             }
         case "ok":
             name := child.DraftName, value := child.DraftValue
+            if child.RequiredValueOnly && value == ""
+            {
+                child.Feedback.Text := "Enter the required property value."
+                return
+            }
             if child.Type.Editor = "order"
             {
                 if child.Stale
@@ -5866,6 +5898,9 @@ NativeListV2RouteSelection(child, *)
     child.Buttons["route-down"].Enabled := !child.Stale && index >= 1 && index < child.Steps.Length
     if child.Buttons.Has("edit-step")
         child.Buttons["edit-step"].Enabled := !child.Stale && index >= 1 && index <= child.Steps.Length
+    if child.Buttons.Has("route-remove")
+        child.Buttons["route-remove"].Enabled := !child.Stale && child.Steps.Length > 1
+            && index >= 1 && index <= child.Steps.Length
 }
 
 NativeListV2AttachRouteDrag(child)
@@ -5931,14 +5966,17 @@ NativeListV2RouteDrag(child, wParam, lParam, msg, hwnd)
 ; the extension's ordinary Save Settings. A nested dialog never sends input.
 NativeListV2PropertyRefresh(child, selected := 1)
 {
-    entries := [{Kind: "name", Label: "Display name", Value: child.DraftName,
-        Default: "Original event name", Limit: 64}], labels := []
+    entries := [], labels := []
+    if !child.RequiredValueOnly
+        entries.Push({Kind: "name", Label: "Display name", Value: child.DraftName,
+            Default: "Original event name", Limit: 64})
     if child.Type.Editor = "text"
         entries.Push({Kind: "value", Label: child.Type.Label, Value: child.DraftValue, Limit: child.Type.MaxLength})
-    for field in child.Type.NumericFields
-        entries.Push({Kind: "numeric", Label: field.Label, Field: field,
-            Value: child.Numeric.Has(field.Id) ? String(child.Numeric[field.Id]) : "", Default: String(field.Default), Limit: 7,
-            Seconds: RegExMatch(field.Label, " \(ms\)$") != 0})
+    if !child.RequiredValueOnly
+        for field in child.Type.NumericFields
+            entries.Push({Kind: "numeric", Label: field.Label, Field: field,
+                Value: child.Numeric.Has(field.Id) ? String(child.Numeric[field.Id]) : "", Default: String(field.Default), Limit: 7,
+                Seconds: RegExMatch(field.Label, " \(ms\)$") != 0})
     extent := 0
     for entry in entries
     {
@@ -6126,7 +6164,10 @@ NativeListV2DetailAction(detail, action, *)
         switch entry.Kind
         {
             case "name": child.DraftName := value
-            case "value": child.DraftValue := value
+            case "value":
+                if child.RequiredValueOnly && value == ""
+                    throw Error("Enter the required property value.")
+                child.DraftValue := value
             case "numeric":
                 field := entry.Field
                 override := NativeListV2TimingOverride(detail, value, field.Low, field.High)
@@ -6146,7 +6187,7 @@ NativeListV2DetailAction(detail, action, *)
                 child.Steps[index] := override == "" ? token : token "~" override
                 ; Returning every step to the advertised order and inherited
                 ; timing should not pin a previously default-only route.
-                child.UseDefault := true
+                child.UseDefault := child.Steps.Length = child.Route.Steps.Length
                 for position, stepValue in child.Steps
                     if stepValue != child.Route.Steps[position]
                         child.UseDefault := false

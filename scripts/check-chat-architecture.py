@@ -3178,6 +3178,20 @@ expect(
     and 'ListV2OrderTokens(editor.Lists[1][2], view)[2] != "one~0"' in launcher_smoke_tests,
 )
 expect(
+    "Ordered route subsets and choice defaults require explicit extension opt-in",
+    '--tes3np-list-route-subset-v1' in macro_menu_ui
+    and 'IniRead(path, "ListEditor", "RouteSubset", "0")' in macro_menu_ui
+    and 'IniRead(path, "ListEditor", "ChoiceDefaults", "0")' in macro_menu_ui
+    and '(!subset && tokens.Length != route.Steps.Length)' in macro_menu_ui
+    and 'child.Steps.RemoveAt(index)' in macro_menu_ui
+    and 'child.UseDefault := child.Steps.Length = child.Route.Steps.Length' in macro_menu_ui
+    and 'OpenNativeListV2Property(editor, action, index, row, defaults)' in macro_menu_ui
+    and 'if !child.RequiredValueOnly' in macro_menu_ui
+    and 'ListV2OrderMatches(["one"], route)' in launcher_smoke_tests
+    and 'editor.Lists[1][2].Value != "context#one"' in launcher_smoke_tests
+    and 'editor.Lists[2][1].Name != ""' in launcher_smoke_tests,
+)
+expect(
     "Timing property editors show effective values and preserve inherited defaults without blank input",
     'initial := ListV2PropertyDisplay(entry, timing && entry.Value == "" ? entry.Default : entry.Value)' in macro_menu_ui
     and 'detail.Edit.Value := detail.Entry.Kind = "name" ? "" : ListV2PropertyDisplay(detail.Entry, detail.Entry.Default)' in macro_menu_ui

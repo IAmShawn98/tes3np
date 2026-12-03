@@ -6175,7 +6175,7 @@ NativeListV2Fixture()
     source .= ListV2Line("S", "one", ListV2Hex("First"), "delay", "first") ListV2Line("S", "two", ListV2Hex("Second"), "delay", "")
     rows := [{Id: 1, Kind: "note", Value: "a:b, café 雪", Name: "Custom"}, {Id: 2, Kind: "group", Value: "", Name: "", Numeric: "delay=0"}]
     source .= ListV2Line("L", ListV2RowText(rows)) ListV2Line("L", "v2|")
-    return {Source: source, Spec: {Version: 2, Title: "Order items", Names: ["First list", "Second list"]}}
+    return {Source: source, Spec: {Version: 2, Title: "Order items", Names: ["First list", "Second list"], ChoiceDefaults: true}}
 }
 
 CheckNativeListV2Data()
@@ -6211,6 +6211,16 @@ CheckNativeListV2Data()
         if !rejected
             return false
     }
+    route := view.Routes["group"]
+    if ListV2OrderMatches(["one"], route)
+        return false
+    subsetView := ListV2ParseView(source, 7, 2, true), route := subsetView.Routes["group"]
+    if !ListV2OrderMatches(["one~0"], route) || ListV2OrderMatches([], route)
+        || ListV2OrderMatches(["one", "one"], route) || ListV2OrderMatches(["unknown"], route)
+        return false
+    subsetView.Lists[1][2].Value := ListV2OrderValue(["one~0"], route)
+    if ListV2OrderTokens(subsetView.Lists[1][2], subsetView)[1] != "one~0"
+        return false
     view.Lists[1][2].Value := "old-context#one,two"
     if IsObject(ListV2OrderTokens(view.Lists[1][2], view))
         return false
@@ -6221,7 +6231,7 @@ CheckNativeListV2Data()
 ; action handlers, without publishing an extension command or sending keys.
 CheckNativeListV2Window()
 {
-    fixture := NativeListV2Fixture(), view := ListV2ParseView(fixture.Source, 7, 2)
+    fixture := NativeListV2Fixture(), view := ListV2ParseView(fixture.Source, 7, 2, true)
     if !IsObject(view)
         return false
     InitButtonPainter()
@@ -6259,6 +6269,11 @@ CheckNativeListV2Window()
         if editor.Lists[1].Length != 2 || editor.Lists[1][1].Id != 1 || editor.Lists[1][2].Id != 2
             return false
         editor.Mode.Choose(2), NativeMacroListSwitch(editor)
+        NativeListV2Choose(editor, 3), NativeListV2Action(editor, "add")
+        if IsObject(editor.Child) || editor.Lists[2].Length != 1 || editor.Lists[2][1].Kind != "group"
+            || editor.Lists[2][1].Name != "" || editor.Lists[2][1].Value != ""
+            return false
+        NativeListV2Action(editor, "remove")
         NativeListV2Choose(editor, 5), NativeListV2Action(editor, "add")
         if editor.Lists[2].Length != 1 || editor.Lists[2][1].Kind != "fixed" || editor.Lists[1].Length != 2
             return false
@@ -6294,8 +6309,12 @@ CheckNativeListV2Window()
         NativeListV2PropertyAction(child, "route-down")
         if child.Steps[1] != "two" || child.UseDefault || child.Row.Value != ""
             return false
+        NativeListV2PropertyAction(child, "route-remove")
+        if child.Steps.Length != 1 || child.Steps[1] != "two" || child.UseDefault
+            || child.Buttons["route-remove"].Enabled
+            return false
         NativeListV2PropertyAction(child, "reset-route")
-        if child.Steps[1] != "one" || !child.UseDefault
+        if child.Steps.Length != 2 || child.Steps[1] != "one" || !child.UseDefault
             return false
         NativeListV2PropertyAction(child, "cancel")
         if IsObject(editor.Child) || !DllCall("IsWindowEnabled", "Ptr", fixtureGui.Hwnd) || editor.Lists[1][2].Value != ""
@@ -6396,6 +6415,24 @@ CheckNativeListV2Window()
         NativeListV2PropertyAction(child, "ok")
         if IsObject(editor.Child) || editor.Lists[1][2].Numeric != "hold=100"
             || ListV2OrderTokens(editor.Lists[1][2], view)[2] != "one~0"
+            return false
+        editor.Rows.Choose(2), NativeListV2UpdateActions(editor)
+        NativeListV2Action(editor, "edit")
+        child := editor.Child
+        if !IsObject(child) || child.Steps.Length != 2
+            return false
+        child.Rows.Choose(1), NativeListV2PropertyAction(child, "route-remove")
+        if child.Steps.Length != 1 || child.Steps[1] != "one~0" || child.UseDefault
+            return false
+        NativeListV2EditRouteAt(child, 1, "one~0")
+        if !IsObject(child.Detail)
+            return false
+        NativeListV2DetailAction(child.Detail, "default")
+        NativeListV2DetailAction(child.Detail, "ok")
+        if child.Steps[1] != "one" || child.UseDefault
+            return false
+        NativeListV2PropertyAction(child, "ok")
+        if IsObject(editor.Child) || editor.Lists[1][2].Value != "context#one"
             return false
         if !CheckNativeListV2ModalClose(fixtureGui, fixture.Spec, view)
             throw Error("Closing the ordered-list modal did not leave its settings owner visible and enabled.")
