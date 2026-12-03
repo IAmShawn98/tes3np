@@ -675,6 +675,50 @@ CheckMacroRegressionFixtures()
         ExitApp(255)
 }
 
+CheckTrackedGameJournal()
+{
+    ownerBirth := 134092800000000000
+    one := {PID: 42, Birth: ownerBirth + 10, CharacterKey: "Example",
+        Executable: "C:\Games\TES3MP\tes3mp.exe", AllowRecovery: true}
+    two := {PID: 43, Birth: ownerBirth + 20, CharacterKey: "Other",
+        Executable: "C:\Games\TES3MP\tes3mp.exe", AllowRecovery: false}
+    payload := GameJournalText(12, ownerBirth, [one, two])
+    journal := ParseGameJournal(payload)
+    if !IsObject(journal) || journal.OwnerPID != 12 || journal.OwnerBirth != ownerBirth
+        || journal.Entries.Length != 2 || journal.Entries[1].Birth != one.Birth
+        || !journal.Entries[1].AllowRecovery || journal.Entries[2].AllowRecovery
+        || journal.Entries[1].Executable != one.Executable
+        || GameJournalText(journal.OwnerPID, journal.OwnerBirth, journal.Entries) != payload
+        return false
+    if !IsObject(ParseGameJournal(GameJournalText(12, ownerBirth, [])))
+        || IsObject(ParseGameJournal(payload Chr(10) "42|" one.Birth "|0|Other|" two.Executable))
+        || IsObject(ParseGameJournal(StrReplace(payload, "|1|Example|", "|2|Example|")))
+        || IsObject(ParseGameJournal(StrReplace(payload, "tes3mp.exe", "other.exe")))
+        || IsObject(ParseGameJournal(StrReplace(payload, "|Example|", "||")))
+        || IsObject(ParseGameJournal(StrReplace(payload, String(one.Birth), "0")))
+        return false
+    if !GameJournalProcessMatches(one, one.PID, one.Birth, StrUpper(one.Executable))
+        || GameJournalProcessMatches(one, one.PID + 1, one.Birth, one.Executable)
+        || GameJournalProcessMatches(one, one.PID, one.Birth + 1, one.Executable)
+        || GameJournalProcessMatches(one, one.PID, one.Birth, "C:\Other\tes3mp.exe")
+        || GameJournalProcessMatches(one, one.PID, one.Birth, "")
+        return false
+    profile := NewCharacterProfile(), profile.Name := "Example"
+    if GameJournalProfile("Example", [profile]) != profile
+        || IsObject(GameJournalProfile("Example", [profile, profile.Clone()]))
+        || IsObject(GameJournalProfile("example", [profile]))
+        return false
+    ; Use the current process as a non-game identity only: never send input,
+    ; open a game window or modify the live journal from a fixture.
+    handle := DllCall("GetCurrentProcess", "Ptr"), pid := DllCall("GetCurrentProcessId", "UInt")
+    stamp := ProcessCreationStamp(handle)
+    if !stamp || TrackedGameProcessImage(handle) = "" || GameJournalOwnerExited(pid, stamp)
+        || !GameJournalOwnerExited(pid, stamp - 1)
+        return false
+    return ProtectPassword(ProtectPassword(payload), false) == payload
+}
+
+
 CheckCrashRecoveryProfiles()
 {
     global Profiles, SelectedProfile, AppDataDirectory, DataFile
@@ -703,6 +747,8 @@ CheckCrashRecoveryProfiles()
         || MacroSessionPayload({Record: 0, State: "Waiting", Serial: 1}) != "1|1|Waiting|0|0|0"
         ExitApp(250)
     CheckMacroRegressionFixtures()
+    if !CheckTrackedGameJournal()
+        ExitApp(251)
     disabled := NewCharacterProfile()
     record := NewTrackedGameSession(disabled)
     if record.AllowRecovery || IsObject(record.Profile) || IsObject(RecoveryProfileForRecord(record))

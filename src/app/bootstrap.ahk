@@ -31,6 +31,7 @@ StartLauncher()
     ; child painting before background services are scheduled.
     DllCall("RedrawWindow", "Ptr", LauncherGui.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x0181)
 
+    RestoreTrackedGameJournal()
     StartLauncherCarousel()
     SetTimer(CleanupStaleLauncherData, -1000)
     SetTimer(CheckForUpdateAvailability, -250)
@@ -129,6 +130,7 @@ CleanupLauncher(*)
     {
         LogLauncherEvent("Launcher shutting down.")
     }
+    StopTrackedGameJournal()
     StopGameRecovery()
     ReleaseTES3NPGameClients()
     DisposeGameLoginProgress()

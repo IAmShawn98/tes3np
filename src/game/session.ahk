@@ -7,6 +7,10 @@ global TES3NPActiveGameHandles := []
 global TES3NPCrashRecovery := Map()
 global TES3NPRecoveryQueue := Map()
 global GameRecoveryGeneration := 0
+; Local, account-protected identities of completed launcher-owned sessions.
+global GameSessionJournalEnabled := false
+global GameSessionJournalPending := []
+global GameSessionJournalDirty := false
 
 CountTES3NPGameClients()
 {
@@ -219,10 +223,12 @@ ResumeProfileLaunch(profile, executable, recoveryGeneration, record := 0, macroC
 
 StopGameRecovery(*)
 {
-    global TES3NPCrashRecovery, GameRecoveryGeneration, TES3NPRecoveryQueue
+    global TES3NPCrashRecovery, GameRecoveryGeneration, TES3NPRecoveryQueue, GameSessionJournalPending
     GameRecoveryGeneration += 1
     for _, record in TES3NPCrashRecovery
         record.AllowRecovery := false, record.Profile := 0
+    for entry in GameSessionJournalPending
+        entry.AllowRecovery := false
     for _, record in TES3NPRecoveryQueue
     {
         record.AllowRecovery := false
@@ -230,6 +236,7 @@ StopGameRecovery(*)
     }
     TES3NPRecoveryQueue.Clear()
     StopClient()
+    SaveTrackedGameJournal()
 }
 
 StopClient(*)
@@ -341,17 +348,21 @@ NewTrackedGameSession(profile)
         CharacterSpecies: NormalizeCharacterSpecies(profile.HasOwnProp("Species") ? profile.Species : ""),
         CharacterPortrait: NormalizeCustomPortraitFile(profile.HasOwnProp("PortraitFile") ? profile.PortraitFile : ""),
         Link: 0, State: "LoggingIn", PID: 0, HWND: 0, Handle: 0,
-        Birth: 0, AllowRecovery: !!profile.AutoReconnect, RecoveryCause: "", Attempts: 0, Due: 0,
+        Birth: 0, Executable: "", RestoredPending: false,
+        AllowRecovery: !!profile.AutoReconnect, RecoveryCause: "", Attempts: 0, Due: 0,
         ReadyAt: 0, NextProbe: 0, PreflightUntil: 0, MaintenanceCloseUntil: 0}
 }
 
 SetTrackedGameState(record, state)
 {
+    wasReady := record.State = "Ready"
     record.State := state
     if state = "Ended" || state = "Failed"
         record.Profile := 0, record.AllowRecovery := false
     if IsObject(record.Link) && record.Link.Record == record
         record.Link.State := state
+    if wasReady || state = "Ready"
+        SaveTrackedGameJournal()
 }
 
 ProcessCreationStamp(handle)
@@ -364,6 +375,345 @@ ProcessCreationStamp(handle)
         return 0
     return NumGet(times, 0, "Int64")
 }
+
+; A session journal is local runtime state, not a portable backup or macro
+; protocol. It records only identities from completed, launcher-owned logins.
+; The whole bounded payload uses the existing current-user DPAPI protection.
+TrackedGameProcessImage(handle)
+{
+    if !handle
+        return ""
+    count := 32768, buffer := Buffer(count * 2, 0)
+    if !DllCall("Kernel32\QueryFullProcessImageNameW", "Ptr", handle, "UInt", 0,
+        "Ptr", buffer.Ptr, "UInt*", &count, "Int")
+        return ""
+    return StrGet(buffer, count, "UTF-16")
+}
+
+GameJournalIdentityValid(pid, birth)
+{
+    return RegExMatch(String(pid), "^[1-9][0-9]{0,9}$") && pid + 0 <= 4294967295
+        && RegExMatch(String(birth), "^[1-9][0-9]{0,17}$")
+}
+
+GameJournalEntryValid(entry)
+{
+    if !GameJournalIdentityValid(entry.PID, entry.Birth)
+        || !RegExMatch(String(entry.AllowRecovery + 0), "^[01]$")
+        || StrLen(entry.CharacterKey) < 1 || StrLen(entry.CharacterKey) > 256
+        || RegExMatch(entry.CharacterKey, "[\x00-\x1F\x7F|]")
+        || StrLen(entry.Executable) > 4096 || RegExMatch(entry.Executable, "[\x00-\x1F\x7F|]")
+        || !RegExMatch(entry.Executable, "i)^(?:[a-z]:\\|\\\\)")
+        return false
+    SplitPath(entry.Executable, &filename)
+    return StrLower(filename) = "tes3mp.exe"
+}
+
+GameJournalText(ownerPID, ownerBirth, entries)
+{
+    if !GameJournalIdentityValid(ownerPID, ownerBirth) || entries.Length > 4
+        throw Error("Invalid game session journal.")
+    result := "TES3NP-GAME-SESSIONS-1|" ownerPID "|" ownerBirth
+    seen := Map()
+    for entry in entries
+    {
+        if !GameJournalEntryValid(entry) || seen.Has(entry.PID + 0)
+            throw Error("Invalid game session identity.")
+        seen[entry.PID + 0] := true
+        result .= Chr(10) entry.PID "|" entry.Birth "|" (entry.AllowRecovery ? 1 : 0)
+            . "|" entry.CharacterKey "|" entry.Executable
+    }
+    return result
+}
+
+ParseGameJournal(text)
+{
+    try
+    {
+        if StrLen(text) > 18000
+            return 0
+        lines := StrSplit(text, Chr(10)), header := StrSplit(lines[1], "|")
+        if lines.Length > 5 || header.Length != 3 || header[1] != "TES3NP-GAME-SESSIONS-1"
+            || !GameJournalIdentityValid(header[2], header[3])
+            return 0
+        entries := [], seen := Map()
+        Loop lines.Length - 1
+        {
+            fields := StrSplit(lines[A_Index + 1], "|")
+            if fields.Length != 5 || !RegExMatch(fields[3], "^[01]$")
+                return 0
+            entry := {PID: fields[1], Birth: fields[2], AllowRecovery: fields[3] = "1",
+                CharacterKey: fields[4], Executable: fields[5]}
+            if !GameJournalEntryValid(entry) || seen.Has(entry.PID + 0)
+                return 0
+            entry.PID += 0, entry.Birth += 0, seen[entry.PID] := true
+            entries.Push(entry)
+        }
+        return {OwnerPID: header[2] + 0, OwnerBirth: header[3] + 0, Entries: entries}
+    }
+    catch
+        return 0
+}
+
+GameJournalProfile(characterKey, profiles)
+{
+    found := 0
+    for profile in profiles
+    {
+        if profile.Name == characterKey
+        {
+            if IsObject(found)
+                return 0
+            found := profile
+        }
+    }
+    return found
+}
+
+; A missing/inaccessible live owner is not evidence that its journal is
+; abandoned. Do not adopt another concurrently running launcher's sessions.
+GameJournalOwnerExited(pid, birth)
+{
+    if !ProcessExist(pid)
+        return true
+    handle := DllCall("OpenProcess", "UInt", 0x101000, "Int", 0, "UInt", pid, "Ptr")
+    if !handle
+        return false
+    try
+    {
+        stamp := ProcessCreationStamp(handle)
+        return DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 0, "UInt") = 0
+            || (stamp && stamp != birth)
+    }
+    finally DllCall("CloseHandle", "Ptr", handle)
+}
+
+SaveTrackedGameJournal()
+{
+    global GameSessionJournalEnabled, GameSessionJournalPending, GameSessionJournalDirty
+    global TES3NPCrashRecovery, LauncherDataResetting, AppDataDirectory
+    if !GameSessionJournalEnabled || LauncherDataResetting
+        return
+    previous := Critical("On"), temporary := ""
+    try
+    {
+        GameSessionJournalDirty := true
+        entries := [], seen := Map(), retryIdentity := false
+        for handle, record in TES3NPCrashRecovery
+        {
+            if record.State != "Ready" || record.RecoveryCause != "" || !record.Birth
+                || DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 0, "UInt") != 258
+                || ProcessCreationStamp(handle) != record.Birth
+                || DllCall("GetProcessId", "Ptr", handle, "UInt") != record.PID
+                continue
+            if record.Executable = ""
+            {
+                record.Executable := TrackedGameProcessImage(handle)
+                if record.Executable = ""
+                {
+                    retryIdentity := true
+                    continue
+                }
+            }
+            entry := {PID: record.PID, Birth: record.Birth, CharacterKey: record.CharacterKey,
+                Executable: record.Executable, AllowRecovery: !!IsObject(RecoveryProfileForRecord(record))}
+            if GameJournalEntryValid(entry) && !seen.Has(entry.PID)
+                entries.Push(entry), seen[entry.PID] := true
+        }
+        for entry in GameSessionJournalPending
+            if !seen.Has(entry.PID) && entries.Length < 4
+                entries.Push(entry), seen[entry.PID] := true
+        if entries.Length > 4
+            throw Error("Game session journal exceeds its limit.")
+        owner := DllCall("GetCurrentProcess", "Ptr")
+        text := GameJournalText(DllCall("GetCurrentProcessId", "UInt"), ProcessCreationStamp(owner), entries)
+        DirCreate(AppDataDirectory)
+        if !IsPlainLauncherFolder(AppDataDirectory)
+            throw Error("Invalid game session journal directory.")
+        path := AppDataDirectory "\game-sessions.v1"
+        if FileExist(path) && RegExMatch(FileExist(path), "[DL]")
+            throw Error("Invalid game session journal file.")
+        temporary := path "." NewLauncherFileId() ".tmp"
+        file := FileOpen(temporary, "w", "UTF-8-RAW")
+        if !IsObject(file)
+            throw Error("Cannot write game session journal.")
+        try
+        {
+            file.Write(ProtectPassword(text))
+        }
+        finally file.Close()
+        FileMove(temporary, path, true)
+        GameSessionJournalDirty := retryIdentity
+        if retryIdentity
+            SetTimer(RefreshRestoredGameSessions, 1000)
+    }
+    catch
+    {
+        ; Retry without logging any character identity, path or payload.
+        SetTimer(RefreshRestoredGameSessions, 1000)
+    }
+    finally
+    {
+        if temporary != "" && FileExist(temporary)
+            try FileDelete(temporary)
+        Critical(previous)
+    }
+}
+
+GameJournalProcessMatches(entry, pid, stamp, image)
+{
+    return pid = entry.PID && stamp = entry.Birth && image != ""
+        && StrLower(image) = StrLower(entry.Executable)
+}
+
+; Reopen only the exact recorded process, never enumerate unrelated games.
+; The existing Ready claim gate still requires its live SDL window.
+RestoreJournalGame(entry)
+{
+    global Profiles, TES3NPCrashRecovery, TES3NPActiveGameHandles
+    profile := GameJournalProfile(entry.CharacterKey, Profiles)
+    if !IsObject(profile) || !ProcessExist(entry.PID)
+        return "discard"
+    for handle, record in TES3NPCrashRecovery
+        if record.PID = entry.PID && record.Birth = entry.Birth
+            return "discard"
+    handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", entry.PID, "Ptr")
+    if !handle
+        handle := DllCall("OpenProcess", "UInt", 0x101000, "Int", 0, "UInt", entry.PID, "Ptr")
+    if !handle
+        return "retry"
+    retained := false
+    try
+    {
+        if DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 0, "UInt") != 258
+            return "discard"
+        stamp := ProcessCreationStamp(handle), image := TrackedGameProcessImage(handle)
+        if !stamp || image = ""
+            return "retry"
+        if !GameJournalProcessMatches(entry, DllCall("GetProcessId", "Ptr", handle, "UInt"), stamp, image)
+            return "discard"
+        record := NewTrackedGameSession(profile)
+        record.AllowRecovery := entry.AllowRecovery && profile.AutoReconnect
+        if !record.AllowRecovery
+            record.Profile := 0
+        record.Handle := handle, record.PID := entry.PID, record.Birth := stamp
+        record.Executable := image, record.HWND := FindGameWindow(entry.PID)
+        if record.HWND && DllCall("IsHungAppWindow", "Ptr", record.HWND)
+            record.HWND := 0
+        record.RestoredPending := !record.HWND
+        record.State := "Ready", record.ReadyAt := A_TickCount, record.NextProbe := A_TickCount
+        TES3NPCrashRecovery[handle] := record
+        TES3NPActiveGameHandles.Push(handle)
+        retained := true
+        return "restored"
+    }
+    finally
+    {
+        if !retained
+            DllCall("CloseHandle", "Ptr", handle)
+    }
+}
+
+RefreshRestoredGameSessions(*)
+{
+    global GameSessionJournalEnabled, GameSessionJournalPending, GameSessionJournalDirty
+    global TES3NPCrashRecovery, LauncherDataResetting, AppConfig
+    if !GameSessionJournalEnabled || LauncherDataResetting
+    {
+        SetTimer(RefreshRestoredGameSessions, 0)
+        return
+    }
+    previous := Critical("On")
+    try
+    {
+        pending := [], changed := false, restored := false, waitingWindow := false
+        for entry in GameSessionJournalPending
+        {
+            try result := RestoreJournalGame(entry)
+            catch
+                result := "retry"
+            if result = "retry"
+                pending.Push(entry)
+            else
+            {
+                changed := true
+                if result = "restored"
+                    restored := true
+            }
+        }
+        GameSessionJournalPending := pending
+        for handle, record in TES3NPCrashRecovery
+        {
+            if !record.RestoredPending || record.State != "Ready" || IsObject(record.Link)
+                continue
+            if DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 0, "UInt") != 258
+                || ProcessCreationStamp(handle) != record.Birth
+                || DllCall("GetProcessId", "Ptr", handle, "UInt") != record.PID
+                continue
+            hwnd := FindGameWindow(record.PID)
+            if hwnd && !DllCall("IsHungAppWindow", "Ptr", hwnd)
+                record.HWND := hwnd, record.RestoredPending := false
+            else
+                waitingWindow := true
+        }
+        if restored
+            SetTimer(ClientTick, AppConfig.WatchdogMs)
+        if changed || GameSessionJournalDirty
+            SaveTrackedGameJournal()
+        SetTimer(RefreshRestoredGameSessions, pending.Length || waitingWindow || GameSessionJournalDirty ? 1000 : 0)
+    }
+    finally Critical(previous)
+}
+
+RestoreTrackedGameJournal()
+{
+    global GameSessionJournalEnabled, GameSessionJournalPending, LauncherDataResetting, AppDataDirectory
+    static waitingForOwner := false
+    if LauncherDataResetting || GameSessionJournalEnabled
+        return
+    path := AppDataDirectory "\game-sessions.v1"
+    if FileExist(path)
+    {
+        try
+        {
+            if !IsPlainLauncherFolder(AppDataDirectory) || RegExMatch(FileExist(path), "[DL]")
+                || FileGetSize(path) > 1048576
+                throw Error("Invalid game session journal file.")
+            journal := ParseGameJournal(ProtectPassword(FileRead(path, "UTF-8"), false))
+            if !IsObject(journal)
+                throw Error("Invalid game session journal.")
+            if !GameJournalOwnerExited(journal.OwnerPID, journal.OwnerBirth)
+            {
+                if !waitingForOwner
+                    LogLauncherEvent("GAME | Session journal belongs to an active launcher; waiting.")
+                waitingForOwner := true
+                SetTimer(RestoreTrackedGameJournal, -1000)
+                return
+            }
+            GameSessionJournalPending := journal.Entries
+        }
+        catch
+        {
+            LogLauncherEvent("GAME | Session journal could not be read; no existing games adopted.")
+        }
+    }
+    waitingForOwner := false
+    GameSessionJournalEnabled := true
+    RefreshRestoredGameSessions()
+    SaveTrackedGameJournal()
+}
+
+StopTrackedGameJournal()
+{
+    global GameSessionJournalEnabled
+    ; Preserve consent and Ready identities before normal shutdown disables
+    ; the in-memory recovery engine. A full reset must not recreate files.
+    SaveTrackedGameJournal()
+    GameSessionJournalEnabled := false
+    SetTimer(RestoreTrackedGameJournal, 0)
+    SetTimer(RefreshRestoredGameSessions, 0)
+}
+
 
 RecoveryProfileForRecord(record)
 {
@@ -528,7 +878,7 @@ CheckTES3MPCrashRecovery()
                     }
                     continue
                 }
-                if record.RecoveryCause != "" || record.State != "Ready" || A_TickCount < record.NextProbe
+                if record.RestoredPending || record.RecoveryCause != "" || record.State != "Ready" || A_TickCount < record.NextProbe
                     continue
                 record.NextProbe := A_TickCount + 10000
                 if !IsObject(record.Link) && !IsObject(RecoveryProfileForRecord(record))
@@ -558,7 +908,7 @@ CheckTES3MPCrashRecovery()
             }
             exitCode := ReadTES3MPExitCode(handle)
             TES3NPCrashRecovery.Delete(handle)
-            if (record.RecoveryCause != "" || IsTES3MPCrashExit(exitCode)) && record.AllowRecovery
+            if !record.RestoredPending && (record.RecoveryCause != "" || IsTES3MPCrashExit(exitCode)) && record.AllowRecovery
                 QueueTrackedGameRecovery(record)
             else
                 SetTrackedGameState(record, "Ended")
@@ -828,6 +1178,8 @@ ClientTick()
                 record := Client.SessionRecord
                 record.ReadyAt := A_TickCount
                 record.NextProbe := A_TickCount
+                record.Executable := TrackedGameProcessImage(Client.ProcessHandle)
+                record.RestoredPending := false
                 TES3NPCrashRecovery[Client.ProcessHandle] := record
                 ; This is the existing configured LoadDelay, not a server
                 ; assertion that authentication succeeded.

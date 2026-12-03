@@ -2729,6 +2729,27 @@ expect(
 )
 
 expect(
+    "Launcher restarts recover only protected, completed, exact-lifetime game session identities",
+    'RestoreTrackedGameJournal()' in bootstrap
+    and in_order(bootstrap, 'StopTrackedGameJournal()', 'StopGameRecovery()', 'ReleaseTES3NPGameClients()')
+    and 'ProtectPassword(text)' in session
+    and 'ParseGameJournal(ProtectPassword(FileRead(path, "UTF-8"), false))' in session
+    and 'GameJournalOwnerExited(journal.OwnerPID, journal.OwnerBirth)' in session
+    and 'GameJournalProcessMatches(entry, DllCall("GetProcessId", "Ptr", handle, "UInt"), stamp, image)' in session
+    and 'pid = entry.PID && stamp = entry.Birth && image != ""' in session
+    and 'StrLower(image) = StrLower(entry.Executable)' in session
+    and 'SetTimer(RestoreTrackedGameJournal, -1000)' in session
+    and 'GameJournalProcessMatches(one, one.PID, one.Birth + 1, one.Executable)' in launcher_smoke_tests
+    and 'GameJournalProfile(entry.CharacterKey, Profiles)' in session
+    and 'record.AllowRecovery := entry.AllowRecovery && profile.AutoReconnect' in session
+    and 'record.RestoredPending := !record.HWND' in session
+    and 'if record.RestoredPending || record.RecoveryCause' in session
+    and 'SetTimer(RefreshRestoredGameSessions, pending.Length || waitingWindow || GameSessionJournalDirty ? 1000 : 0)' in session
+    and 'if !GameSessionJournalEnabled || LauncherDataResetting' in session
+    and 'CheckTrackedGameJournal()' in launcher_smoke_tests,
+)
+
+expect(
     "Optional native macro overlays use bounded extension-defined controls and host-owned profile display",
     'ReadNativeMacroOverlaySpec(path)' in macro_menu_ui
     and 'ReadNativeMacroOverlayView(link, spec, record)' in macro_menu_ui
