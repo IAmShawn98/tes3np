@@ -886,6 +886,7 @@ CheckExpansionProgressWindow()
         TES3MPExpansionUpdateNativeProgress("Downloading Expansion Pack... 65%", 65)
         TES3MPExpansionEndNativeProgress()
         FileAppend("PASS: native Expansion progress card and cancel UI" Chr(10), "*")
+        CheckGameRecoveryNoticeWindow()
     }
     catch Error as err
     {
@@ -913,6 +914,57 @@ CheckExpansionProgressWindow()
         ExitApp(181)
     }
     ExitApp(0)
+}
+
+; Exercise the real notice and targeted cancellation without a game, network,
+; saved credentials or a launcher rebuild of the running user profile.
+CheckGameRecoveryNoticeWindow()
+{
+    global TES3NPRecoveryQueue, GameRecoveryNotice, ButtonFaces, Client
+    original := TES3NPRecoveryQueue
+    first := {State: "Recovering", Link: 0, Profile: 0, AllowRecovery: true,
+        CharacterLabel: "Recovery fixture one", Due: 15000}
+    second := {State: "Recovering", Link: 0, Profile: 0, AllowRecovery: true,
+        CharacterLabel: "Recovery fixture two", Due: 15000}
+    TES3NPRecoveryQueue := Map(first, first, second, second)
+    try
+    {
+        if GameRecoveryNoticeStatus(first, false, 10000) != "Waiting for a fresh Online server status..."
+            || GameRecoveryNoticeStatus(first, true, 10000) != "Retrying in 5 sec..."
+            || GameRecoveryNoticeStatus(first, true, 15000) != "Waiting to reconnect..."
+            || GameRecoveryNoticeStatus(first, true, 10000, true) != "Starting TES3MP..."
+            throw Error("Recovery notice status copy is incorrect.")
+        target := GameRecoveryNoticeTarget()
+        other := target == first ? second : first
+        UpdateGameRecoveryNotice(target, "Retrying in 5 sec...")
+        if !IsObject(GameRecoveryNotice) || !DllCall("IsWindowVisible", "Ptr", GameRecoveryNotice.Panel.Hwnd)
+            || !DllCall("IsWindowVisible", "Ptr", GameRecoveryNotice.Button.Hwnd)
+            || !ButtonFaces.Has(GameRecoveryNotice.Button.Hwnd)
+            throw Error("Recovery notice or Cancel button is missing.")
+        handle := GameRecoveryNotice.Panel.Hwnd
+        buttonHandle := GameRecoveryNotice.Button.Hwnd
+        UpdateGameRecoveryNotice(target, "Retrying in 4 sec...")
+        if GameRecoveryNotice.Panel.Hwnd != handle || GameRecoveryNotice.Status.Text != "Retrying in 4 sec..."
+            throw Error("Recovery notice did not update in place.")
+        CancelGameRecoveryNotice(target)
+        if TES3NPRecoveryQueue.Has(target) || target.State != "Ended" || target.AllowRecovery
+            || !TES3NPRecoveryQueue.Has(other) || !other.AllowRecovery || ButtonFaces.Has(buttonHandle)
+            || DllCall("IsWindow", "Ptr", handle)
+            throw Error("Targeted cancellation affected the wrong record or leaked the card.")
+        CancelGameRecoveryNotice(target)
+        if !TES3NPRecoveryQueue.Has(other)
+            throw Error("Stale cancel affected another recovery.")
+        CancelGameRecoveryNotice(other)
+        if TES3NPRecoveryQueue.Count || IsObject(GameRecoveryNotice)
+            throw Error("Recovery notice did not clean up after final cancellation.")
+        FileAppend("PASS: native recovery notice and targeted cancel" Chr(10), "*")
+    }
+    finally
+    {
+        SetTimer(RefreshGameRecoveryNotice, 0)
+        DisposeGameRecoveryNotice()
+        TES3NPRecoveryQueue := original
+    }
 }
 
 ; Windows-only page presentation smoke: verify DWM really retains a

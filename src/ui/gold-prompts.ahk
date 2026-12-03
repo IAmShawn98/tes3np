@@ -133,3 +133,76 @@ CloseGoldNativePrompt(panel)
     if IsObject(backdrop)
         try backdrop.Destroy()
 }
+
+
+; Lightweight owned notice using the established gold prompt palette and
+; button renderer. No dimmer, modal lock, fake percentage or focus stealing.
+global GameRecoveryNotice := 0
+
+UpdateGameRecoveryNotice(record, status)
+{
+    global GameRecoveryNotice, LauncherGui
+    if IsObject(GameRecoveryNotice) && GameRecoveryNotice.Record == record
+    {
+        if GameRecoveryNotice.Status.Text != status
+            GameRecoveryNotice.Status.Text := status
+        PositionOwnedMenuAtParent(GameRecoveryNotice.Panel, LauncherGui)
+        return
+    }
+    DisposeGameRecoveryNotice()
+    panel := Gui("-Caption -Border -DPIScale +ToolWindow +Owner" LauncherGui.Hwnd, "Recovering session")
+    button := 0
+    try
+    {
+        width := 540
+        panel.MarginX := 0, panel.MarginY := 0
+        panel.BackColor := "C5A45C"
+        backdrop := panel.Add("Text", "x2 y2 w536 h184 Background171008")
+        SetAccessibleTextFont(panel, "s14 Bold cC5A45C", LauncherThemeFont())
+        heading := AddGoldPromptCopyControl(panel, 22, 14, 496, 30, "Recovering session...", true)
+        extra := heading.ExtraHeight
+        SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+        name := record.CharacterLabel
+        if StrLen(name) > 32
+            name := SubStr(name, 1, 29) "..."
+        character := AddGoldPromptCopyControl(panel, 22, 48 + extra, 496, 22, name, true)
+        extra += character.ExtraHeight
+        copy := AddGoldPromptCopyControl(panel, 22, 74 + extra, 496, 27,
+            "Waiting for a fresh Online server status...", true)
+        extra += copy.ExtraHeight
+        copy.Control.Text := status
+        ; The wait may be indefinite. Use a marquee, not a fictitious percent.
+        bar := panel.Add("Progress", "x22 y" (109 + extra) " w496 h11 +0x8", 0)
+        button := AddStyledButton(panel, 125, 137 + extra, 290, 34, "Cancel Recovery",
+            CancelGameRecoveryNotice.Bind(record))
+        height := 188 + extra
+        backdrop.Move(, , , height - 4)
+        panel.OnEvent("Close", CancelGameRecoveryNotice.Bind(record))
+        panel.OnEvent("Escape", CancelGameRecoveryNotice.Bind(record))
+        scale := Min(GetOwnedMenuScale(), GetOwnedMenuFitScale(LauncherGui, width, height))
+        ScaleOwnedMenuContent(panel, scale)
+        panel.Show("Hide w" Round(width * scale) " h" Round(height * scale))
+        PositionOwnedMenuAtParent(panel, LauncherGui)
+        panel.Show("NA")
+        DllCall("SendMessageW", "Ptr", bar.Hwnd, "UInt", 0x40A, "Ptr", 1, "Ptr", 60)
+        GameRecoveryNotice := {Panel: panel, Record: record, Status: copy.Control, Button: button}
+    }
+    catch
+    {
+        if IsObject(button)
+            try UnregisterThemedControl(button)
+        try DestroyScaledMenu(panel)
+        throw
+    }
+}
+
+DisposeGameRecoveryNotice()
+{
+    global GameRecoveryNotice
+    notice := GameRecoveryNotice
+    GameRecoveryNotice := 0
+    if !IsObject(notice)
+        return
+    try UnregisterThemedControl(notice.Button)
+    try DestroyScaledMenu(notice.Panel)
+}

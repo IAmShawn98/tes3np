@@ -241,6 +241,8 @@ StopGameRecovery(*)
     }
     TES3NPRecoveryQueue.Clear()
     StopClient()
+    SetTimer(RefreshGameRecoveryNotice, 0)
+    DisposeGameRecoveryNotice()
     SaveTrackedGameJournal()
 }
 
@@ -863,6 +865,7 @@ QueueTrackedGameRecovery(record, increment := true)
     SetTrackedGameState(record, "Recovering")
     SetTimer(ClientTick, AppConfig.WatchdogMs)
     LogLauncherEvent("GAME | RECOVERY | Character recovery queued; waiting for fresh Online status and retry delay.")
+    SetTimer(RefreshGameRecoveryNotice, 250)
     return true
 }
 
@@ -873,6 +876,98 @@ CancelQueuedGameRecovery(record)
         TES3NPRecoveryQueue.Delete(record)
     SetTrackedGameState(record, "Ended")
 }
+
+; The recovery notice observes the existing queue; it never launches a game.
+; Once Run() has dispatched a process, the normal login progress owns the UI.
+GameRecoveryNoticeTarget()
+{
+    global Client, TES3NPRecoveryQueue
+    if Client.Enabled
+        return Client.Recovering && !Client.PID && IsObject(Client.SessionRecord) ? Client.SessionRecord : 0
+    for _, record in TES3NPRecoveryQueue
+        return record
+    return 0
+}
+
+GameRecoveryNoticeStatus(record, online, now, dispatching := false)
+{
+    if dispatching
+        return "Starting TES3MP..."
+    if !online
+        return "Waiting for a fresh Online server status..."
+    remaining := Max(0, Ceil((record.Due - now) / 1000))
+    return remaining ? "Retrying in " remaining " sec..." : "Waiting to reconnect..."
+}
+
+RefreshGameRecoveryNotice(*)
+{
+    global Client, TES3NPRecoveryQueue, LauncherGui
+    global ExpansionMismatchDialog, ExpansionInstallPromptGui, ExpansionAutoFailurePromptGui, ExpansionPackPreflight
+    static failedRecord := 0
+    previous := Critical("On")
+    record := 0
+    try
+    {
+        record := GameRecoveryNoticeTarget()
+        if !IsObject(record)
+        {
+            DisposeGameRecoveryNotice()
+            if !TES3NPRecoveryQueue.Count
+                SetTimer(RefreshGameRecoveryNotice, 0)
+            failedRecord := 0
+            return
+        }
+        ; An Expansion Pack prompt has its own progress/cancel controls.
+        ; Do not stack another owned window above it or steal game focus.
+        if !IsObject(LauncherGui) || !DllCall("IsWindowVisible", "Ptr", LauncherGui.Hwnd)
+            || DllCall("IsIconic", "Ptr", LauncherGui.Hwnd) || !DllCall("IsWindowEnabled", "Ptr", LauncherGui.Hwnd)
+            || IsObject(ExpansionMismatchDialog) || IsObject(ExpansionInstallPromptGui)
+            || IsObject(ExpansionAutoFailurePromptGui) || IsObject(ExpansionPackPreflight)
+        {
+            DisposeGameRecoveryNotice()
+            return
+        }
+        if failedRecord == record
+            return
+        dispatching := Client.Enabled && Client.Recovering && Client.SessionRecord == record
+        UpdateGameRecoveryNotice(record, GameRecoveryNoticeStatus(record, GameRecoveryServerOnline(), A_TickCount, dispatching))
+    }
+    catch Error as err
+    {
+        ; A presentation failure must never affect recovery eligibility.
+        DisposeGameRecoveryNotice()
+        if failedRecord != record
+            LogLauncherEvent("GAME | RECOVERY | Native recovery notice unavailable (" Type(err) ").")
+        failedRecord := record
+    }
+    finally Critical(previous)
+}
+
+CancelGameRecoveryNotice(record, *)
+{
+    global Client, TES3NPRecoveryQueue
+    previous := Critical("On")
+    try
+    {
+        ; A stale click must not cancel another character or an already
+        ; dispatched process. Do not change any saved Crash Assist setting.
+        if !IsObject(record) || record != GameRecoveryNoticeTarget()
+            return
+        if TES3NPRecoveryQueue.Has(record)
+            CancelQueuedGameRecovery(record)
+        else if Client.Enabled && Client.Recovering && !Client.PID && Client.SessionRecord == record
+            StopClient()
+        else
+            return
+        LogLauncherEvent("GAME | RECOVERY | Session recovery canceled before relaunch.")
+    }
+    finally
+    {
+        Critical(previous)
+        RefreshGameRecoveryNotice()
+    }
+}
+
 
 CheckTES3MPCrashRecovery()
 {
