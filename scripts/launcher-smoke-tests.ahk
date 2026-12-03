@@ -929,20 +929,19 @@ CheckGameRecoveryNoticeWindow()
     TES3NPRecoveryQueue := Map(first, first, second, second)
     try
     {
-        if GameRecoveryNoticeStatus(false) != "Waiting for a fresh Online server status..."
-            || GameRecoveryNoticeStatus(true) != "Waiting to reconnect..."
+        if GameRecoveryNoticeStatus() != "Waiting for game client..."
             throw Error("Recovery notice status copy is incorrect.")
         target := GameRecoveryNoticeTarget()
         other := target == first ? second : first
-        UpdateGameRecoveryNotice(target, "Waiting for a fresh Online server status...")
+        UpdateGameRecoveryNotice(target, "Waiting for game client...")
         if !IsObject(GameRecoveryNotice) || !DllCall("IsWindowVisible", "Ptr", GameRecoveryNotice.Panel.Hwnd)
             || !DllCall("IsWindowVisible", "Ptr", GameRecoveryNotice.Button.Hwnd)
             || !ButtonFaces.Has(GameRecoveryNotice.Button.Hwnd)
             throw Error("Recovery notice or Cancel button is missing.")
         handle := GameRecoveryNotice.Panel.Hwnd
         buttonHandle := GameRecoveryNotice.Button.Hwnd
-        UpdateGameRecoveryNotice(target, "Waiting to reconnect...")
-        if GameRecoveryNotice.Panel.Hwnd != handle || GameRecoveryNotice.Status.Text != "Waiting to reconnect..."
+        UpdateGameRecoveryNotice(target, "Waiting for game client...")
+        if GameRecoveryNotice.Panel.Hwnd != handle || GameRecoveryNotice.Status.Text != "Waiting for game client..."
             throw Error("Recovery notice did not update in place.")
         target.RecoveryNoticeHandedOff := true
         RefreshGameRecoveryNotice()
@@ -953,7 +952,7 @@ CheckGameRecoveryNoticeWindow()
         if !TES3NPRecoveryQueue.Has(target) || !target.AllowRecovery
             throw Error("Stale cancel interrupted preflight handoff.")
         target.RecoveryNoticeHandedOff := false
-        UpdateGameRecoveryNotice(target, "Waiting to reconnect...")
+        UpdateGameRecoveryNotice(target, "Waiting for game client...")
         handle := GameRecoveryNotice.Panel.Hwnd
         buttonHandle := GameRecoveryNotice.Button.Hwnd
         Client.Enabled := true
@@ -964,7 +963,7 @@ CheckGameRecoveryNoticeWindow()
                 throw Error("Recovery notice survived login handoff.")
         }
         finally Client.Enabled := false
-        UpdateGameRecoveryNotice(target, "Waiting to reconnect...")
+        UpdateGameRecoveryNotice(target, "Waiting for game client...")
         handle := GameRecoveryNotice.Panel.Hwnd
         buttonHandle := GameRecoveryNotice.Button.Hwnd
         CancelGameRecoveryNotice(target)

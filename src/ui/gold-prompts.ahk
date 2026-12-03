@@ -150,7 +150,7 @@ UpdateGameRecoveryNotice(record, status)
         return
     }
     DisposeGameRecoveryNotice()
-    panel := Gui("-Caption -Border -DPIScale +ToolWindow +Owner" LauncherGui.Hwnd, "Recovering session")
+    panel := Gui("-Caption -Border -DPIScale +ToolWindow +Owner" LauncherGui.Hwnd, "Recovering Session")
     button := 0
     try
     {
@@ -159,7 +159,7 @@ UpdateGameRecoveryNotice(record, status)
         panel.BackColor := "C5A45C"
         backdrop := panel.Add("Text", "x2 y2 w536 h184 Background171008")
         SetAccessibleTextFont(panel, "s14 Bold cC5A45C", LauncherThemeFont())
-        heading := AddGoldPromptCopyControl(panel, 22, 14, 496, 30, "Recovering session...", true)
+        heading := AddGoldPromptCopyControl(panel, 22, 14, 496, 30, "Recovering Session", true)
         extra := heading.ExtraHeight
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
         name := record.CharacterLabel
@@ -168,7 +168,7 @@ UpdateGameRecoveryNotice(record, status)
         character := AddGoldPromptCopyControl(panel, 22, 48 + extra, 496, 22, name, true)
         extra += character.ExtraHeight
         copy := AddGoldPromptCopyControl(panel, 22, 74 + extra, 496, 27,
-            "Waiting for a fresh Online server status...", true)
+            "Waiting for game client...", true)
         extra += copy.ExtraHeight
         copy.Control.Text := status
         ; The wait may be indefinite. Use a marquee, not a fictitious percent.

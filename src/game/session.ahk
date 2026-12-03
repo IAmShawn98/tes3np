@@ -901,9 +901,9 @@ GameRecoveryNoticeTarget()
     return 0
 }
 
-GameRecoveryNoticeStatus(online)
+GameRecoveryNoticeStatus()
 {
-    return online ? "Waiting to reconnect..." : "Waiting for a fresh Online server status..."
+    return "Waiting for game client..."
 }
 
 RefreshGameRecoveryNotice(*)
@@ -936,7 +936,7 @@ RefreshGameRecoveryNotice(*)
         }
         if failedRecord == record
             return
-        UpdateGameRecoveryNotice(record, GameRecoveryNoticeStatus(GameRecoveryServerOnline()))
+        UpdateGameRecoveryNotice(record, GameRecoveryNoticeStatus())
     }
     catch Error as err
     {
