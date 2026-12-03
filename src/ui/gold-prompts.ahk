@@ -147,6 +147,7 @@ UpdateGameRecoveryNotice(record, status)
         if GameRecoveryNotice.Status.Text != status
             GameRecoveryNotice.Status.Text := status
         PositionOwnedMenuAtParent(GameRecoveryNotice.Panel, LauncherGui)
+        AnimateGameRecoveryNoticeBar(GameRecoveryNotice)
         return
     }
     DisposeGameRecoveryNotice()
@@ -171,8 +172,12 @@ UpdateGameRecoveryNotice(record, status)
             "Waiting for game client...", true)
         extra += copy.ExtraHeight
         copy.Control.Text := status
-        ; The wait may be indefinite. Use a marquee, not a fictitious percent.
-        bar := panel.Add("Progress", "x22 y" (109 + extra) " w496 h11 +0x8", 0)
+        ; Match PaintLoadingPanel: gold outline, dark brown track and
+        ; turquoise fill (renderer COLORREF 0xA1AB55 = RGB 55ABA1).
+        ; A moving segment indicates waiting, not percentage or countdown.
+        panel.Add("Text", "x22 y" (109 + extra) " w496 h11 BackgroundC5A45C")
+        track := panel.Add("Text", "x23 y" (110 + extra) " w494 h9 Background42341A")
+        bar := panel.Add("Text", "x23 y" (110 + extra) " w124 h9 Background55ABA1")
         button := AddStyledButton(panel, 125, 137 + extra, 290, 34, "Cancel Recovery",
             CancelGameRecoveryNotice.Bind(record))
         height := 188 + extra
@@ -184,8 +189,9 @@ UpdateGameRecoveryNotice(record, status)
         panel.Show("Hide w" Round(width * scale) " h" Round(height * scale))
         PositionOwnedMenuAtParent(panel, LauncherGui)
         panel.Show("NA")
-        DllCall("SendMessageW", "Ptr", bar.Hwnd, "UInt", 0x40A, "Ptr", 1, "Ptr", 60)
-        GameRecoveryNotice := {Panel: panel, Record: record, Status: copy.Control, Button: button}
+        GameRecoveryNotice := {Panel: panel, Record: record, Status: copy.Control, Button: button,
+            Track: track, Bar: bar}
+        AnimateGameRecoveryNoticeBar(GameRecoveryNotice)
     }
     catch
     {
@@ -194,6 +200,18 @@ UpdateGameRecoveryNotice(record, status)
         try DestroyScaledMenu(panel)
         throw
     }
+}
+
+AnimateGameRecoveryNoticeBar(notice)
+{
+    notice.Track.GetPos(&x, &y, &w, &h)
+    segment := Max(1, Round(w / 4))
+    travel := Max(0, w - segment)
+    step := Mod(DllCall("GetTickCount64", "UInt64") // 250, 16)
+    offset := Round(travel * (step <= 8 ? step : 16 - step) / 8)
+    notice.Bar.Move(x + offset, y, segment, h)
+    DllCall("RedrawWindow", "Ptr", notice.Track.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x101)
+    DllCall("RedrawWindow", "Ptr", notice.Bar.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x101)
 }
 
 DisposeGameRecoveryNotice()

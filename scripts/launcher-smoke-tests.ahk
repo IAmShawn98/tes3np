@@ -940,6 +940,10 @@ CheckGameRecoveryNoticeWindow()
             throw Error("Recovery notice or Cancel button is missing.")
         handle := GameRecoveryNotice.Panel.Hwnd
         buttonHandle := GameRecoveryNotice.Button.Hwnd
+        GameRecoveryNotice.Track.GetPos(&tx, &ty, &tw, &th)
+        GameRecoveryNotice.Bar.GetPos(&bx, &by, &bw, &bh)
+        if bx < tx || bx + bw > tx + tw || by != ty || bh != th || bw >= tw
+            throw Error("Recovery wait segment is outside its track.")
         UpdateGameRecoveryNotice(target, "Waiting for game client...")
         if GameRecoveryNotice.Panel.Hwnd != handle || GameRecoveryNotice.Status.Text != "Waiting for game client..."
             throw Error("Recovery notice did not update in place.")
@@ -6294,6 +6298,32 @@ CheckActiveRunRecoveryLeaseFixture()
         FileAppend("1|active|" DllCall("GetTickCount64", "UInt64"), path, "UTF-8-RAW")
         if !GameObserverExitEligible(record, 0) || GameObserverExitEligible(record, 1)
             return false
+        record.State := "LoggingIn", link.State := "LoggingIn"
+        for phase in ["window", "username", "password", "loading"]
+        {
+            if !GameObserverLoginExitEligible(record, 0xC0000005, phase)
+                || GameObserverLoginExitEligible(record, 1, phase)
+                || GameObserverLoginExitEligible(record, 0xC0000135, phase)
+                || GameObserverLoginExitEligible(record, 0, phase) != (phase != "window")
+                return false
+        }
+        if GameObserverLoginExitEligible(record, 0, "launch") || GameObserverExitEligible(record, 0)
+            return false
+        link.State := "Waiting"
+        if GameObserverLoginExitEligible(record, 0, "loading")
+            return false
+        link.State := "LoggingIn"
+        profile.AutoReconnect := false
+        if GameObserverLoginExitEligible(record, 0, "loading")
+            return false
+        profile.AutoReconnect := true
+        FileDelete(path)
+        FileAppend("1|paused|" DllCall("GetTickCount64", "UInt64"), path, "UTF-8-RAW")
+        if GameObserverLoginExitEligible(record, 0, "loading")
+            return false
+        FileDelete(path)
+        FileAppend("1|active|" DllCall("GetTickCount64", "UInt64"), path, "UTF-8-RAW")
+        record.State := "Ready", link.State := "Ready"
         record.RecoveryObserver := link
         if !GameObserverRecoveryAllowed(record)
             return false

@@ -748,6 +748,27 @@ GameObserverExitEligible(record, exitCode)
         && MacroActiveRunAuthorized(record.Link)
 }
 
+; Explicit saved-character Play binds the observer before Ready. Preserve
+; permanent startup failure handling; only a known crash or a normal exit
+; after reaching the game window can receive active-run login recovery.
+GameObserverLoginExitEligible(record, exitCode, phase)
+{
+    return IsObject(record) && record.State = "LoggingIn" && record.RecoveryCause = ""
+        && !record.RestoredPending && IsObject(record.Link) && record.Link.Record == record
+        && record.Link.State = "LoggingIn" && IsObject(RecoveryProfileForRecord(record))
+        && (phase = "window" || phase = "username" || phase = "password" || phase = "loading")
+        && (IsTES3MPCrashExit(exitCode) || (exitCode = 0 && phase != "window"))
+        && MacroActiveRunAuthorized(record.Link)
+}
+
+; Keep the existing exit/mismatch watchdog in charge when a window vanishes
+; between probes. Never infer a crash solely from an absent SDL window.
+GameLoginProcessExited(session)
+{
+    return session.ProcessHandle
+        && DllCall("WaitForSingleObject", "Ptr", session.ProcessHandle, "UInt", 0, "UInt") = 0
+}
+
 GameObserverRecoveryAllowed(record)
 {
     return !IsObject(record.RecoveryObserver)
@@ -1205,6 +1226,12 @@ ClientTick()
             }
             LogLauncherEvent("GAME | EXIT | Process ended | Phase: " Client.Phase " | Exit code: " codeText " | Mode: " IniRead(DataFile, "Launch", "ClientMode", "Bundled"))
             record := Client.SessionRecord
+            if Client.ProcessHandle && GameObserverLoginExitEligible(record, exitCode, Client.Phase)
+            {
+                record.RecoveryCause := "ObserverLoginExit"
+                record.RecoveryObserver := record.Link
+                LogLauncherEvent("GAME | RECOVERY | Active session observer requested recovery during login.")
+            }
             retryCrash := IsObject(record) && Client.ProcessHandle
                 && (record.RecoveryCause != "" || IsTES3MPCrashExit(exitCode))
                 && QueueTrackedGameRecovery(record)
@@ -1280,6 +1307,8 @@ ClientTick()
             }
             else if A_TickCount >= Client.Deadline
             {
+                if GameLoginProcessExited(session)
+                    return
                 EndClientMonitoring("Game window did not appear")
                 MsgBox("TES3MP did not open a game window in time. Check for a TES3MP error window and close the client if it is still running.",
                     "TES3MP Startup Timed Out", "Icon!")
@@ -1292,7 +1321,7 @@ ClientTick()
             ; Give the existing fresh-log checker time to catch that rejection.
             if !Client.HasOwnProp("MismatchWindowGraceUntil") || !Client.MismatchWindowGraceUntil
                 Client.MismatchWindowGraceUntil := A_TickCount + 2000
-            if A_TickCount >= Client.MismatchWindowGraceUntil
+            if A_TickCount >= Client.MismatchWindowGraceUntil && !GameLoginProcessExited(session)
                 EndClientMonitoring("Game window lost")
             return
         }
@@ -1383,6 +1412,10 @@ ClientTick()
     catch Error as err
     {
         if Client != session || !Client.Enabled
+            return
+        ; A real process exit during focus or login input belongs to the
+        ; normal exit watchdog, including its fresh mismatch grace period.
+        if GameLoginProcessExited(session)
             return
         ; If Run() succeeded and a later launch/login step failed, do not leave
         ; the TES3MP process orphaned after recovery monitoring stops.
