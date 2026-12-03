@@ -383,11 +383,11 @@ TrackedGameProcessImage(handle)
 {
     if !handle
         return ""
-    count := 32768, buffer := Buffer(count * 2, 0)
+    count := 32768, imageBuffer := Buffer(count * 2, 0)
     if !DllCall("Kernel32\QueryFullProcessImageNameW", "Ptr", handle, "UInt", 0,
-        "Ptr", buffer.Ptr, "UInt*", &count, "Int")
+        "Ptr", imageBuffer.Ptr, "UInt*", &count, "Int")
         return ""
-    return StrGet(buffer, count, "UTF-16")
+    return StrGet(imageBuffer, count, "UTF-16")
 }
 
 GameJournalIdentityValid(pid, birth)
