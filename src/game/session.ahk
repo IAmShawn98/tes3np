@@ -145,12 +145,21 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
         return
     config := PatchConfigurationPath()
     if !packChecked && ExpansionPackInLoadOrder(config)
-        && TES3MPCheckExpansionBeforeAction(config,
-            ResumeProfileLaunch.Bind(profile, executable, recoveryGeneration, record, macroClaim))
     {
         if recovering
-            record.PreflightUntil := A_TickCount + 120000
-        return
+        {
+            ; Retire the recovery notice before the existing preflight draws.
+            ; The presentation-only flag also suppresses timer re-creation.
+            record.RecoveryNoticeHandedOff := true
+            DisposeGameRecoveryNotice()
+        }
+        if TES3MPCheckExpansionBeforeAction(config,
+            ResumeProfileLaunch.Bind(profile, executable, recoveryGeneration, record, macroClaim))
+        {
+            if recovering
+                record.PreflightUntil := A_TickCount + 120000
+            return
+        }
     }
     previousCritical := Critical("On")
     try
@@ -200,6 +209,8 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
         Client := session
     }
     finally Critical(previousCritical)
+    if recovering
+        DisposeGameRecoveryNotice()
     ResetPendingExpansionPromptForNewLaunch()
     ; Every login gets fresh mismatch evidence. Retain the previous result
     ; only while its own failed-login dialog is available for Copy Info.
@@ -861,6 +872,7 @@ QueueTrackedGameRecovery(record, increment := true)
         record.Attempts += 1
     record.Due := A_TickCount + GameRecoveryBackoff(record.Attempts)
     record.PreflightUntil := 0
+    record.RecoveryNoticeHandedOff := false
     TES3NPRecoveryQueue[record] := record
     SetTrackedGameState(record, "Recovering")
     SetTimer(ClientTick, AppConfig.WatchdogMs)
@@ -878,25 +890,20 @@ CancelQueuedGameRecovery(record)
 }
 
 ; The recovery notice observes the existing queue; it never launches a game.
-; Once Run() has dispatched a process, the normal login progress owns the UI.
+; The existing Expansion Pack check or login progress owns the UI once boot begins.
 GameRecoveryNoticeTarget()
 {
     global Client, TES3NPRecoveryQueue
     if Client.Enabled
-        return Client.Recovering && !Client.PID && IsObject(Client.SessionRecord) ? Client.SessionRecord : 0
+        return 0
     for _, record in TES3NPRecoveryQueue
-        return record
+        return record.HasOwnProp("RecoveryNoticeHandedOff") && record.RecoveryNoticeHandedOff ? 0 : record
     return 0
 }
 
-GameRecoveryNoticeStatus(record, online, now, dispatching := false)
+GameRecoveryNoticeStatus(online)
 {
-    if dispatching
-        return "Starting TES3MP..."
-    if !online
-        return "Waiting for a fresh Online server status..."
-    remaining := Max(0, Ceil((record.Due - now) / 1000))
-    return remaining ? "Retrying in " remaining " sec..." : "Waiting to reconnect..."
+    return online ? "Waiting to reconnect..." : "Waiting for a fresh Online server status..."
 }
 
 RefreshGameRecoveryNotice(*)
@@ -929,8 +936,7 @@ RefreshGameRecoveryNotice(*)
         }
         if failedRecord == record
             return
-        dispatching := Client.Enabled && Client.Recovering && Client.SessionRecord == record
-        UpdateGameRecoveryNotice(record, GameRecoveryNoticeStatus(record, GameRecoveryServerOnline(), A_TickCount, dispatching))
+        UpdateGameRecoveryNotice(record, GameRecoveryNoticeStatus(GameRecoveryServerOnline()))
     }
     catch Error as err
     {
@@ -945,20 +951,15 @@ RefreshGameRecoveryNotice(*)
 
 CancelGameRecoveryNotice(record, *)
 {
-    global Client, TES3NPRecoveryQueue
+    global TES3NPRecoveryQueue
     previous := Critical("On")
     try
     {
-        ; A stale click must not cancel another character or an already
-        ; dispatched process. Do not change any saved Crash Assist setting.
-        if !IsObject(record) || record != GameRecoveryNoticeTarget()
+        ; A stale click must not cancel another character or a session
+        ; already handed to preflight/login. Do not change saved Crash Assist.
+        if !IsObject(record) || record != GameRecoveryNoticeTarget() || !TES3NPRecoveryQueue.Has(record)
             return
-        if TES3NPRecoveryQueue.Has(record)
-            CancelQueuedGameRecovery(record)
-        else if Client.Enabled && Client.Recovering && !Client.PID && Client.SessionRecord == record
-            StopClient()
-        else
-            return
+        CancelQueuedGameRecovery(record)
         LogLauncherEvent("GAME | RECOVERY | Session recovery canceled before relaunch.")
     }
     finally
