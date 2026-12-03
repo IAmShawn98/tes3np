@@ -132,7 +132,7 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
             return
         record.PreflightUntil := 0
         profile := RecoveryProfileForRecord(record)
-        if !IsObject(profile)
+        if !GameObserverRecoveryAllowed(record) || !IsObject(profile)
         {
             CancelQueuedGameRecovery(record)
             return
@@ -161,6 +161,11 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
             return
         if recovering
         {
+            if !GameObserverRecoveryAllowed(record)
+            {
+                CancelQueuedGameRecovery(record)
+                return
+            }
             TES3NPRecoveryQueue.Delete(record)
             record.Profile := profile
             record.CharacterLabel := SubStr(profile.Name, 1, 100)
@@ -349,7 +354,7 @@ NewTrackedGameSession(profile)
         CharacterPortrait: NormalizeCustomPortraitFile(profile.HasOwnProp("PortraitFile") ? profile.PortraitFile : ""),
         Link: 0, State: "LoggingIn", PID: 0, HWND: 0, Handle: 0,
         Birth: 0, Executable: "", RestoredPending: false,
-        AllowRecovery: !!profile.AutoReconnect, RecoveryCause: "", Attempts: 0, Due: 0,
+        AllowRecovery: !!profile.AutoReconnect, RecoveryCause: "", RecoveryObserver: 0, Attempts: 0, Due: 0,
         ReadyAt: 0, NextProbe: 0, PreflightUntil: 0, MaintenanceCloseUntil: 0}
 }
 
@@ -720,6 +725,24 @@ RecoveryProfileForRecord(record)
     return record.AllowRecovery ? FindCrashRecoveryProfile(record.Profile) : 0
 }
 
+; Normal closure is recoverable only for a completed, exact linked session
+; with an opt-in live active observer and a currently allowed saved profile.
+GameObserverExitEligible(record, exitCode)
+{
+    return exitCode = 0 && record.State = "Ready" && record.RecoveryCause = ""
+        && !record.RestoredPending && IsObject(record.Link) && record.Link.Record == record
+        && record.Link.State = "Ready" && IsObject(RecoveryProfileForRecord(record))
+        && MacroActiveRunAuthorized(record.Link)
+}
+
+GameObserverRecoveryAllowed(record)
+{
+    return !IsObject(record.RecoveryObserver)
+        || (record.Link == record.RecoveryObserver && record.Link.Record == record
+            && MacroActiveRunAuthorized(record.Link))
+}
+
+
 GameRecoveryStatusAllowsLaunch(status, seen, now)
 {
     return status = 1 && seen > 0 && now >= seen && now - seen <= 45000
@@ -761,12 +784,14 @@ RequestTrackedGameMaintenanceRestart(link, birth)
             || DllCall("GetProcessId", "Ptr", record.Handle, "UInt") != record.PID
             || !record.HWND || FindGameWindow(record.PID) != record.HWND
             || DllCall("IsHungAppWindow", "Ptr", record.HWND)
+            || (MacroActiveRunOptedIn(link) && !MacroActiveRunAuthorized(link))
             return false
         ; WM_CLOSE is a graceful request, not TerminateProcess. A rejected
         ; or unanswered close expires; a later ordinary exit stays ordinary.
         if !DllCall("PostMessageW", "Ptr", record.HWND, "UInt", 0x0010, "Ptr", 0, "Ptr", 0, "Int")
             return false
         record.RecoveryCause := "Maintenance"
+        record.RecoveryObserver := MacroActiveRunOptedIn(link) ? link : 0
         record.MaintenanceCloseUntil := A_TickCount + 15000
         SetTrackedGameState(record, "Recovering")
         LogLauncherEvent("GAME | RECOVERY | Graceful maintenance restart requested for associated game.")
@@ -822,7 +847,7 @@ QueueTrackedGameRecovery(record, increment := true)
     global TES3NPRecoveryQueue, AppConfig
     record.Handle := 0, record.PID := 0, record.HWND := 0, record.Birth := 0
     record.MaintenanceCloseUntil := 0
-    if !IsObject(RecoveryProfileForRecord(record))
+    if !GameObserverRecoveryAllowed(record) || !IsObject(RecoveryProfileForRecord(record))
     {
         SetTrackedGameState(record, "Ended")
         return false
@@ -872,6 +897,7 @@ CheckTES3MPCrashRecovery()
                         ; No forced shutdown or repeated close within this
                         ; transaction. Resume the existing lifetime.
                         record.RecoveryCause := ""
+                        record.RecoveryObserver := 0
                         record.MaintenanceCloseUntil := 0
                         SetTrackedGameState(record, "Ready")
                         LogLauncherEvent("GAME | RECOVERY | Maintenance close timed out; game left running.")
@@ -908,6 +934,12 @@ CheckTES3MPCrashRecovery()
             }
             exitCode := ReadTES3MPExitCode(handle)
             TES3NPCrashRecovery.Delete(handle)
+            if GameObserverExitEligible(record, exitCode)
+            {
+                record.RecoveryCause := "ObserverExit"
+                record.RecoveryObserver := record.Link
+                LogLauncherEvent("GAME | RECOVERY | Active session observer requested recovery after game closure.")
+            }
             if !record.RestoredPending && (record.RecoveryCause != "" || IsTES3MPCrashExit(exitCode)) && record.AllowRecovery
                 QueueTrackedGameRecovery(record)
             else
@@ -917,7 +949,7 @@ CheckTES3MPCrashRecovery()
         }
         expired := []
         for _, record in TES3NPRecoveryQueue
-            if !IsObject(RecoveryProfileForRecord(record))
+            if !GameObserverRecoveryAllowed(record) || !IsObject(RecoveryProfileForRecord(record))
                 expired.Push(record)
         for record in expired
             CancelQueuedGameRecovery(record)
@@ -996,15 +1028,32 @@ ClientTick()
                 StopClient()
                 return
             }
-            if Client.Recovering && !IsObject(RecoveryProfileForRecord(Client.SessionRecord))
+            if Client.Recovering && (!GameObserverRecoveryAllowed(Client.SessionRecord)
+                || !IsObject(RecoveryProfileForRecord(Client.SessionRecord)))
             {
                 StopClient()
                 return
             }
             if IsObject(Client.Profile)
                 Client.AutoMaximize := PrepareGameWindowMode()
-            Run('"' Client.Executable '" --connect=' AppConfig.Server, workingDirectory, , &pid)
-            Client.PID := pid
+            ; Recheck consent after window-mode preparation, immediately before
+            ; dispatch. Serialize the check with host Stop/detach actions.
+            ; Once a process has been launched, normal login may finish.
+            previous := Critical("On")
+            try
+            {
+                if Client != session || !Client.Enabled
+                    return
+                if Client.Recovering && (!GameObserverRecoveryAllowed(Client.SessionRecord)
+                    || !IsObject(RecoveryProfileForRecord(Client.SessionRecord)))
+                {
+                    StopClient()
+                    return
+                }
+                Run('"' Client.Executable '" --connect=' AppConfig.Server, workingDirectory, , &pid)
+                Client.PID := pid
+            }
+            finally Critical(previous)
             ; Keep a handle for the lifetime of the launched process, including
             ; after the login controller has stopped watching it.
             handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", pid, "Ptr")
@@ -1179,6 +1228,7 @@ ClientTick()
                 record.ReadyAt := A_TickCount
                 record.NextProbe := A_TickCount
                 record.Executable := TrackedGameProcessImage(Client.ProcessHandle)
+                record.RecoveryObserver := 0
                 record.RestoredPending := false
                 TES3NPCrashRecovery[Client.ProcessHandle] := record
                 ; This is the existing configured LoadDelay, not a server

@@ -2779,6 +2779,20 @@ expect(
     and 'CheckNativeMacroMaintenanceProtocol()' in launcher_smoke_tests,
 )
 expect(
+    "Active direct observers opt in to normal-exit recovery with revocable live intent",
+    'ActiveRunRecoveryProtocol' in macro_menu_ui
+    and '--tes3np-active-run-v1' in macro_menu_ui
+    and 'MacroActiveRunLeaseValid(raw, DllCall("GetTickCount64", "UInt64"))' in macro_menu_ui
+    and 'now - stamp <= 5000' in macro_menu_ui
+    and 'GameObserverExitEligible(record, exitCode)' in session
+    and 'exitCode = 0 && record.State = "Ready" && record.RecoveryCause = ""' in session
+    and 'record.RecoveryObserver := record.Link' in session
+    and 'record.Link == record.RecoveryObserver && record.Link.Record == record' in session
+    and 'if !GameObserverRecoveryAllowed(record) || !IsObject(RecoveryProfileForRecord(record))' in session
+    and 'Client.Recovering && (!GameObserverRecoveryAllowed(Client.SessionRecord)' in session
+    and 'CheckActiveRunRecoveryProtocol()' in launcher_smoke_tests,
+)
+expect(
     "Macro overlays preserve the last matching view, paint replacements before retirement and track game movements",
     'link.OverlayViewKey = cacheKey' in macro_menu_ui
     and 'InitialView' in macro_menu_ui

@@ -671,7 +671,7 @@ CheckMacroRegressionFixtures()
         ExitApp(253)
     if !CheckNativeMacroOverlayProtocol()
         ExitApp(254)
-    if !CheckNativeMacroMaintenanceProtocol()
+    if !CheckNativeMacroMaintenanceProtocol() || !CheckActiveRunRecoveryProtocol()
         ExitApp(255)
 }
 
@@ -6172,6 +6172,77 @@ CheckNativeMacroOverlayProtocol()
         try DirDelete(folder, true)
 }
 
+
+CheckActiveRunRecoveryProtocol()
+{
+    if !MacroActiveRunLeaseValid("1|active|100", 100)
+        || !MacroActiveRunLeaseValid("1|active|100", 5100)
+        || MacroActiveRunLeaseValid("1|active|100", 5101)
+        || MacroActiveRunLeaseValid("1|active|100", 99)
+        || MacroActiveRunLeaseValid("1|paused|100", 100)
+        || MacroActiveRunLeaseValid("1|active|0", 100)
+        || MacroActiveRunLeaseValid("1|active|100|extra", 100)
+        || MacroActiveRunLeaseValid("", 100)
+        return false
+    record := NewTrackedGameSession(NewCharacterProfile())
+    record.State := "Ready"
+    if !GameObserverRecoveryAllowed(record) || GameObserverExitEligible(record, 0)
+        return false
+    link := {ActiveRunRecovery: true, ContinuousAttach: true, IdleOnly: false,
+        State: "Ready", Record: record, Handle: 0}
+    record.Link := link, record.RecoveryObserver := link
+    if !MacroActiveRunOptedIn(link) || MacroActiveRunAuthorized(link)
+        || GameObserverRecoveryAllowed(record) || GameObserverExitEligible(record, 0)
+        return false
+    link.ActiveRunRecovery := false
+    if MacroActiveRunOptedIn(link)
+        return false
+    record.RecoveryObserver := 0
+    return GameObserverRecoveryAllowed(record) && CheckActiveRunRecoveryLeaseFixture()
+}
+
+CheckActiveRunRecoveryLeaseFixture()
+{
+    global Profiles
+    previousProfiles := Profiles
+    folder := A_Temp "\tes3np-active-run-check-" NewLauncherFileId()
+    try
+    {
+        DirCreate(folder)
+        profile := NewCharacterProfile(), profile.Name := "Observer fixture", profile.AutoReconnect := true
+        Profiles := [profile]
+        record := NewTrackedGameSession(profile)
+        record.State := "Ready"
+        link := {ActiveRunRecovery: true, ContinuousAttach: true, IdleOnly: false,
+            State: "Ready", Record: record, Handle: DllCall("GetCurrentProcess", "Ptr"), Folder: folder}
+        record.Link := link
+        path := folder "\active-run.txt"
+        if GameObserverExitEligible(record, 0)
+            return false
+        FileAppend("1|active|" DllCall("GetTickCount64", "UInt64"), path, "UTF-8-RAW")
+        if !GameObserverExitEligible(record, 0) || GameObserverExitEligible(record, 1)
+            return false
+        record.RecoveryObserver := link
+        if !GameObserverRecoveryAllowed(record)
+            return false
+        link.State := "Stopping"
+        if GameObserverRecoveryAllowed(record)
+            return false
+        link.State := "Ready"
+        record.Link := 0
+        if GameObserverRecoveryAllowed(record)
+            return false
+        record.Link := link
+        FileDelete(path)
+        FileAppend("1|paused|" DllCall("GetTickCount64", "UInt64"), path, "UTF-8-RAW")
+        return !GameObserverRecoveryAllowed(record) && !GameObserverExitEligible(record, 0)
+    }
+    finally
+    {
+        Profiles := previousProfiles
+        try DirDelete(folder, true)
+    }
+}
 
 CheckNativeMacroMaintenanceProtocol()
 {

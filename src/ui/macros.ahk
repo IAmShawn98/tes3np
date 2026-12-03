@@ -1717,7 +1717,9 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
         link := {Folder: folder, Handle: 0, Serial: 1, State: "Waiting", Record: 0, LastPayload: "",
             PanelSpec: panelSpec, PanelSerial: 0, IdleOnly: panelOnly, Overlay: 0,
             ContinuousAttach: !panelOnly && IsObject(existingSpec) && existingSpec.Enabled && existingSpec.Mode = "direct",
-            FollowCharacter: ""}
+            FollowCharacter: "", ActiveRunRecovery: !panelOnly && IsObject(panelSpec)
+                && panelSpec.HasOwnProp("ActiveRunRecovery") && panelSpec.ActiveRunRecovery
+                && IsObject(existingSpec) && existingSpec.Enabled && existingSpec.Mode = "direct"}
         if panelOnly
             link.State := "Stopped"
         existingArg := ""
@@ -1756,7 +1758,8 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
                     (panelSpec.ListEditor.RouteTiming ? " --tes3np-list-route-timing-v1" : "")
                     (panelSpec.ListEditor.RouteSubset ? " --tes3np-list-route-subset-v1" : "") " --tes3np-list-editor-v2")
                 : " --tes3np-list-editor-v1") : ""
-        Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg panelOnlyArg existingArg overlayArg maintenanceArg listArg, directory, , &pid)
+        activeRunArg := link.ActiveRunRecovery ? " --tes3np-active-run-v1" : ""
+        Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg panelOnlyArg existingArg overlayArg maintenanceArg listArg activeRunArg, directory, , &pid)
         link.Handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", pid, "Ptr")
         if !link.Handle
             throw Error("Macro session process tracking unavailable")
@@ -2004,7 +2007,8 @@ DisposeMacroSessionLink(link)
     link.Handle := 0
     CloseNativeMacroPanelForLink(link)
     for name in ["state.txt", "state.tmp", "request.txt", "request.tmp",
-        "panel-view.ini", "panel-view.tmp", "panel-command.ini", "panel-command.tmp", "overlay-view.ini", "overlay-view.tmp"]
+        "panel-view.ini", "panel-view.tmp", "panel-command.ini", "panel-command.tmp", "overlay-view.ini", "overlay-view.tmp",
+        "active-run.txt", "active-run.tmp"]
         try FileDelete(link.Folder "\" name)
     try DirDelete(link.Folder)
 }
@@ -2165,6 +2169,42 @@ CleanupMacroSessionLinks()
     for _, link in MacroSessionLinks
         DisposeMacroSessionLink(link)
     MacroSessionLinks.Clear()
+}
+
+
+; A direct observer may explicitly request recovery of its existing character
+; while its own run is active. The short lease is scoped to its private
+; session directory and live process; absent/malformed/paused is not consent.
+MacroActiveRunOptedIn(link)
+{
+    return IsObject(link) && link.HasOwnProp("ActiveRunRecovery") && link.ActiveRunRecovery
+        && DirectMacroSessionEnabled(link)
+}
+
+MacroActiveRunLeaseValid(raw, now)
+{
+    if !RegExMatch(raw, "^1\|active\|([1-9][0-9]{0,18})\z", &match)
+        return false
+    stamp := match[1] + 0
+    return now >= stamp && now - stamp <= 5000
+}
+
+MacroActiveRunAuthorized(link)
+{
+    if !MacroActiveRunOptedIn(link) || link.State = "Stopping" || link.State = "Stopped"
+        || !MacroSessionLinkAlive(link)
+        return false
+    try
+    {
+        path := link.Folder "\active-run.txt"
+        attributes := FileExist(path)
+        if !attributes || RegExMatch(attributes, "[DL]") || FileGetSize(path) > 80
+            return false
+        raw := FileRead(path, "UTF-8")
+        return MacroActiveRunLeaseValid(raw, DllCall("GetTickCount64", "UInt64"))
+    }
+    catch
+        return false
 }
 
 
@@ -2833,11 +2873,16 @@ ReadNativeMacroPanelSpec(folder)
         maintenance := IniRead(folder "\macro.ini", "Macro", "MaintenanceRestartProtocol", "")
         if maintenance != "" && (maintenance != "1" || IniRead(folder "\macro.ini", "Macro", "SessionProtocol", "") != "1")
             return 0
+        activeRun := IniRead(folder "\macro.ini", "Macro", "ActiveRunRecoveryProtocol", "")
+        if activeRun != "" && (activeRun != "1" || maintenance != "1"
+            || IniRead(folder "\macro.ini", "Macro", "ExistingSessionProtocol", "") != "1"
+            || IniRead(path, "ExistingSession", "Mode", "prompt") != "direct")
+            return 0
         return {Fields: fields, ExtraAction: extra, Intro: intro, FieldsHeading: fieldsHeading,
             WindowTitle: windowTitle, WindowHeading: windowHeading, WindowWidth: windowWidth + 0,
             MinHeight: minHeight, ButtonLayout: buttonLayout, ButtonWidth: buttonWidth + 0, ButtonHeight: buttonHeight + 0,
             Actions: actionSpec.Items, LegacyActions: actionSpec.Legacy, BodySpec: bodySpec, OverlaySpec: overlaySpec,
-            MaintenanceRestart: maintenance = "1", ListEditor: listEditor}
+            MaintenanceRestart: maintenance = "1", ActiveRunRecovery: activeRun = "1", ListEditor: listEditor}
     }
     catch
         return 0
