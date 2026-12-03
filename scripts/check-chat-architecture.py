@@ -2785,7 +2785,11 @@ expect(
     and 'MacroActiveRunLeaseValid(raw, DllCall("GetTickCount64", "UInt64"))' in macro_menu_ui
     and 'now - stamp <= 5000' in macro_menu_ui
     and 'GameObserverExitEligible(record, exitCode)' in session
-    and 'exitCode = 0 && record.State = "Ready" && record.RecoveryCause = ""' in session
+    and '(exitCode = 0 || IsTES3MPConsoleCloseExit(exitCode)) && record.State = "Ready" && record.RecoveryCause = ""' in session
+    and 'return exitCode = 0xC000013A' in session
+    and 'IsTES3MPCrashExit(exitCode) || IsTES3MPConsoleCloseExit(exitCode)' in session
+    and '!GameObserverLoginExitEligible(record, 0xC000013A, phase)' in launcher_smoke_tests
+    and 'IsTES3MPCrashExit(0xC000013A)' in launcher_smoke_tests
     and 'record.RecoveryObserver := record.Link' in session
     and 'record.Link == record.RecoveryObserver && record.Link.Record == record' in session
     and 'if !GameObserverRecoveryAllowed(record) || !IsObject(RecoveryProfileForRecord(record))' in session

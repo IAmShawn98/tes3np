@@ -6296,30 +6296,33 @@ CheckActiveRunRecoveryLeaseFixture()
         if GameObserverExitEligible(record, 0)
             return false
         FileAppend("1|active|" DllCall("GetTickCount64", "UInt64"), path, "UTF-8-RAW")
-        if !GameObserverExitEligible(record, 0) || GameObserverExitEligible(record, 1)
+        if !GameObserverExitEligible(record, 0) || !GameObserverExitEligible(record, 0xC000013A)
+            || GameObserverExitEligible(record, 1) || IsTES3MPCrashExit(0xC000013A)
             return false
         record.State := "LoggingIn", link.State := "LoggingIn"
         for phase in ["window", "username", "password", "loading"]
         {
             if !GameObserverLoginExitEligible(record, 0xC0000005, phase)
+                || !GameObserverLoginExitEligible(record, 0xC000013A, phase)
                 || GameObserverLoginExitEligible(record, 1, phase)
                 || GameObserverLoginExitEligible(record, 0xC0000135, phase)
                 || GameObserverLoginExitEligible(record, 0, phase) != (phase != "window")
                 return false
         }
-        if GameObserverLoginExitEligible(record, 0, "launch") || GameObserverExitEligible(record, 0)
+        if GameObserverLoginExitEligible(record, 0, "launch") || GameObserverLoginExitEligible(record, 0xC000013A, "launch")
+            || GameObserverExitEligible(record, 0)
             return false
         link.State := "Waiting"
-        if GameObserverLoginExitEligible(record, 0, "loading")
+        if GameObserverLoginExitEligible(record, 0, "loading") || GameObserverLoginExitEligible(record, 0xC000013A, "loading")
             return false
         link.State := "LoggingIn"
         profile.AutoReconnect := false
-        if GameObserverLoginExitEligible(record, 0, "loading")
+        if GameObserverLoginExitEligible(record, 0, "loading") || GameObserverLoginExitEligible(record, 0xC000013A, "loading")
             return false
         profile.AutoReconnect := true
         FileDelete(path)
         FileAppend("1|paused|" DllCall("GetTickCount64", "UInt64"), path, "UTF-8-RAW")
-        if GameObserverLoginExitEligible(record, 0, "loading")
+        if GameObserverLoginExitEligible(record, 0, "loading") || GameObserverLoginExitEligible(record, 0xC000013A, "loading")
             return false
         FileDelete(path)
         FileAppend("1|active|" DllCall("GetTickCount64", "UInt64"), path, "UTF-8-RAW")
@@ -6338,6 +6341,7 @@ CheckActiveRunRecoveryLeaseFixture()
         FileDelete(path)
         FileAppend("1|paused|" DllCall("GetTickCount64", "UInt64"), path, "UTF-8-RAW")
         return !GameObserverRecoveryAllowed(record) && !GameObserverExitEligible(record, 0)
+            && !GameObserverExitEligible(record, 0xC000013A)
     }
     finally
     {

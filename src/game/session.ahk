@@ -738,26 +738,33 @@ RecoveryProfileForRecord(record)
     return record.AllowRecovery ? FindCrashRecoveryProfile(record.Profile) : 0
 }
 
-; Normal closure is recoverable only for a completed, exact linked session
-; with an opt-in live active observer and a currently allowed saved profile.
+; Console closure is distinct from a Windows crash. Only explicit live
+; observer intent can authorize retrying this interruption status.
+IsTES3MPConsoleCloseExit(exitCode)
+{
+    return exitCode = 0xC000013A
+}
+
+; Ordinary window/console closure is recoverable only for an exact linked
+; session with an opt-in live active observer and an allowed saved profile.
 GameObserverExitEligible(record, exitCode)
 {
-    return exitCode = 0 && record.State = "Ready" && record.RecoveryCause = ""
+    return (exitCode = 0 || IsTES3MPConsoleCloseExit(exitCode)) && record.State = "Ready" && record.RecoveryCause = ""
         && !record.RestoredPending && IsObject(record.Link) && record.Link.Record == record
         && record.Link.State = "Ready" && IsObject(RecoveryProfileForRecord(record))
         && MacroActiveRunAuthorized(record.Link)
 }
 
 ; Explicit saved-character Play binds the observer before Ready. Preserve
-; permanent startup failure handling; only a known crash or a normal exit
-; after reaching the game window can receive active-run login recovery.
+; permanent startup failure handling; an explicit console interruption may
+; occur before the SDL window, while an ordinary zero exit still requires it.
 GameObserverLoginExitEligible(record, exitCode, phase)
 {
     return IsObject(record) && record.State = "LoggingIn" && record.RecoveryCause = ""
         && !record.RestoredPending && IsObject(record.Link) && record.Link.Record == record
         && record.Link.State = "LoggingIn" && IsObject(RecoveryProfileForRecord(record))
         && (phase = "window" || phase = "username" || phase = "password" || phase = "loading")
-        && (IsTES3MPCrashExit(exitCode) || (exitCode = 0 && phase != "window"))
+        && (IsTES3MPCrashExit(exitCode) || IsTES3MPConsoleCloseExit(exitCode) || (exitCode = 0 && phase != "window"))
         && MacroActiveRunAuthorized(record.Link)
 }
 
@@ -1050,6 +1057,8 @@ CheckTES3MPCrashRecovery()
                 continue
             }
             exitCode := ReadTES3MPExitCode(handle)
+            LogLauncherEvent("GAME | EXIT | Tracked process ended | Phase: " record.State " | Exit code: "
+                (exitCode = -1 ? "unavailable" : Format("0x{:08X}", exitCode)))
             TES3NPCrashRecovery.Delete(handle)
             if GameObserverExitEligible(record, exitCode)
             {
