@@ -101,7 +101,7 @@ echo ========================================
 echo.
 echo tes3np.exe and its bundled TES3MP client are ready in this folder.
 echo.
-pause
+if /i not "%~1"=="/noninteractive" pause
 exit /b 0
 
 :failed
@@ -118,7 +118,7 @@ echo Close running tes3np / Chat Host windows before reinstalling into
 echo the source folder. Do not mistake the older root tes3np.exe for
 echo the newly compiled candidate.
 echo.
-echo Read the error above, then press any key.
+echo Read the error above.
 echo.
-pause
+if /i not "%~1"=="/noninteractive" pause
 exit /b 1

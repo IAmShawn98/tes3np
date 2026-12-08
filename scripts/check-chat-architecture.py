@@ -2743,7 +2743,7 @@ expect(
     and 'if action = "save" || action = "button"' in macro_menu_ui
     and 'CheckNativeMacroCustomActions()' in launcher_smoke_tests
     and 'CheckNativeMacroListProtocol()' in launcher_smoke_tests
-    and 'if !CheckNativeMacroListWindow()' in launcher_smoke_tests
+    and 'RunMenuSmokeCase("Ordered list geometry and actions", () => CheckNativeMacroListWindow(),' in launcher_smoke_tests
     and 'ReadNativeMacroListEditorSpec(path, actionSpec.Items)' in macro_menu_ui
     and 'ParseNativeMacroListSnapshot(FileRead(path), spec, link.PanelSerial)' in macro_menu_ui
     and 'comctl32\\MakeDragList' in macro_menu_ui
@@ -3245,6 +3245,46 @@ list_data_probe = section_between(launcher_smoke_tests, "\nCheckNativeMacroListP
 list_window_probe = section_between(launcher_smoke_tests, "\nCheckNativeMacroListWindow()\n{", "\nCheckNativeMacroCustomActions()")
 macro_data_dispatch = section_between(launcher_smoke_tests, "\nCheckMacroRegressionFixtures()\n{", "\nCheckCrashRecoveryProfiles()")
 native_menu_dispatch = section_between(launcher_smoke_tests, "\nCheckOwnedMenuScaling()\n{", "\nNativeInterfaceFontHeight(")
+expect(
+    "Native smoke runner groups hidden fixtures before real desktop presentation without dropping checks",
+    in_order(native_menu_dispatch, 'LauncherGui.Show("Hide x" ox',
+             'PHASE | Hidden native controls and memory rendering',
+             'CheckLauncherFaceReuse()', 'CheckCharacterBookFaceReuse()', 'CheckPlayTogetherInfoCardFit()',
+             'CheckInterfaceTextAccessibility()', 'CheckLiveControlPresentation()',
+             'CheckNativePanelPresentationChanges()', 'CheckUpdateNoteCallbackLifetime()',
+             'CheckNativeMacroListWindow()', 'Hidden menu fixture phase exposed the placement windows.',
+             'PHASE | Native window geometry', 'LauncherGui.Show("NA")', 'child.Show("NA")',
+             'PHASE | Real desktop and modal regression', 'CheckLauncherMapShell()',
+             'CheckDisplaySettingsAndReleaseNotes()', 'LauncherGui.Hide()', 'CheckNativeListV2Window()')
+    and 'if !action.Call()' in launcher_smoke_tests
+    and 'throw Error(failure)' in launcher_smoke_tests
+    and 'throw err' in launcher_smoke_tests
+    and in_order(section_between(launcher_smoke_tests, "\nCheckDisplaySettingsAndReleaseNotes()\n{", "\nCheckUpdatePreviewMetadataLayout("),
+                 'CheckDestroyedInterfaceUpdateTarget()', 'CheckPreparedNativePromptPresentation()',
+                 'CheckLauncherRestorePresentation()', 'CheckExtremeDisplayFrameCoverage()'),
+)
+expect(
+    "Compiled launcher and chat desktop regression tests run together before verified packaging",
+    in_order(windows_build, "Step 'Publishing Game Chat'", "'--check-restart-notices'",
+             "'--check-server-status'", "'--check-map-policy'", "Step 'Desktop regression phase:",
+             "'Compiled menu smoke test'", "'--check-chat-owner-visibility'", "'--check-chat-placement'",
+             "Step 'Desktop regression phase completed.'", "Step 'Packaging standalone executable'",
+             "Step 'Validating final downloadable Windows ZIP'")
+    and 'throw "Compiled menu smoke test failed with code $menuCode."' in windows_build
+    and "Save-RegressionReport" in windows_build
+    and "regression-summary.txt" in windows_build
+    and "PROCESS | $Label | $result | $elapsed ms" in windows_build,
+)
+local_development_build = (ROOT / "scripts" / "build-local-development.ps1").read_text(encoding="utf-8-sig")
+local_build_batch = (ROOT / "Build tes3np.bat").read_text(encoding="utf-8-sig")
+expect(
+    "Automated development builds do not pause on success or failure and still enforce install verification",
+    'call "Build tes3np.bat" /noninteractive' in local_development_build
+    and local_build_batch.count('if /i not "%~1"=="/noninteractive" pause') == 2
+    and in_order(local_development_build, 'call "Build tes3np.bat" /noninteractive',
+                 "if ($LASTEXITCODE -ne 0)", "python scripts/check-windows-package.py",
+                 "PASS: Fresh canonical launcher installation verified.", "if (!$NoLaunch)"),
+)
 expect(
     "Ordered list data checks stay resource-free; themed editor smoke runs after resource initialization",
     'CheckNativeMacroListProtocol()' in macro_data_dispatch

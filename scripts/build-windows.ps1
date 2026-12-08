@@ -1,6 +1,13 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
+# Local build diagnostics contain only fixed test labels, outcomes and timings.
+# They are never copied into the distribution or uploaded.
+$script:RegressionResults = [System.Collections.Generic.List[string]]::new()
+$buildStarted = [DateTime]::UtcNow.ToString('o')
+$buildCompleted = $false
+$menuReceipt = $null
+
 function Step([string]$Message) { Write-Host "BUILD CHECKPOINT | $Message" }
 
 # Use .NET hashing so archive verification works even when Get-FileHash is unavailable.
@@ -33,11 +40,15 @@ function Invoke-BuildProcess(
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    $process = [Diagnostics.Process]::Start($start)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $process = $null
+    $result = 'FAILED'
     try {
+        $process = [Diagnostics.Process]::Start($start)
         $output = $process.StandardOutput.ReadToEndAsync()
         $errors = $process.StandardError.ReadToEndAsync()
         if (!$process.WaitForExit($TimeoutMs)) {
+            $result = 'TIMEOUT'
             try { $process.Kill() } catch {}
             throw "$Label timed out after $TimeoutMs ms."
         }
@@ -49,10 +60,36 @@ function Invoke-BuildProcess(
             if ($output.Result) { Write-Host $output.Result }
             if ($errors.Result) { Write-Host $errors.Result }
         }
+        $result = if ($exitCode -eq 0) { 'PASS' } else { "FAIL (exit $exitCode)" }
         Step "$Label exited with code $exitCode"
         return $exitCode
     } finally {
-        $process.Dispose()
+        $timer.Stop()
+        $elapsed = $timer.ElapsedMilliseconds
+        $entry = "PROCESS | $Label | $result | $elapsed ms"
+        $script:RegressionResults.Add($entry)
+        Write-Host $entry
+        if ($null -ne $process) { $process.Dispose() }
+    }
+}
+
+function Save-RegressionReport {
+    # Keep the last report even when a required gate fails. Do not include
+    # arbitrary process output, desktop content, machine paths or diagnostics.
+    try {
+        $reportFolder = Join-Path $projectRoot 'build'
+        $null = New-Item -ItemType Directory -Path $reportFolder -Force
+        $status = if ($buildCompleted) { 'PASS' } else { 'FAILED OR INCOMPLETE' }
+        $lines = @("Build started UTC: $buildStarted", "Distribution build: $status")
+        $lines += @($script:RegressionResults.ToArray())
+        if ($menuReceipt -and (Test-Path -LiteralPath $menuReceipt -PathType Leaf)) {
+            $lines += @(Get-Content -LiteralPath $menuReceipt -Encoding UTF8 |
+                Where-Object { $_ -match '^(PHASE \| [A-Za-z0-9 /-]+|TEST \| [A-Za-z0-9 /-]+ \| (START|(?:PASS|FAIL) \| [0-9]+ ms))$' })
+        }
+        Set-Content -LiteralPath (Join-Path $reportFolder 'regression-summary.txt') -Value $lines -Encoding UTF8
+        Step 'Local regression timing report: build/regression-summary.txt'
+    } catch {
+        Write-Warning 'Could not save the optional local regression timing report.'
     }
 }
 
@@ -499,13 +536,9 @@ try {
     }
     # Execute a disposable no-op script through the actual packaged runtime,
     # not merely Ahk2Exe, before accepting the Windows package.
-    $runtimeSmoke = Start-Process -FilePath $macroRuntime -ArgumentList ('"' + $smokeSource + '"') -PassThru
-    if (!$runtimeSmoke.WaitForExit(15000)) {
-        try { $runtimeSmoke.Kill() } catch {}
-        throw 'Packaged AutoHotkey macro interpreter smoke test timed out.'
-    }
-    if ($runtimeSmoke.ExitCode -ne 0) {
-        throw "Packaged AutoHotkey macro interpreter smoke test failed: $($runtimeSmoke.ExitCode)"
+    $runtimeCode = Invoke-BuildProcess $macroRuntime ('"' + $smokeSource + '"') 'Packaged AutoHotkey macro interpreter smoke test' 15000
+    if ($runtimeCode -ne 0) {
+        throw "Packaged AutoHotkey macro interpreter smoke test failed: $runtimeCode"
     }
     $ahkLicenseFolder = Join-Path $package 'licenses\AutoHotkey'
     $null = New-Item -ItemType Directory -Path $ahkLicenseFolder -Force
@@ -597,33 +630,22 @@ RunLauncherChecks(A_Args)
     $arguments = '/in "' + $source + '" /out "' + $executable + '" /icon "' + (Join-Path $projectRoot 'assets\icons\tes3np.ico') + '" /base "' + $base + '" /compress 0 /silent verbose'
     $compileCode = Invoke-BuildProcess $compiler $arguments 'Current branch tes3np compilation' 120000
     if ($compileCode -ne 0 -or !(Test-Path $executable)) { throw 'Launcher compilation failed.' }
-    Step 'Starting compiled launcher --check (30 second timeout)'
     $macroCheckReceipt = Join-Path $buildRoot 'compiled-macro-check.txt'
     $checkArguments = '--check "' + $macroCheckReceipt + '"'
-    $check = Start-Process $executable -ArgumentList $checkArguments -PassThru
-    if (!$check.WaitForExit(30000)) { try { $check.Kill() } catch {}; throw 'Compiled launcher validation timed out after 30 seconds.' }
-    Step "Compiled launcher --check exited with code $($check.ExitCode)"
-    if ($check.ExitCode -ne 0) {
+    $checkCode = Invoke-BuildProcess $executable $checkArguments 'Compiled launcher --check' 30000
+    if ($checkCode -ne 0) {
         if (Test-Path -LiteralPath $macroCheckReceipt -PathType Leaf) {
             Write-Host (Get-Content -LiteralPath $macroCheckReceipt -Raw -Encoding UTF8)
         }
-        $detail = $launcherCheckNames[[int]$check.ExitCode]
+        $detail = $launcherCheckNames[[int]$checkCode]
         if (!$detail) { $detail = 'Unknown check' }
-        throw "Compiled launcher validation failed: $detail (exit $($check.ExitCode))."
+        throw "Compiled launcher validation failed: $detail (exit $checkCode)."
     }
     # The --check smoke test exits before FileInstall runs. Exercise extraction
     # separately to ensure runtime workers/artwork exist and no patch payload is embedded.
     Step 'Validating standalone runtime resource extraction'
-    $extract = Start-Process $executable -ArgumentList '--check-resources' -PassThru
-    try {
-        if (!$extract.WaitForExit(30000)) {
-            try { $extract.Kill() } catch {}
-            throw 'Embedded resource extraction timed out after 30 seconds.'
-        }
-        if ($extract.ExitCode -ne 0) { throw "Embedded resource extraction failed with code $($extract.ExitCode)." }
-    } finally {
-        $extract.Dispose()
-    }
+    $extractCode = Invoke-BuildProcess $executable '--check-resources' 'Embedded resource extraction' 30000
+    if ($extractCode -ne 0) { throw "Embedded resource extraction failed with code $extractCode." }
     # Verify this executable's unique version; do not overwrite/delete the
     # resource folder that an older, still-running launcher may be using.
     $resourceRoot = Join-Path (Join-Path $env:APPDATA 'tes3np\resources') $resourceIdentity
@@ -704,16 +726,6 @@ RunLauncherChecks(A_Args)
         throw 'Patch payload was embedded into the launcher instead of kept separate.'
     }
     Step 'Verified no Expansion Pack or markerless client was embedded in launcher resources'
-    $menuReceipt = Join-Path $buildRoot 'menu-smoke-failure.txt'
-    $menuArguments = '--check-owned-menu-scaling "' + $menuReceipt + '"'
-    $menuCode = Invoke-BuildProcess $executable $menuArguments 'Compiled menu smoke test' 30000 `
-        -WorkingDirectory $package -ShowOutput
-    if ($menuCode -ne 0) {
-        if (Test-Path -LiteralPath $menuReceipt -PathType Leaf) {
-            Write-Host (Get-Content -LiteralPath $menuReceipt -Raw -Encoding UTF8)
-        }
-        throw "Compiled menu smoke test failed with code $menuCode."
-    }
     # Package the pinned official non-VR runtime so startup can run offline.
     Step 'Using prechecked official TES3MP 0.8.1 Win64 release archive'
     if (!$reuseTes3mp) {
@@ -826,15 +838,30 @@ Bethesda Morrowind game data is not bundled and must be supplied by users.
     if ((Invoke-BuildProcess (Join-Path $hostOutput 'tes3np.ChatHost.exe') '--check-server-status' 'Server status classification and fallback smoke test' 30000) -ne 0) {
         throw 'Server status classification or fallback smoke test failed.'
     }
+    if ((Invoke-BuildProcess (Join-Path $hostOutput 'tes3np.ChatHost.exe') '--check-map-policy' 'Public map navigation policy smoke test' 30000) -ne 0) {
+        throw 'Public map navigation policy smoke test failed.'
+    }
+    # Run the desktop-dependent launcher and Chat Host checks together after
+    # compilation and logic validation. Preserve their actual visible windows,
+    # z-order, foreground and pixel assertions rather than hiding the desktop.
+    Step 'Desktop regression phase: temporary test windows may appear; avoid interacting with them.'
+    $menuReceipt = Join-Path $buildRoot 'menu-smoke-failure.txt'
+    $menuArguments = '--check-owned-menu-scaling "' + $menuReceipt + '"'
+    $menuCode = Invoke-BuildProcess $executable $menuArguments 'Compiled menu smoke test' 30000 `
+        -WorkingDirectory $package -ShowOutput
+    if ($menuCode -ne 0) {
+        if (Test-Path -LiteralPath $menuReceipt -PathType Leaf) {
+            Write-Host (Get-Content -LiteralPath $menuReceipt -Raw -Encoding UTF8)
+        }
+        throw "Compiled menu smoke test failed with code $menuCode."
+    }
     if ((Invoke-BuildProcess (Join-Path $hostOutput 'tes3np.ChatHost.exe') '--check-chat-owner-visibility' 'Game Chat native owner visibility smoke test' 30000) -ne 0) {
         throw 'Game Chat native owner visibility smoke test failed.'
     }
     if ((Invoke-BuildProcess (Join-Path $hostOutput 'tes3np.ChatHost.exe') '--check-chat-placement' 'Chat placement smoke test' 30000) -ne 0) {
         throw 'Chat placement smoke test failed.'
     }
-    if ((Invoke-BuildProcess (Join-Path $hostOutput 'tes3np.ChatHost.exe') '--check-map-policy' 'Public map navigation policy smoke test' 30000) -ne 0) {
-        throw 'Public map navigation policy smoke test failed.'
-    }
+    Step 'Desktop regression phase completed.'
     # Keep editable CSS and layout files beside the published chat host.
     Copy-Item (Join-Path $projectRoot 'game-chat\chat.css') (Join-Path $hostOutput 'chat.css') -Force
     Copy-Item (Join-Path $projectRoot 'game-chat\chat.ini') (Join-Path $hostOutput 'chat.ini') -Force
@@ -882,8 +909,10 @@ Bethesda Morrowind game data is not bundled and must be supplied by users.
     }
     Remove-Item -LiteralPath $publishRoot -Recurse -Force -ErrorAction SilentlyContinue
     Step 'Windows launcher build completed successfully'
+    $buildCompleted = $true
 }
 finally {
+    Save-RegressionReport
     Step 'Cleaning temporary build directory (best effort)'
     # Windows may temporarily lock the downloaded compiler or macro runtime.
     # Use managed filesystem cleanup: unlike native cmd/rmdir, its failures

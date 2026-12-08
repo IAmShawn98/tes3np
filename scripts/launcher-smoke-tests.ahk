@@ -1070,6 +1070,39 @@ CheckCachedCharacterReturn()
 }
 
 ; Exercise owner-relative positioning, monitor bounds, and scaled font cleanup.
+; This runner measures named fixture groups without changing any assertion.
+; Keep its receipt local to the caller; never record window contents or paths.
+WriteMenuSmokeProgress(line)
+{
+    try FileAppend(line Chr(10), "*")
+    if A_Args.Length = 2 && A_Args[1] = "--check-owned-menu-scaling"
+        try FileAppend(line Chr(10), A_Args[2], "UTF-8-RAW")
+}
+
+RunMenuSmokeCase(name, action, failure := "")
+{
+    WriteMenuSmokeProgress("TEST | " name " | START")
+    began := A_TickCount
+    try
+    {
+        if failure != ""
+        {
+            if !action.Call()
+                throw Error(failure)
+        }
+        else
+        {
+            action.Call()
+        }
+        WriteMenuSmokeProgress("TEST | " name " | PASS | " (A_TickCount - began) " ms")
+    }
+    catch as err
+    {
+        WriteMenuSmokeProgress("TEST | " name " | FAIL | " (A_TickCount - began) " ms")
+        throw err
+    }
+}
+
 CheckOwnedMenuScaling()
 {
     global LauncherScale, LauncherGui
@@ -1078,13 +1111,36 @@ CheckOwnedMenuScaling()
     primary := MonitorGetPrimary()
     MonitorGetWorkArea(primary, &ml, &mt, &mr, &mb)
     ox := ml + 100, oy := mt + 90
-    LauncherGui.Show("x" ox " y" oy " w560 h425")
+    LauncherGui.Show("Hide x" ox " y" oy " w560 h425")
     child := Gui("+Owner" LauncherGui.Hwnd " -Caption -Border", "Child menu")
     child.SetFont("s12", LauncherThemeFont())
     label := child.Add("Text", "x20 y25 w210 h30", "Scaled menu")
     button := child.Add("Button", "x30 y95 w160 h40", "Test")
     try
     {
+        ; These fixtures measure actual controls or private GDI pixels, not
+        ; the composed desktop. Do not keep a blank launcher on screen.
+        WriteMenuSmokeProgress("PHASE | Hidden native controls and memory rendering")
+        LauncherScale := 100
+        RunMenuSmokeCase("Launcher face reuse", () => CheckLauncherFaceReuse())
+        RunMenuSmokeCase("Character Book face reuse", () => CheckCharacterBookFaceReuse())
+        RunMenuSmokeCase("Information card fit", () => CheckPlayTogetherInfoCardFit())
+        RunMenuSmokeCase("Accessibility and measured layout", () => CheckInterfaceTextAccessibility())
+        RunMenuSmokeCase("Parchment and feedback pixels", () => CheckLiveControlPresentation())
+        RunMenuSmokeCase("Native panel change detection", () => CheckNativePanelPresentationChanges())
+        RunMenuSmokeCase("Disposed update callbacks", () => CheckUpdateNoteCallbackLifetime())
+        RunMenuSmokeCase("Ordered list geometry and actions", () => CheckNativeMacroListWindow(),
+            "Native ordered-list editor geometry or actions failed.")
+        if DllCall("IsWindowVisible", "Ptr", LauncherGui.Hwnd)
+            || DllCall("IsWindowVisible", "Ptr", child.Hwnd)
+            throw Error("Hidden menu fixture phase exposed the placement windows.")
+
+        ; Placement assertions need HWND geometry, not an activated owner.
+        ; Only show the pair for the existing visibility assertion.
+        LauncherScale := 60
+        WriteMenuSmokeProgress("PHASE | Native window geometry")
+        WriteMenuSmokeProgress("TEST | Owned menu placement and font lifetime | START")
+        placementBegan := A_TickCount
         for percent in [50, 60, 70, 80, 90, 100]
         {
             LauncherScale := percent
@@ -1138,7 +1194,8 @@ CheckOwnedMenuScaling()
             || NumGet(edgeRect, 8, "Int") > mr
             || NumGet(edgeRect, 12, "Int") > mb
             ExitApp(219)
-        child.Show()
+        LauncherGui.Show("NA")
+        child.Show("NA")
         if !DllCall("IsWindowVisible", "Ptr", child.Hwnd)
             ExitApp(216)
         fonts := child.OwnedGeneratedFonts.Clone()
@@ -1166,17 +1223,16 @@ CheckOwnedMenuScaling()
                 ExitApp(221)
             }
         }
-        CheckLauncherFaceReuse()
-        CheckCharacterBookFaceReuse()
-        CheckPlayTogetherInfoCardFit()
-        CheckLauncherMapShell()
-        CheckDisplaySettingsAndReleaseNotes()
-        ; This fixture constructs themed buttons, so it belongs only in
-        ; the resource-aware native menu probe, not the early data checks.
-        if !CheckNativeMacroListWindow()
-            throw Error("Native ordered-list editor geometry or actions failed.")
-        if !CheckNativeListV2Window()
-            throw Error("Native list instance editor geometry or actions failed.")
+        WriteMenuSmokeProgress("TEST | Owned menu placement and font lifetime | PASS | " (A_TickCount - placementBegan) " ms")
+        ; Real presentation, capture and modal action tests keep their normal
+        ; Windows behavior. Group them here; never cloak or hide a surface
+        ; whose visibility/desktop pixels are part of the assertion.
+        WriteMenuSmokeProgress("PHASE | Real desktop and modal regression")
+        RunMenuSmokeCase("Map shell ownership and movement", () => CheckLauncherMapShell())
+        RunMenuSmokeCase("Display refresh and Release Notes", () => CheckDisplaySettingsAndReleaseNotes())
+        LauncherGui.Hide()
+        RunMenuSmokeCase("Native list instance editor", () => CheckNativeListV2Window(),
+            "Native list instance editor geometry or actions failed.")
         ; A compiled GUI launch can lack console streams. Preserve the real result.
         try FileAppend("PASS: menus follow moved owner, stay onscreen, scale 50-100 percent and release generated fonts" Chr(10), "*")
     }
@@ -4426,14 +4482,10 @@ CheckDisplaySettingsAndReleaseNotes()
 {
     global LauncherGui, LauncherHeading, LauncherScale, LauncherScaleMode, LauncherRequestedScale, ButtonFaces
     global V016SettingsGuiHwnd, InterfaceFrameCover
-    CheckInterfaceTextAccessibility()
-    CheckDestroyedInterfaceUpdateTarget()
-    CheckPreparedNativePromptPresentation()
-    CheckLauncherRestorePresentation()
-    CheckLiveControlPresentation()
-    CheckNativePanelPresentationChanges()
-    CheckUpdateNoteCallbackLifetime()
-    CheckExtremeDisplayFrameCoverage()
+    RunMenuSmokeCase("Destroyed owner cleanup", () => CheckDestroyedInterfaceUpdateTarget())
+    RunMenuSmokeCase("Prepared and replacement prompts", () => CheckPreparedNativePromptPresentation())
+    RunMenuSmokeCase("Restore group and cloak ownership", () => CheckLauncherRestorePresentation())
+    RunMenuSmokeCase("Real desktop frame capture", () => CheckExtremeDisplayFrameCoverage())
     if GetLauncherScaleForWorkArea(1920, 1040, 1.0) != 100
         || GetLauncherScaleForWorkArea(1280, 680, 1.5) != 60
         || GetLauncherScaleForWorkArea(1280, 680, 1.5, 100) != 63

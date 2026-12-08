@@ -104,7 +104,7 @@ try {
     $env:TES3NP_MARKERLESS_CONSOLE_DLLS = $dlls
     Write-Host 'PASS: All 46 approved console-client files verified.' -ForegroundColor Green
 
-    cmd.exe /c 'call "Build tes3np.bat"'
+    cmd.exe /c 'call "Build tes3np.bat" /noninteractive'
     if ($LASTEXITCODE -ne 0) { throw 'Launcher build failed. Do not launch the old executable.' }
     python scripts/check-windows-package.py dist/tes3np-windows.zip --require-console-client
     if ($LASTEXITCODE -ne 0) { throw 'Strict package validation failed.' }
