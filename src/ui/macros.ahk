@@ -2582,7 +2582,8 @@ AddNativeMacroListEditorContent(popup, parent, spec, view, contentWidth)
     y := AddNativeMacroListButtons(popup, editor, [["add", "Add"], ["replace", "Replace"], ["remove", "Remove"]], y, contentWidth)
     y := AddNativeMacroListButtons(popup, editor, [["duplicate", "Duplicate"], ["expand", "Expand selected"]], y, contentWidth)
     SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
-    editor.Feedback := AddGoldPromptText(popup, "x28 y" y " w" contentWidth " BackgroundTrans +Wrap", "", true)
+    editor.Feedback := AddGoldPromptText(popup, "x28 y" y " w" contentWidth " Background171008 +Wrap", "", true)
+    PrepareNativeGoldCaption(editor.Feedback)
     height := Max(MeasureAccessibleWrappedText(editor.Feedback,
         "Changes are not saved. Check the selected list and its events before applying.", contentWidth),
         MeasureAccessibleSingleLineText(editor.Feedback, "Ag").Height * 2) + 6
@@ -2659,7 +2660,7 @@ NativeMacroListSwitch(editor, *)
         return
     editor.Index := editor.Mode.Value
     editor.DragFrom := 0
-    editor.Feedback.Text := ""
+    SetNativeGoldCaption(editor.Feedback, "")
     NativeMacroListRefreshRows(editor, 1)
 }
 
@@ -2719,7 +2720,7 @@ NativeMacroListAction(editor, action, *)
                     selected := target
         }
     }
-    editor.Feedback.Text := ""
+    SetNativeGoldCaption(editor.Feedback, "")
     NativeMacroListRefreshRows(editor, selected)
 }
 
@@ -3565,7 +3566,7 @@ UpdateNativeMacroPanelStatus(panel, caption)
     gui := panel.Gui
     status.GetPos(, , , &oldHeight)
     height := NativeMacroStatusHeight(status, caption)
-    status.Text := caption
+    SetNativeGoldCaption(status, caption)
     delta := height - oldHeight
     if !delta
         return
@@ -3856,7 +3857,8 @@ AddNativeMacroBody(panel, spec, name, initialStatus, contentWidth, edits, picker
         if block.Binding = "status" || block.Binding = "message"
         {
             copy := block.Binding = "status" ? initialStatus : ""
-            control := AddGoldPromptText(panel, "x28 y" y " w" contentWidth " BackgroundTrans +Wrap", copy, block.Centered)
+            control := AddGoldPromptText(panel, "x28 y" y " w" contentWidth " Background171008 +Wrap", copy, block.Centered)
+            PrepareNativeGoldCaption(control)
             height := NativeMacroStatusHeight(control, copy)
             control.Move(, , , height)
             if block.Binding = "status"
@@ -3922,7 +3924,8 @@ OpenNativeMacroPanel(item, link)
             windowHeading := spec.WindowHeading = "" ? SubStr(item.Name, 1, 100) : spec.WindowHeading
             y := 22 + 42 + AddGoldPromptCopy(panel, 28, 22, contentWidth, 34, windowHeading)
             SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
-            status := panel.Add("Text", "x28 y" y " w" contentWidth " BackgroundTrans +Wrap", initialStatus)
+            status := panel.Add("Text", "x28 y" y " w" contentWidth " Background171008 +Wrap", initialStatus)
+            PrepareNativeGoldCaption(status)
             statusHeight := NativeMacroStatusHeight(status, initialStatus)
             status.Move(, , , statusHeight)
             y += statusHeight + 12
@@ -3935,7 +3938,8 @@ OpenNativeMacroPanel(item, link)
             for field in spec.Fields
                 y := AddNativeMacroBodyField(panel, field, y, contentWidth, edits, pickers)
             SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-            feedback := panel.Add("Text", "x28 y" y " w" contentWidth " BackgroundTrans +Wrap", "")
+            feedback := panel.Add("Text", "x28 y" y " w" contentWidth " Background171008 +Wrap", "")
+            PrepareNativeGoldCaption(feedback)
             feedbackHeight := NativeMacroStatusHeight(feedback, "")
             feedback.Move(, , , feedbackHeight)
             y += feedbackHeight + 10
@@ -4038,7 +4042,7 @@ RefreshNativeMacroPanel(*)
         if A_TickCount - panel.PendingSince > 10000
         {
             if IsObject(panel.ListEditor)
-                panel.ListEditor.Feedback.Text := NativeListV2ContentCopy(panel.ListEditor, "Waiting", "Waiting for extension status. Close and reopen if needed.")
+                SetNativeGoldCaption(panel.ListEditor.Feedback, NativeListV2ContentCopy(panel.ListEditor, "Waiting", "Waiting for extension status. Close and reopen if needed."))
             else
                 UpdateNativeMacroPanelFeedback(panel, "Waiting for extension status. Close and reopen, or Stop and Run if needed.")
         }
@@ -4048,6 +4052,82 @@ RefreshNativeMacroPanel(*)
     }
     if NativeMacroPanel != panel
         return
+    ; Only capture a real visual change on the foreground panel. A live
+    ; poll with identical data must not repeatedly capture the desktop.
+    ; Layout replacements and child modals keep their own presentation path.
+    if NativeMacroPanelNeedsPresentation(panel, view)
+        PresentNativeMacroPanelView(panel, view)
+    else
+        ApplyNativeMacroPanelView(panel, view)
+}
+
+NativeMacroPanelNeedsPresentation(panel, view)
+{
+    if IsObject(panel.ListEditor) || !LiveInterfaceWindowHwnd(panel.Gui)
+        return false
+    hwnd := panel.Gui.Hwnd
+    if !DllCall("IsWindowVisible", "Ptr", hwnd) || DllCall("IsIconic", "Ptr", hwnd)
+        || DllCall("GetForegroundWindow", "Ptr") != hwnd || ReadNativeCloakState(hwnd) != 0
+        return false
+    return NativeMacroPanelViewChanged(panel, view)
+}
+
+NativeMacroPanelViewChanged(panel, view)
+{
+    if view.Ack >= panel.Waiting && panel.HasOwnProp("Layout") && view.Layout != panel.Layout
+        return false
+    if IsObject(panel.Status) && panel.Status.Text != view.Status
+        return true
+    if view.Ack < panel.Waiting
+        return false
+    if !panel.Loaded || panel.PendingAction != ""
+        return true
+    for id, state in view.Grids
+    {
+        if !panel.Pickers.Has(id)
+            continue
+        old := panel.Pickers[id].State
+        if !IsObject(old) || old.Heading != state.Heading || old.Help != state.Help
+            || old.Detail != state.Detail || old.Buttons.Count != state.Buttons.Count
+            return true
+        for buttonId, spec in state.Buttons
+        {
+            if !old.Buttons.Has(buttonId)
+                return true
+            prior := old.Buttons[buttonId]
+            if prior.Caption != spec.Caption || prior.Detail != spec.Detail
+                || prior.Selected != spec.Selected || prior.Enabled != spec.Enabled
+                || prior.Visible != spec.Visible
+                return true
+        }
+    }
+    return false
+}
+
+PresentNativeMacroPanelView(panel, view)
+{
+    ; No global interface-update state, progress timer, pointer reset, or
+    ; artificial delay. The complete old panel stays above the live one
+    ; while the acknowledged data and native geometry are committed.
+    previousCritical := Critical("On")
+    frame := 0
+    try
+    {
+        frame := CaptureInterfaceFrame(panel.Gui)
+        ApplyNativeMacroPanelView(panel, view)
+        if LiveInterfaceWindowHwnd(panel.Gui)
+            PaintPreparedWindow(panel.Gui)
+    }
+    finally
+    {
+        try ReleaseCapturedInterfaceFrame(frame)
+        finally Critical(previousCritical)
+    }
+}
+
+ApplyNativeMacroPanelView(panel, view)
+{
+    link := panel.Link
     if !IsObject(panel.ListEditor)
         UpdateNativeMacroPanelStatus(panel, view.Status)
     if view.Ack < panel.Waiting
@@ -4055,7 +4135,7 @@ RefreshNativeMacroPanel(*)
         if A_TickCount - panel.PendingSince > 10000
         {
             if IsObject(panel.ListEditor)
-                panel.ListEditor.Feedback.Text := NativeListV2ContentCopy(panel.ListEditor, "Pending", "Request pending. Close and reopen, or Stop and Run if needed.")
+                SetNativeGoldCaption(panel.ListEditor.Feedback, NativeListV2ContentCopy(panel.ListEditor, "Pending", "Request pending. Close and reopen, or Stop and Run if needed."))
             else
                 UpdateNativeMacroPanelFeedback(panel, "Extension has not acknowledged the request. Close, or Stop and Run if needed.")
         }
@@ -4097,7 +4177,7 @@ RefreshNativeMacroPanel(*)
             else if IsObject(panel.ListEditor)
             {
                 panel.ListEditor.Busy := false
-                panel.ListEditor.Feedback.Text := view.Message
+                SetNativeGoldCaption(panel.ListEditor.Feedback, view.Message)
                 NativeMacroListUpdateActions(panel.ListEditor)
             }
         }
@@ -4141,7 +4221,7 @@ SendNativeMacroPanelCommand(action, fieldId := "", eventId := "", listValues := 
         boundValue := panel.ListEditor.BoundEdit.Value
         if !NativeMacroPanelText(boundValue, 80)
         {
-            panel.ListEditor.Feedback.Text := NativeListV2ContentCopy(panel.ListEditor, "BoundInvalid", "Use a single-line value.")
+            SetNativeGoldCaption(panel.ListEditor.Feedback, NativeListV2ContentCopy(panel.ListEditor, "BoundInvalid", "Use a single-line value."))
             return
         }
     }
@@ -4230,7 +4310,7 @@ SendNativeMacroPanelCommand(action, fieldId := "", eventId := "", listValues := 
         if action = "list-save" || action = "list-save-v2"
         {
             panel.ListEditor.Busy := true
-            panel.ListEditor.Feedback.Text := NativeListV2ContentCopy(panel.ListEditor, "Applying", "Applying...")
+            SetNativeGoldCaption(panel.ListEditor.Feedback, NativeListV2ContentCopy(panel.ListEditor, "Applying", "Applying..."))
             NativeMacroListUpdateActions(panel.ListEditor)
             SetNativeMacroPanelActionsEnabled(panel, false)
             SetNativeMacroPanelFieldsEnabled(panel, false)
@@ -4245,7 +4325,7 @@ SendNativeMacroPanelCommand(action, fieldId := "", eventId := "", listValues := 
     catch
     {
         if IsObject(panel.ListEditor)
-            panel.ListEditor.Feedback.Text := NativeListV2ContentCopy(panel.ListEditor, "SendFailed", "Could not send the request. Try again.")
+            SetNativeGoldCaption(panel.ListEditor.Feedback, NativeListV2ContentCopy(panel.ListEditor, "SendFailed", "Could not send the request. Try again."))
         else
             UpdateNativeMacroPanelFeedback(panel, "Could not send the request. Try again.")
     }
@@ -4323,13 +4403,15 @@ AddNativeMacroEventGrid(panel, field, &y, contentWidth := 624)
     edit := panel.Add("Edit", "x28 y" y " w1 h1 Hidden Limit80", "")
     edit.Enabled := false
     SetAccessibleTextFont(panel, "s11 Bold cC5A45C", LauncherThemeFont())
-    heading := AddGoldPromptText(panel, "x28 y" y " w" contentWidth " BackgroundTrans +Wrap", field.Label, true)
+    heading := AddGoldPromptText(panel, "x28 y" y " w" contentWidth " Background171008 +Wrap", field.Label, true)
+    PrepareNativeGoldCaption(heading)
     hh := Max(MeasureAccessibleWrappedText(heading, field.Label, contentWidth),
         MeasureAccessibleWrappedText(heading, field.HeadingSample, contentWidth)) + 4
     heading.Move(, , , hh)
     y += hh + 6
     SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-    help := AddGoldPromptText(panel, "x28 y" y " w" contentWidth " BackgroundTrans +Wrap", "", true)
+    help := AddGoldPromptText(panel, "x28 y" y " w" contentWidth " Background171008 +Wrap", "", true)
+    PrepareNativeGoldCaption(help)
     sample := field.HelpSample
     if field.DetailSample != ""
         sample .= Chr(10) field.DetailSample
@@ -4419,12 +4501,12 @@ RefreshNativeMacroEventGrid(picker, enabled)
     }
     state := picker.State
     if picker.Heading.Text != state.Heading
-        picker.Heading.Text := state.Heading
+        SetNativeGoldCaption(picker.Heading, state.Heading)
     copy := state.Help
     if state.Detail != ""
         copy .= Chr(10) state.Detail
     if picker.Help.Text != copy
-        picker.Help.Text := copy
+        SetNativeGoldCaption(picker.Help, copy)
     for id, button in picker.Buttons
     {
         spec := state.Buttons[id]
@@ -6846,7 +6928,8 @@ NativeListV2Content(popup, parent, spec, view, width)
                 SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
                 if modern
                     lowerWidth := width
-                editor.Feedback := AddGoldPromptText(popup, "x28 y" y " w" lowerWidth " BackgroundTrans +Wrap", "", !modern)
+                editor.Feedback := AddGoldPromptText(popup, "x28 y" y " w" lowerWidth " Background171008 +Wrap", "", !modern)
+                PrepareNativeGoldCaption(editor.Feedback)
                 height := MeasureAccessibleSingleLineText(editor.Feedback, "Ag").Height * 2
                 feedbackKeys := spec.HasOwnProp("Composition") ? ["ListHint", "ListDataLimit", "BoundInvalid", "Applying", "SendFailed", "Waiting", "Pending"] : ["ListHint"]
                 for key in feedbackKeys
@@ -6967,7 +7050,7 @@ NativeListV2CommitRow(editor, mode, index, row)
     try ListV2RowText(candidate)
     catch
     {
-        editor.Feedback.Text := NativeListV2ContentCopy(editor, "ListDataLimit", "The list exceeds its data limit. Shorten a property or remove an event.")
+        SetNativeGoldCaption(editor.Feedback, NativeListV2ContentCopy(editor, "ListDataLimit", "The list exceeds its data limit. Shorten a property or remove an event."))
         return false
     }
     editor.Lists[editor.Index] := candidate
@@ -7001,7 +7084,7 @@ NativeListV2Action(editor, action, *)
         return
     }
     items := editor.Lists[editor.Index], selected := editor.Rows.Value
-    editor.Feedback.Text := ""
+    SetNativeGoldCaption(editor.Feedback, "")
     if action = "add" || action = "replace"
     {
         if !NativeListV2IsChoice(editor, editor.Choice.Value)
@@ -7185,7 +7268,8 @@ OpenNativeListV2Property(editor, mode, index, row, requiredValueOnly := false)
                     }
                 case "feedback":
                     SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
-                    child.Feedback := AddGoldPromptText(popup, "x28 y" y " w" width " BackgroundTrans +Wrap", "", true)
+                    child.Feedback := AddGoldPromptText(popup, "x28 y" y " w" width " Background171008 +Wrap", "", true)
+                    PrepareNativeGoldCaption(child.Feedback)
                     height := MeasureAccessibleSingleLineText(child.Feedback, "Ag").Height * 2
                     for key in ["Stale", "Required", "RestoreFirst", "InvalidOrder", "InvalidText", "DataLimit"]
                         height := Max(height, MeasureAccessibleWrappedText(child.Feedback, copy[key], width))
@@ -7196,7 +7280,7 @@ OpenNativeListV2Property(editor, mode, index, row, requiredValueOnly := false)
             }
         }
         if child.Stale
-            child.Feedback.Text := copy["Stale"]
+            SetNativeGoldCaption(child.Feedback, copy["Stale"])
         if child.HasOwnProp("Rows")
             NativeListV2RouteRefresh(child, 1)
         popup.NativePromptHeight := y + 16
@@ -7215,7 +7299,7 @@ OpenNativeListV2Property(editor, mode, index, row, requiredValueOnly := false)
             CloseNativeListV2Property(editor.Child)
         else if IsObject(popup)
             try CloseGoldNativePrompt(popup)
-        editor.Feedback.Text := copy["OpenFailed"]
+        SetNativeGoldCaption(editor.Feedback, copy["OpenFailed"])
     }
 }
 
@@ -7250,7 +7334,7 @@ NativeListV2PropertyAction(child, action, *)
                 NativeListV2EditRouteAt(child, index, child.Steps[index])
         case "reset-route":
             child.Steps := IsObject(child.Route) ? child.Route.Steps.Clone() : []
-            child.Stale := false, child.UseDefault := true, child.Feedback.Text := ""
+            child.Stale := false, child.UseDefault := true, SetNativeGoldCaption(child.Feedback, "")
             if child.HasOwnProp("Rows")
                 NativeListV2RouteRefresh(child, 1)
         case "route-remove":
@@ -7275,26 +7359,26 @@ NativeListV2PropertyAction(child, action, *)
             name := child.DraftName, value := child.DraftValue
             if child.RequiredValueOnly && value == ""
             {
-                child.Feedback.Text := child.Content.Copy["Required"]
+                SetNativeGoldCaption(child.Feedback, child.Content.Copy["Required"])
                 return
             }
             if child.Type.Editor = "order"
             {
                 if child.Stale
                 {
-                    child.Feedback.Text := child.Content.Copy["RestoreFirst"]
+                    SetNativeGoldCaption(child.Feedback, child.Content.Copy["RestoreFirst"])
                     return
                 }
                 try value := child.UseDefault ? "" : ListV2OrderValue(child.Steps, child.Route)
                 catch
                 {
-                    child.Feedback.Text := child.Content.Copy["InvalidOrder"]
+                    SetNativeGoldCaption(child.Feedback, child.Content.Copy["InvalidOrder"])
                     return
                 }
             }
             if !ListV2Text(name, 64) || !ListV2Text(value, child.Type.MaxLength)
             {
-                child.Feedback.Text := child.Content.Copy["InvalidText"]
+                SetNativeGoldCaption(child.Feedback, child.Content.Copy["InvalidText"])
                 return
             }
             numeric := ""
@@ -7306,7 +7390,7 @@ NativeListV2PropertyAction(child, action, *)
             row := {Id: child.Row.Id, Kind: child.Row.Kind, Name: name, Value: value, Numeric: numeric}
             if !NativeListV2CommitRow(child.Editor, child.Mode, child.Index, row)
             {
-                child.Feedback.Text := child.Content.Copy["DataLimit"]
+                SetNativeGoldCaption(child.Feedback, child.Content.Copy["DataLimit"])
                 return
             }
             CloseNativeListV2Property(child)
@@ -7527,7 +7611,8 @@ NativeListV2OpenDetail(child, entry, index)
                         y := AddNativeMacroListButtons(popup, detail, NativeListV2DetailButtons(composition, ["default"], timing), y, width)
                 case "feedback":
                     SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
-                    detail.Feedback := AddGoldPromptText(popup, "x28 y" y " w" width " BackgroundTrans +Wrap", "", true)
+                    detail.Feedback := AddGoldPromptText(popup, "x28 y" y " w" width " Background171008 +Wrap", "", true)
+                    PrepareNativeGoldCaption(detail.Feedback)
                     height := NativeMacroStatusHeight(detail.Feedback, copy["DetailRange"])
                     if child.Editor.Spec.HasOwnProp("Composition")
                         height := Max(height, NativeMacroStatusHeight(detail.Feedback, copy["DetailInvalid"]))
@@ -7550,7 +7635,7 @@ NativeListV2OpenDetail(child, entry, index)
             CloseNativeListV2Detail(child.Detail)
         else if IsObject(popup)
             try CloseGoldNativePrompt(popup)
-        child.Feedback.Text := copy["DetailOpenFailed"]
+        SetNativeGoldCaption(child.Feedback, copy["DetailOpenFailed"])
     }
 }
 
@@ -7665,7 +7750,7 @@ NativeListV2DetailAction(detail, action, *)
     }
     catch
     {
-        detail.Feedback.Text := NativeListV2ContentCopy(detail.Parent.Editor, "DetailInvalid", "Enter a valid value within the allowed range.")
+        SetNativeGoldCaption(detail.Feedback, NativeListV2ContentCopy(detail.Parent.Editor, "DetailInvalid", "Enter a valid value within the allowed range."))
         return
     }
     if entry.Kind != "step"

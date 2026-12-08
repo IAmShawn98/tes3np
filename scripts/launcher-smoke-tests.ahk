@@ -4290,6 +4290,131 @@ CheckLauncherRestorePresentation()
     FileAppend("PASS: restore group isolation and cloak ownership" Chr(10), "*")
 }
 
+CheckLiveControlPresentation()
+{
+    global SettingsParchmentFrames
+    InitButtonPainter()
+    settings := Gui("-Caption -Border -DPIScale", "Parchment erase fixture")
+    settings.BackColor := "010101"
+    panel := 0, dc := 0, bitmap := 0, previous := 0, screen := 0
+    settingsHwnd := settings.Hwnd
+    try
+    {
+        settings.Parchment := settings.Add("Picture", "x10 y10 w200 h200",
+            A_ScriptDir "\assets\controls\scroll-panel.png")
+        label := settings.Add("Text", "x50 y80 w120 h40 BackgroundTrans", "Parchment text")
+        settings.Show("Hide w220 h220")
+        AttachSettingsParchmentPainter(settings)
+        screen := DllCall("GetDC", "Ptr", 0, "Ptr")
+        dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", screen, "Ptr")
+        bitmap := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", screen, "Int", 220, "Int", 220, "Ptr")
+        if !screen || !dc || !bitmap
+            throw Error("Could not allocate live-control paint fixture.")
+        previous := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
+        if !previous || previous = -1
+            throw Error("Could not select live-control paint fixture.")
+        ; Exercise the same native erase message used during page changes.
+        DllCall("SendMessageW", "Ptr", settingsHwnd, "UInt", 0x0014, "Ptr", dc, "Ptr", 0)
+        center := DllCall("gdi32\GetPixel", "Ptr", dc, "Int", 110, "Int", 100, "UInt")
+        edge := DllCall("gdi32\GetPixel", "Ptr", dc, "Int", 2, "Int", 2, "UInt")
+        if center = 0x010101 || center = 0xFFFFFFFF || edge != 0x010101
+            throw Error("Parchment erase exposed its keyed interior or changed its outer key.")
+        if !IsSet(SettingsParchmentFrames) || !SettingsParchmentFrames.Has(settingsHwnd)
+            throw Error("Parchment erase did not retain its prepared raster.")
+        oldFrame := SettingsParchmentFrames[settingsHwnd]
+        if !PaintSettingsParchmentBackground(settings, label.Hwnd, dc)
+            throw Error("Could not paint the transparent child's parchment slice.")
+        pixel := DllCall("gdi32\GetPixel", "Ptr", dc, "Int", 60, "Int", 20, "UInt")
+        if pixel != center || SettingsParchmentFrames[settingsHwnd] != oldFrame
+            throw Error("Transparent child did not reuse its matching parchment pixels.")
+        settings.Parchment.Move(, 20)
+        if !PaintSettingsParchmentBackground(settings, settingsHwnd, dc)
+            || SettingsParchmentFrames[settingsHwnd].Key = oldFrame.Key
+            throw Error("Parchment erase cache did not follow changed picture geometry.")
+        settings.Destroy()
+        if SettingsParchmentFrames.Has(settingsHwnd)
+            throw Error("Destroyed Settings window retained its parchment raster.")
+
+        ; Native prompt feedback must render the dark fill and glyphs in the
+        ; same transfer without changing the native caption or visibility.
+        panel := Gui("-Caption -Border -DPIScale")
+        panel.BackColor := "C5A45C"
+        SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+        feedback := AddGoldPromptText(panel, "x10 y10 w160 h60 Background171008 +Wrap", "", true)
+        PrepareNativeGoldCaption(feedback)
+        panel.Show("Hide w180 h80")
+        SetNativeGoldCaption(feedback, "Applying...")
+        if feedback.Text != "Applying..." || DllCall("IsWindowVisible", "Ptr", feedback.Hwnd)
+            throw Error("Buffered feedback changed native caption or visibility.")
+        DllCall("SendMessageW", "Ptr", feedback.Hwnd, "UInt", 0x0318, "Ptr", dc, "Ptr", 4)
+        if DllCall("gdi32\GetPixel", "Ptr", dc, "Int", 159, "Int", 59, "UInt") != 0x081017
+            throw Error("Buffered feedback did not use the dark prompt interior.")
+        foundGlyph := false
+        Loop 30
+        {
+            yy := (A_Index - 1) * 2
+            Loop 80
+            {
+                xx := (A_Index - 1) * 2
+                if DllCall("gdi32\GetPixel", "Ptr", dc, "Int", xx, "Int", yy, "UInt") != 0x081017
+                {
+                    foundGlyph := true
+                    break
+                }
+            }
+            if foundGlyph
+                break
+        }
+        if !foundGlyph
+            throw Error("Buffered feedback did not draw its native text.")
+    }
+    finally
+    {
+        try settings.Destroy()
+        if IsObject(panel)
+            try panel.Destroy()
+        if previous && previous != -1
+            DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
+        if bitmap
+            DllCall("gdi32\DeleteObject", "Ptr", bitmap)
+        if dc
+            DllCall("gdi32\DeleteDC", "Ptr", dc)
+        if screen
+            DllCall("ReleaseDC", "Ptr", 0, "Ptr", screen)
+    }
+    FileAppend("PASS: parchment erase raster, matching child slice, geometry invalidation and buffered feedback" Chr(10), "*")
+}
+
+CheckNativePanelPresentationChanges()
+{
+    oldButton := {Caption: "Ready", Detail: "", Selected: false, Enabled: true, Visible: true}
+    newButton := {Caption: "Ready", Detail: "", Selected: false, Enabled: true, Visible: true}
+    oldGrid := {Heading: "Heading", Help: "Help", Detail: "", Buttons: Map("slot1", oldButton)}
+    newGrid := {Heading: "Heading", Help: "Help", Detail: "", Buttons: Map("slot1", newButton)}
+    panel := {Status: {Text: "Ready"}, Loaded: true, Waiting: 2, PendingAction: "",
+        Layout: "main", Pickers: Map("grid", {State: oldGrid})}
+    view := {Status: "Ready", Ack: 2, Layout: "main", Grids: Map("grid", newGrid)}
+    if NativeMacroPanelViewChanged(panel, view)
+        throw Error("An unchanged panel poll requested a presentation cover.")
+    panel.Loaded := false
+    if !NativeMacroPanelViewChanged(panel, view)
+        throw Error("Initial acknowledged data did not request batched presentation.")
+    view.Ack := 1
+    if NativeMacroPanelViewChanged(panel, view)
+        throw Error("An unacknowledged view requested a population cover.")
+    view.Ack := 2, panel.Loaded := true
+    newButton.Visible := false
+    if !NativeMacroPanelViewChanged(panel, view)
+        throw Error("A changed event grid did not request batched presentation.")
+    newButton.Visible := true, panel.PendingAction := "save"
+    if !NativeMacroPanelViewChanged(panel, view)
+        throw Error("An acknowledged action did not request batched presentation.")
+    view.Layout := "edit"
+    if NativeMacroPanelViewChanged(panel, view)
+        throw Error("A layout replacement incorrectly requested a live-data cover.")
+    FileAppend("PASS: native panel paint gate ignores stable polls and stages real changes" Chr(10), "*")
+}
+
 CheckDisplaySettingsAndReleaseNotes()
 {
     global LauncherGui, LauncherHeading, LauncherScale, LauncherScaleMode, LauncherRequestedScale, ButtonFaces
@@ -4298,6 +4423,8 @@ CheckDisplaySettingsAndReleaseNotes()
     CheckDestroyedInterfaceUpdateTarget()
     CheckPreparedNativePromptPresentation()
     CheckLauncherRestorePresentation()
+    CheckLiveControlPresentation()
+    CheckNativePanelPresentationChanges()
     CheckUpdateNoteCallbackLifetime()
     CheckExtremeDisplayFrameCoverage()
     if GetLauncherScaleForWorkArea(1920, 1040, 1.0) != 100

@@ -555,6 +555,7 @@ OpenLauncherSettingsV016(*)
     staged := SetPageCompositorCloak(settings, true)
     try
     {
+        AttachSettingsParchmentPainter(settings)
         if V016S(590) + settings.ParchmentExtra > V016SettingsWorkHeight()
             ShowV016SettingsViewport(settings, "Hide")
         else
@@ -782,6 +783,7 @@ OpenAppDataSettingsV016(settings, *)
     {
         layout := BuildV016LauncherDataRows(settings)
         V016SettingsDataControls := layout.Rows
+        AttachSettingsParchmentPainter(settings)
         copyExtra := layout.Extra
         if GrowV016SettingsParchment(settings, copyExtra)
         {

@@ -8,15 +8,18 @@ OpenBugReportPage(settings, *)
     {
         SetV016SettingsScroll(settings)
         if !settings.HasOwnProp("ReportControls")
+        {
             BuildBugReportPage(settings)
+            AttachSettingsParchmentPainter(settings)
+        }
         for control in V016SettingsDataControls
             SetBookControlVisible(control, false)
         for control in settings.ReportControls
             SetBookControlVisible(control, true)
         RefreshBugReportScreenshots(settings)
+        settings.ReportMessage.Focus()
     }
     finally EndInterfaceUpdate()
-    settings.ReportMessage.Focus()
 }
 
 BuildBugReportPage(settings)
@@ -93,9 +96,9 @@ CloseBugReportPage(settings, *)
             SetBookControlVisible(control, false)
         for control in V016SettingsDataControls
             SetBookControlVisible(control, true)
+        settings.ReportPageButton.Focus()
     }
     finally EndInterfaceUpdate()
-    settings.ReportPageButton.Focus()
 }
 
 AddBugReportScreenshots(settings, *)

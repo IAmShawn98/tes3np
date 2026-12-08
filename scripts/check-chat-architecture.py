@@ -2150,6 +2150,19 @@ expect(
     and 'CheckLauncherRestorePresentation()' in launcher_smoke_tests,
 )
 expect(
+    "Settings erase restores the keyed parchment and transparent children reuse the same prepared raster",
+    'AttachSettingsParchmentPainter(settings)' in settings_ui
+    and 'SettingsParchmentWindowProc(hwnd, message, wParam, lParam, subclassId, reference)' in native_renderer
+    and 'if message = 0x0014 && wParam' in native_renderer
+    and 'PaintSettingsParchmentBackground(settings, hwnd, wParam)' in native_renderer
+    and 'BuildSettingsParchmentFrame(targetDC, rect, width, height, x, y, w, h, key)' in native_renderer
+    and 'SettingsParchmentFrames[root].Key != key' in native_renderer
+    and 'ReleaseSettingsParchmentFrame(hwnd)' in native_renderer
+    and 'CheckLiveControlPresentation()' in launcher_smoke_tests
+    and 'Transparent child did not reuse its matching parchment pixels.' in launcher_smoke_tests
+    and 'Destroyed Settings window retained its parchment raster.' in launcher_smoke_tests,
+)
+expect(
     "Restore presentation protects an independently cloaked descendant before staging its ancestor",
     'RestoreHasProtectedDescendant(parent)' in window_presenter
     and 'owner := DllCall("GetWindow", "Ptr", hwnd, "UInt", 4, "Ptr")' in window_presenter
@@ -2652,6 +2665,20 @@ expect(
     and 'statusHeight := NativeMacroStatusHeight(status, initialStatus)' in macro_menu_ui
     and 'y += statusHeight + 12' in macro_menu_ui
     and 'UpdateNativeMacroPanelStatus(panel, view.Status)' in macro_menu_ui
+    and 'NativeMacroPanelNeedsPresentation(panel, view)' in macro_menu_ui
+    and 'NativeMacroPanelViewChanged(panel, view)' in macro_menu_ui
+    and 'DllCall("GetForegroundWindow", "Ptr") != hwnd' in macro_menu_ui
+    and in_order(section_between(macro_menu_ui, '\nPresentNativeMacroPanelView(panel, view)', '\nApplyNativeMacroPanelView(panel, view)'),
+                 'CaptureInterfaceFrame(panel.Gui)', 'ApplyNativeMacroPanelView(panel, view)',
+                 'PaintPreparedWindow(panel.Gui)', 'ReleaseCapturedInterfaceFrame(frame)')
+    and 'PrepareNativeGoldCaption(editor.Feedback)' in macro_menu_ui
+    and 'PrepareNativeGoldCaption(child.Feedback)' in macro_menu_ui
+    and 'PrepareNativeGoldCaption(detail.Feedback)' in macro_menu_ui
+    and 'SetNativeGoldCaption(panel.ListEditor.Feedback, NativeListV2ContentCopy(panel.ListEditor, "Applying", "Applying..."))' in macro_menu_ui
+    and 'SetNativeGoldCaption(status, caption)' in macro_menu_ui
+    and 'NativeGoldCaptionWindowProc(hwnd, message, wParam, lParam, subclassId, reference)' in native_renderer
+    and 'CheckNativePanelPresentationChanges()' in launcher_smoke_tests
+    and 'Buffered feedback did not use the dark prompt interior.' in launcher_smoke_tests
     and 'CheckNativeMacroStatusSpacing()' in launcher_smoke_tests
     and 'AddGoldPromptCopy(panel, 28, 22, contentWidth, 34, windowHeading)' in macro_menu_ui
     and 'ReadNativeMacroBody(folder, fields)' in macro_menu_ui
@@ -2735,7 +2762,7 @@ expect(
     'base.Layouts := variants' in macro_menu_ui
     and 'spec := spec.Layouts[layout]' in macro_menu_ui
     and 'if !spec.Layouts.Has(layout)' in macro_menu_ui
-    and in_order(macro_menu_ui, 'if view.Ack < panel.Waiting', 'view.Layout != panel.Layout', 'OpenNativeMacroPanel(panel.Item, link)')
+    and in_order(section_between(macro_menu_ui, '\nApplyNativeMacroPanelView(panel, view)', '\nSendNativeMacroPanelCommand('), 'if view.Ack < panel.Waiting', 'view.Layout != panel.Layout', 'OpenNativeMacroPanel(panel.Item, link)')
     and 'for field in spec.Fields' in macro_menu_ui
     and 'field.RowStyle := style = "rows"' in macro_menu_ui
     and 'listArg := NativeMacroListLaunchArguments(panelSpec)' in macro_menu_ui
@@ -3810,7 +3837,10 @@ expect(
     and 'observer.RowHeight := rowHeight' in update_dialogs
     and 'AddStyledButton(preview, 109, actionY, 181, 34, "Update Now"' in update_dialogs
     and 'AddStyledButton(preview, 313, actionY, 181, 34, "Not Now"' in update_dialogs
-    and 'response.Download := true, DestroyScaledMenu(preview)' in update_dialogs
+    and 'response.Download := true, CloseGoldNativePrompt(preview)' in update_dialogs
+    and 'response.Accepted := true, CloseGoldNativePrompt(window)' in update_dialogs
+    and 'state.Retry := true, CloseGoldNativePrompt(panel)' in update_dialogs
+    and all(f'DestroyScaledMenu({name})' not in update_dialogs for name in ("preview", "window", "panel"))
     and 'CheckUpdatePreviewMetadataLayout()' in launcher_smoke_tests
     and 'Update preview metadata overlaps at this version length.' in launcher_smoke_tests
     and 'SetTimer(CheckForUpdateAvailability, -250)' in bootstrap

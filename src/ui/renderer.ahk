@@ -1060,6 +1060,278 @@ KeepButtonBackground(wParam, lParam, msg, hwnd)
         return 1
 }
 
+; Native subclassing also receives synchronous erase messages during a
+; critical layout update. Do not depend on a queued script message monitor.
+AttachSettingsParchmentPainter(settings)
+{
+    global ButtonFaces, SettingsParchmentPaintCallback
+    if !IsSet(SettingsParchmentPaintCallback)
+        SettingsParchmentPaintCallback := CallbackCreate(SettingsParchmentWindowProc, "Fast", 6)
+    if !DllCall("comctl32\SetWindowSubclass", "Ptr", settings.Hwnd,
+        "Ptr", SettingsParchmentPaintCallback, "UPtr", 1, "UPtr", settings.Hwnd, "Int")
+        throw OSError()
+    ; Transparent text can independently erase its rectangle. Leave edits,
+    ; selectors, explicit solid backgrounds and existing themed painters alone.
+    for control in settings
+    {
+        hwnd := control.Hwnd
+        if control.Type != "Text" || ButtonFaces.Has(hwnd)
+            || !(DllCall("GetWindowLongW", "Ptr", hwnd, "Int", -20, "UInt") & 0x20)
+            continue
+        if !DllCall("comctl32\SetWindowSubclass", "Ptr", hwnd,
+            "Ptr", SettingsParchmentPaintCallback, "UPtr", 1, "UPtr", settings.Hwnd, "Int")
+            throw OSError()
+    }
+}
+
+SettingsParchmentWindowProc(hwnd, message, wParam, lParam, subclassId, reference)
+{
+    global SettingsParchmentPaintCallback
+    if message = 0x0082
+    {
+        if hwnd = reference
+            ReleaseSettingsParchmentFrame(hwnd)
+        DllCall("comctl32\RemoveWindowSubclass", "Ptr", hwnd, "Ptr", SettingsParchmentPaintCallback, "UPtr", 1)
+    }
+    if message = 0x0014 && wParam
+    {
+        settings := 0
+        try settings := GuiFromHwnd(reference)
+        if IsObject(settings)
+        {
+            ; The layered parent uses 010101 only outside the artwork.
+            ; Restore its actual parchment instead of exposing the key.
+            try
+            {
+                if PaintSettingsParchmentBackground(settings, hwnd, wParam)
+                    return 1
+            }
+        }
+    }
+    return DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", message,
+        "Ptr", wParam, "Ptr", lParam, "Ptr")
+}
+
+; The parchment raster is private GDI memory, reused until the actual
+; client/image geometry changes. Transparent child erases take a slice of
+; the same complete surface instead of scaling the PNG for each control.
+PaintSettingsParchmentBackground(settings, hwnd, targetDC)
+{
+    global ButtonPaint, SettingsParchmentFrames
+    if !targetDC || !IsSet(ButtonPaint) || !ButtonPaint.Parchment
+        || !settings.HasOwnProp("Parchment")
+        return false
+    root := settings.Hwnd, picture := settings.Parchment.Hwnd
+    rect := Buffer(16, 0), imageRect := Buffer(16, 0)
+    if !DllCall("GetClientRect", "Ptr", root, "Ptr", rect)
+        || !DllCall("GetWindowRect", "Ptr", picture, "Ptr", imageRect)
+        return false
+    width := NumGet(rect, 8, "Int"), height := NumGet(rect, 12, "Int")
+    if width < 1 || height < 1
+        return false
+    if !DllCall("ScreenToClient", "Ptr", root, "Ptr", imageRect)
+        || !DllCall("ScreenToClient", "Ptr", root, "Ptr", imageRect.Ptr + 8)
+        return false
+    x := NumGet(imageRect, 0, "Int"), y := NumGet(imageRect, 4, "Int")
+    w := NumGet(imageRect, 8, "Int") - x, h := NumGet(imageRect, 12, "Int") - y
+    if w < 1 || h < 1
+        return false
+    if !IsSet(SettingsParchmentFrames)
+        SettingsParchmentFrames := Map()
+    key := width ":" height ":" x ":" y ":" w ":" h
+    if !SettingsParchmentFrames.Has(root) || SettingsParchmentFrames[root].Key != key
+    {
+        ReleaseSettingsParchmentFrame(root)
+        frame := BuildSettingsParchmentFrame(targetDC, rect, width, height, x, y, w, h, key)
+        if !IsObject(frame)
+            return false
+        SettingsParchmentFrames[root] := frame
+    }
+    frame := SettingsParchmentFrames[root]
+    if hwnd = root
+        return !!DllCall("gdi32\BitBlt", "Ptr", targetDC, "Int", 0, "Int", 0,
+            "Int", width, "Int", height, "Ptr", frame.DC, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
+    ; Native controls may extend above/below the scrolled viewport.
+    ; Blit only the portion actually inside the parent's client area.
+    origin := Buffer(8, 0), childRect := Buffer(16, 0)
+    if !DllCall("ClientToScreen", "Ptr", hwnd, "Ptr", origin)
+        || !DllCall("ScreenToClient", "Ptr", root, "Ptr", origin)
+        || !DllCall("GetClientRect", "Ptr", hwnd, "Ptr", childRect)
+        return false
+    cx := NumGet(origin, 0, "Int"), cy := NumGet(origin, 4, "Int")
+    dx := Max(0, -cx), dy := Max(0, -cy)
+    sx := Max(0, cx), sy := Max(0, cy)
+    cw := Min(NumGet(childRect, 8, "Int") - dx, width - sx)
+    ch := Min(NumGet(childRect, 12, "Int") - dy, height - sy)
+    if cw <= 0 || ch <= 0
+        return true
+    return !!DllCall("gdi32\BitBlt", "Ptr", targetDC, "Int", dx, "Int", dy,
+        "Int", cw, "Int", ch, "Ptr", frame.DC, "Int", sx, "Int", sy, "UInt", 0x00CC0020)
+}
+
+BuildSettingsParchmentFrame(targetDC, rect, width, height, x, y, w, h, key)
+{
+    global ButtonPaint
+    memoryDC := DllCall("gdi32\CreateCompatibleDC", "Ptr", targetDC, "Ptr")
+    if !memoryDC
+        return 0
+    bitmap := 0, previous := 0, brush := 0, graphics := 0, retained := false
+    try
+    {
+        bitmap := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", targetDC, "Int", width, "Int", height, "Ptr")
+        if !bitmap
+            return 0
+        previous := DllCall("gdi32\SelectObject", "Ptr", memoryDC, "Ptr", bitmap, "Ptr")
+        if !previous || previous = -1
+            return 0
+        brush := DllCall("gdi32\CreateSolidBrush", "UInt", 0x010101, "Ptr")
+        if !brush || !DllCall("FillRect", "Ptr", memoryDC, "Ptr", rect, "Ptr", brush)
+            return 0
+        if DllCall("gdiplus\GdipCreateFromHDC", "Ptr", memoryDC, "Ptr*", &graphics)
+            || !graphics
+            return 0
+        DllCall("gdiplus\GdipSetInterpolationMode", "Ptr", graphics, "Int", 7)
+        if DllCall("gdiplus\GdipDrawImageRectI", "Ptr", graphics, "Ptr", ButtonPaint.Parchment,
+            "Int", x, "Int", y, "Int", w, "Int", h)
+            return 0
+        frame := {DC: memoryDC, Bitmap: bitmap, Previous: previous, Key: key}
+        retained := true
+        return frame
+    }
+    finally
+    {
+        if graphics
+            DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
+        if brush
+            DllCall("gdi32\DeleteObject", "Ptr", brush)
+        if !retained
+        {
+            if previous && previous != -1
+                DllCall("gdi32\SelectObject", "Ptr", memoryDC, "Ptr", previous)
+            if bitmap
+                DllCall("gdi32\DeleteObject", "Ptr", bitmap)
+            DllCall("gdi32\DeleteDC", "Ptr", memoryDC)
+        }
+    }
+}
+
+ReleaseSettingsParchmentFrame(hwnd)
+{
+    global SettingsParchmentFrames
+    if !IsSet(SettingsParchmentFrames) || !SettingsParchmentFrames.Has(hwnd)
+        return
+    frame := SettingsParchmentFrames[hwnd]
+    SettingsParchmentFrames.Delete(hwnd)
+    DllCall("gdi32\SelectObject", "Ptr", frame.DC, "Ptr", frame.Previous)
+    DllCall("gdi32\DeleteObject", "Ptr", frame.Bitmap)
+    DllCall("gdi32\DeleteDC", "Ptr", frame.DC)
+}
+
+; Keep dynamic native captions on the same dark interior as their gold
+; prompt. Their actual native font, text, alignment and accessibility remain.
+PrepareNativeGoldCaption(label)
+{
+    global NativeGoldCaptionCallback
+    if !IsSet(NativeGoldCaptionCallback)
+        NativeGoldCaptionCallback := CallbackCreate(NativeGoldCaptionWindowProc, "Fast", 6)
+    if !DllCall("comctl32\SetWindowSubclass", "Ptr", label.Hwnd,
+        "Ptr", NativeGoldCaptionCallback, "UPtr", 1, "UPtr", 0, "Int")
+        throw OSError()
+    return label
+}
+
+NativeGoldCaptionWindowProc(hwnd, message, wParam, lParam, subclassId, reference)
+{
+    global NativeGoldCaptionCallback
+    if message = 0x0082
+        DllCall("comctl32\RemoveWindowSubclass", "Ptr", hwnd, "Ptr", NativeGoldCaptionCallback, "UPtr", 1)
+    if message = 0x0014
+        return 1
+    if message = 0x000F
+    {
+        paint := Buffer(A_PtrSize = 8 ? 72 : 64, 0)
+        dc := DllCall("BeginPaint", "Ptr", hwnd, "Ptr", paint, "Ptr")
+        try
+        {
+            if dc
+                PaintNativeGoldCaption(hwnd, dc)
+        }
+        finally DllCall("EndPaint", "Ptr", hwnd, "Ptr", paint)
+        return 0
+    }
+    if message = 0x0318
+    {
+        if wParam
+            PaintNativeGoldCaption(hwnd, wParam)
+        return 0
+    }
+    return DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", message,
+        "Ptr", wParam, "Ptr", lParam, "Ptr")
+}
+
+PaintNativeGoldCaption(hwnd, targetDC)
+{
+    rect := Buffer(16, 0)
+    if !targetDC || !DllCall("GetClientRect", "Ptr", hwnd, "Ptr", rect)
+        return
+    width := NumGet(rect, 8, "Int"), height := NumGet(rect, 12, "Int")
+    if width < 1 || height < 1
+        return
+    memoryDC := DllCall("gdi32\CreateCompatibleDC", "Ptr", targetDC, "Ptr")
+    if !memoryDC
+        return
+    bitmap := 0, previous := 0, brush := 0, oldFont := 0
+    try
+    {
+        bitmap := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", targetDC, "Int", width, "Int", height, "Ptr")
+        if !bitmap
+            return
+        previous := DllCall("gdi32\SelectObject", "Ptr", memoryDC, "Ptr", bitmap, "Ptr")
+        if !previous || previous = -1
+            return
+        brush := DllCall("gdi32\CreateSolidBrush", "UInt", 0x081017, "Ptr")
+        if !brush || !DllCall("FillRect", "Ptr", memoryDC, "Ptr", rect, "Ptr", brush)
+            return
+        font := DllCall("SendMessageW", "Ptr", hwnd, "UInt", 0x31, "Ptr", 0, "Ptr", 0, "Ptr")
+        if font
+            oldFont := DllCall("gdi32\SelectObject", "Ptr", memoryDC, "Ptr", font, "Ptr")
+        ; Let the existing native control supply its configured text color.
+        DllCall("gdi32\SetTextColor", "Ptr", memoryDC, "UInt", 0xC9E1ED)
+        DllCall("SendMessageW", "Ptr", DllCall("GetParent", "Ptr", hwnd, "Ptr"),
+            "UInt", 0x0138, "Ptr", memoryDC, "Ptr", hwnd, "Ptr")
+        DllCall("gdi32\SetBkMode", "Ptr", memoryDC, "Int", 1)
+        style := DllCall("GetWindowLongW", "Ptr", hwnd, "Int", -16, "UInt")
+        align := style & 0x1F
+        flags := 0x10 | (align = 1 ? 1 : align = 2 ? 2 : 0)
+        if style & 0x80
+            flags |= 0x800
+        length := DllCall("GetWindowTextLengthW", "Ptr", hwnd, "Int")
+        caption := Buffer((length + 1) * 2, 0)
+        DllCall("GetWindowTextW", "Ptr", hwnd, "Ptr", caption, "Int", length + 1)
+        DllCall("DrawTextW", "Ptr", memoryDC, "Ptr", caption, "Int", length, "Ptr", rect, "UInt", flags)
+        DllCall("gdi32\BitBlt", "Ptr", targetDC, "Int", 0, "Int", 0,
+            "Int", width, "Int", height, "Ptr", memoryDC, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
+    }
+    finally
+    {
+        if oldFont && oldFont != -1
+            DllCall("gdi32\SelectObject", "Ptr", memoryDC, "Ptr", oldFont)
+        if previous && previous != -1
+            DllCall("gdi32\SelectObject", "Ptr", memoryDC, "Ptr", previous)
+        if bitmap
+            DllCall("gdi32\DeleteObject", "Ptr", bitmap)
+        if brush
+            DllCall("gdi32\DeleteObject", "Ptr", brush)
+        DllCall("gdi32\DeleteDC", "Ptr", memoryDC)
+    }
+}
+
+SetNativeGoldCaption(label, text)
+{
+    if label.Text != text
+        SetPaintedLabelText(label, text)
+}
+
 PaintButtonNow(handle)
 {
     if !DllCall("IsWindowVisible", "Ptr", handle)
