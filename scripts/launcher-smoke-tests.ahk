@@ -653,6 +653,8 @@ CheckMacroRegressionFixtures()
         ExitApp(241)
     if !CheckNativeMacroPanelProtocol()
         ExitApp(242)
+    if !CheckNativeMacroPanelLayouts()
+        ExitApp(242)
     if !CheckNativeMacroCopyAlignment()
         ExitApp(252)
     if !CheckNativeMacroStatusSpacing()
@@ -2016,7 +2018,7 @@ CheckMeasuredPopulatedMacroBook()
     global CharacterPage, MacroBookControls, MacroBookRows, MacroItems
     global AccessibilityTextSize
     global LauncherMorrowindFont, MacroScrollOffset, MacroNameEdit
-    global LauncherGui, Profiles, ButtonPaint, MacroImportButton, MacroStatus
+    global LauncherGui, Profiles, ButtonPaint, ButtonFaces, MacroImportButton, MacroStatus
     CheckMacroPageRanges()
     savedOwner := IsSet(LauncherGui) ? LauncherGui : 0
     savedProfiles := IsSet(Profiles) ? Profiles : []
@@ -2053,9 +2055,9 @@ CheckMeasuredPopulatedMacroBook()
                     "Extensions are small programs you can install to the launcher. These can be macros, mods, or launcher add-ons. Browse our list of pre-made extensions or even upload your own.")
                 MacroBookControls := [heading, copy]
                 MacroBookRows := []
-                MacroItems := [{Name: "Macro one"}, {Name: "Macro two"},
+                MacroItems := [{Name: "Character Trainer"}, {Name: "Macro two"},
                     {Name: "Macro three"}, {Name: "Macro four"},
-                    {Name: "A longer fifth macro name requiring multiple lines"}]
+                    {Name: "A very long extension name that should remain on one line even on later pages"}]
                 MacroScrollOffset := 0
                 SetAccessibleTextFont(page, "s10 Norm", LauncherThemeFont())
                 MacroNameEdit := page.Add("Edit", "x551 y159 w125 h22 Hidden")
@@ -2066,7 +2068,8 @@ CheckMeasuredPopulatedMacroBook()
                     status := page.Add("Text", "x682 y" (y + 2) " w128 h22", "(Ready)")
                     SetAccessibleTextFont(page, "s12 Norm", LauncherMorrowindFont)
                     tick := page.Add("Text", "x525 y" (y + 2) " w18 h18", "")
-                    name := page.Add("Text", "x551 y" y " w125 h22", "Macro")
+                    name := AddBookLabel(page, 551, y, 125, 22, "Macro")
+                    ButtonFaces[name.Hwnd].UseControlPosition := true
                     SetAccessibleTextFont(page, "s10 Bold", LauncherThemeFont())
                     run := page.Add("Text", "x525 y" (y + 29) " w111 h24", "Run")
                     stop := page.Add("Text", "x646 y" (y + 29) " w112 h24", "Stop")
@@ -2118,7 +2121,17 @@ CheckMeasuredPopulatedMacroBook()
                 {
                     if position > slots
                         break
+                    RefreshMacroNameRow(row, MacroItems[position].Name, false)
                     row.Name.GetPos(&nx, &ny, &nw, &nh)
+                    face := ButtonFaces[row.Name.Hwnd]
+                    extent := MeasureAccessibleSingleLineText(row.Name, MacroItems[position].Name)
+                    if face.AccessibleWrappedName || face.HasOwnProp("AccessibleNameText")
+                        || row.Name.Text != MacroItems[position].Name || nh < extent.Height
+                        || nw + 1 < Min(BookS(row.MaxNameWidth), extent.Width + BookS(8))
+                        throw Error("Extension name must retain full text and single-line fitting.")
+                    if mode = "Normal" && position = 1 && nw < extent.Width
+                        throw Error("Character Trainer must fit on one line at Normal text size.")
+                    ordinaryNameWidth := row.NameWidth
                     row.Run.GetPos(&ax, &ay, &aw, &ah)
                     row.Stop.GetPos(&tx, &ty, &tw, &th)
                     row.Folder.GetPos(&rx, &ry, &rw, &rh)
@@ -2134,6 +2147,11 @@ CheckMeasuredPopulatedMacroBook()
                         for editing in [false, true]
                         {
                             LayoutMacroRowStatus(row, editing)
+                            row.Name.GetPos(&nx, &ny, &nw, &nh)
+                            if (caption = "(Ready)" || caption = "(Running)") && row.NameWidth != ordinaryNameWidth
+                                throw Error("Ordinary extension status changed its name width.")
+                            if row.NameWidth > ordinaryNameWidth
+                                throw Error("Diagnostic name lane exceeded its original width.")
                             row.Rename.GetPos(&px, &py, &pw, &ph)
                             row.Remove.GetPos(&dx, &dy, &dw, &dh)
                             row.Status.GetPos(&sx, &sy, &sw, &sh)
@@ -2171,6 +2189,7 @@ CheckMeasuredPopulatedMacroBook()
                         throw Error("Macro Upload or complete feedback clips.")
                     before := MeasureMacroNameCollection(MacroBookRows[1].Name, MacroItems, 138)
                     if before.Items[5].Height > before.Height || before.Items.Length != 5
+                        || before.Items[5].Width != 138
                         throw Error("Macro collection ignored an offscreen name.")
                     for position, row in MacroBookRows
                     {
@@ -2180,9 +2199,9 @@ CheckMeasuredPopulatedMacroBook()
                         row.Name.GetPos(&nx, &ny, &nw, &nh)
                         row.Run.GetPos(&ax, &ay, , &ah)
                         row.Folder.GetPos(&rx, , &rw)
-                        display := PrepareAccessibleBookName(row.Name, MacroItems[position].Name, Max(1, nw - BookS(8)))
                         if sh < MeasureAccessibleWrappedText(row.Status, row.Status.Text, Max(1, sw - BookS(4)))
-                            || nh < MeasureAccessibleWrappedText(row.Name, display, Max(1, nw - BookS(8)))
+                            || nh < MeasureAccessibleSingleLineText(row.Name, MacroItems[position].Name).Height
+                            || ButtonFaces[row.Name.Hwnd].AccessibleWrappedName
                             || ah < MeasureAccessibleSingleLineText(row.Run, "Run").Height
                             || Abs(sy - ny - BookS(2)) > 1 || sx + 1 < nx + nw + BookS(6)
                             || sx + sw > BookS(880) + 1 || ay + 1 < Max(ny + nh, sy + sh) + BookS(7)
@@ -2209,6 +2228,14 @@ CheckMeasuredPopulatedMacroBook()
                     || GetMacroVisibleSlots() != slots || page.MacroRowPitch != pitch
                     || endOffset != offset
                     throw Error("Macro page clamp changed geometry or hid the last item.")
+                lastRow := MacroBookRows[last.Count]
+                fullName := MacroItems[MacroItems.Length].Name
+                RefreshMacroNameRow(lastRow, fullName, false)
+                lastRow.Name.GetPos(, , &longWidth, &longHeight)
+                longExtent := MeasureAccessibleSingleLineText(lastRow.Name, fullName)
+                if lastRow.Name.Text != fullName || ButtonFaces[lastRow.Name.Hwnd].AccessibleWrappedName
+                    || longWidth >= longExtent.Width || longHeight < longExtent.Height
+                    throw Error("Long paged extension names must remain single-line without losing stored text.")
                 single := GetMacroPagePlan(1, slots, 0)
                 if PositionMacroBookNavigation(page, single, navY, upload.NavigationHeight)
                     || page.MacroPreviousPage.Visible || page.MacroNextPage.Visible || page.MacroPageLabel.Visible
@@ -6447,7 +6474,33 @@ CheckNativeListV2Data()
     view.Lists[1][2].Value := "old-context#one,two"
     if IsObject(ListV2OrderTokens(view.Lists[1][2], view))
         return false
-    return true
+    return CheckNativeListV2TransferData()
+}
+
+CheckNativeListV2TransferData()
+{
+    row := {Id: 1, Kind: "group", Name: "Moved", Value: "context#one~0", Numeric: "delay=0"}
+    other := {Id: 1, Kind: "fixed", Name: "", Value: "", Numeric: ""}
+    editor := {Lists: [[row], [other]], NextIds: [2, 2]}
+    before := ListV2CommandText(8, editor.Lists)
+    if NativeListV2MoveAcross(editor, 1, 1, 7, 2, 1)
+        || NativeListV2MoveAcross(editor, 1, 1, 1, 2, 3)
+        || ListV2CommandText(8, editor.Lists) != before
+        return false
+    if !NativeListV2MoveAcross(editor, 1, 1, 1, 2, 1)
+        return false
+    moved := editor.Lists[2][1]
+    if editor.Lists[1].Length || moved.Id != 2 || moved.Name != row.Name
+        || moved.Value != row.Value || moved.Numeric != row.Numeric || editor.Lists[2][2].Id != 1
+        return false
+    if !NativeListV2MoveAcross(editor, 2, 1, 2, 1, 1)
+        || editor.Lists[1][1].Id != 2 || editor.NextIds[1] != 3 || editor.Lists[2].Length != 1
+        return false
+    Loop 99
+        editor.Lists[2].Push({Id: A_Index + 1, Kind: "fixed", Name: "", Value: "", Numeric: ""})
+    before := ListV2CommandText(8, editor.Lists)
+    return !NativeListV2MoveAcross(editor, 1, 1, 2, 2, 101)
+        && ListV2CommandText(8, editor.Lists) = before
 }
 
 ; Resource-aware only. Construct the actual controls and invoke the same
@@ -6462,8 +6515,32 @@ CheckNativeListV2Window()
     editor := 0
     try
     {
-        editor := NativeListV2Content(fixtureGui, {}, fixture.Spec, view, 604)
+        editor := NativeListV2Content(fixtureGui, {}, fixture.Spec, view, 944)
         if !AttachNativeMacroListDrag(editor) || !NativeListV2AttachControls(editor)
+            return false
+        if editor.ListRows.Length != 2 || editor.HasOwnProp("Mode")
+            || editor.Buttons.Has("up") || editor.Buttons.Has("down")
+            || editor.Buttons.Has("edit") || editor.Buttons.Has("remove") || editor.Buttons.Has("replace")
+            return false
+        editor.ListRows[1].GetPos(&leftX, &leftY, &leftW, &leftH)
+        editor.ListRows[2].GetPos(&rightX, &rightY, &rightW, &rightH)
+        if leftY != rightY || leftX + leftW >= rightX || leftH != rightH || leftW != rightW
+            throw Error("Two native lists must have distinct side-by-side geometry.")
+        if editor.ListFocus[1].Text != "Focused List" || editor.ListFocus[2].Text != ""
+            return false
+        editor.ListFocus[1].GetPos(&fx, &fy, &fw, &fh)
+        if fx != leftX || fy < leftY + leftH || fw != leftW
+            return false
+        editor.Buttons["add"].GetPos(&bx, &by, &bw, &bh)
+        editor.Buttons["duplicate"].GetPos(&dx, &dy, &dw, &dh)
+        if bw != dw || bw >= 944 // 2 || bx != leftX || bx >= dx || by != dy || bh != dh
+            return false
+        editor.Choice.GetPos(&choiceX, , &choiceW)
+        editor.Buttons["apply"].GetPos(&applyX, &applyY, &applyW, &applyH)
+        editor.Buttons["cancel"].GetPos(&cancelX, &cancelY, &cancelW, &cancelH)
+        if choiceX != leftX || choiceW >= 944 || applyX <= leftX
+            || Abs(applyX + cancelX + cancelW - (leftX * 2 + 944)) > 1
+            || cancelX - applyX - applyW != 18 || applyW != cancelW || applyH != cancelH || applyY != cancelY
             return false
         if NativeListV2IsChoice(editor, 1) || NativeListV2IsChoice(editor, 4)
             || NativeListV2NextChoice(editor, 3, 1) != 5 || NativeListV2NextChoice(editor, 5, -1) != 3
@@ -6491,7 +6568,9 @@ CheckNativeListV2Window()
         NativeListV2Action(editor, "remove")
         if editor.Lists[1].Length != 2 || editor.Lists[1][1].Id != 1 || editor.Lists[1][2].Id != 2
             return false
-        editor.Mode.Choose(2), NativeMacroListSwitch(editor)
+        if !NativeListV2SelectList(editor, 2) || editor.Rows != editor.ListRows[2]
+            || editor.ListFocus[2].Text != "Focused List" || editor.ListFocus[1].Text != "" || editor.ListRows[1].Value != 2
+            return false
         NativeListV2Choose(editor, 3), NativeListV2Action(editor, "add")
         if IsObject(editor.Child) || editor.Lists[2].Length != 1 || editor.Lists[2][1].Kind != "group"
             || editor.Lists[2][1].Name != "" || editor.Lists[2][1].Value != ""
@@ -6504,12 +6583,13 @@ CheckNativeListV2Window()
         {
             ScaleOwnedMenuContent(fixtureGui, scale)
             NativeListV2SetItemHeights(editor)
-            if DllCall("SendMessageW", "Ptr", editor.Rows.Hwnd, "UInt", 0x01A1, "Ptr", 0, "Ptr", 0, "Int") != Max(12, Round(editor.RowHeight * scale))
-                return false
+            for rows in editor.ListRows
+                if DllCall("SendMessageW", "Ptr", rows.Hwnd, "UInt", 0x01A1, "Ptr", 0, "Ptr", 0, "Int") != Max(12, Round(editor.RowHeight * scale))
+                    return false
             for control in fixtureGui
             {
                 control.GetPos(&x, &y, &width, &height)
-                if x < 0 || y < 0 || x + width > Round(660 * scale) + 2 || y + height > Round(editor.Height * scale) + 2
+                if x < 0 || y < 0 || x + width > Round(1000 * scale) + 2 || y + height > Round(editor.Height * scale) + 2
                     return false
             }
         }
@@ -6517,15 +6597,79 @@ CheckNativeListV2Window()
         ; shown for this isolated smoke; no extension link is present.
         ScaleOwnedMenuContent(fixtureGui, 1.0)
         NativeListV2SetItemHeights(editor)
-        fixtureGui.Show("NA w660 h" editor.Height)
-        editor.Mode.Choose(1), NativeMacroListSwitch(editor)
+        fixtureGui.Show("NA w1000 h" editor.Height)
+        NativeListV2SelectList(editor, 1)
+        ; A row event from the second control must select that list, not
+        ; route its action through the first list's identical instance ID.
+        NativeListV2SelectionAt(editor, 2)
+        if editor.Index != 2 || editor.Rows != editor.ListRows[2]
+            return false
+        NativeListV2SelectList(editor, 1)
         if !CheckNativeListV2Paint(editor)
             throw Error("Native ordered-list synchronous repaint lost row or heading content.")
         editor.Rows.Choose(2), NativeListV2UpdateActions(editor)
+        propertyContent := NativeListV2DefaultPropertyContent()
+        propertyContent.Copy["Title"] := "Adjust item"
+        propertyContent.Copy["NameLabel"] := "Item name"
+        propertyContent.Copy["NameDefault"] := "Original item"
+        propertyContent.Copy["DefaultSuffix"] := "(inherited)"
+        propertyContent.Copy["EditProperty"] := "Change property"
+        propertyContent.Copy["MoveUp"] := "Earlier"
+        propertyContent.Copy["MoveDown"] := "Later"
+        propertyContent.Copy["Apply"] := "Keep item"
+        propertyContent.Copy["Cancel"] := "Back"
+        propertyContent.RouteOrder := ["route-down", "route-up", "edit-step"]
+        propertyContent.FooterOrder := ["cancel", "ok"]
+        editor.Spec.PropertyContent := propertyContent
+        composition := NativeListV2DefaultComposition()
+        composition.Copy["DetailTitle"] := "Adjust value"
+        composition.Copy["DetailApply"] := "Keep value"
+        composition.Copy["DetailCancel"] := "Back"
+        composition.Copy["RestoreDefault"] := "Reset value"
+        composition.Copy["DetailInvalid"] := "Check the value."
+        composition.DetailFooter := ["cancel", "ok"]
+        composition.DetailOrder := ["title", "label", "context", "input", "default", "restore", "feedback", "footer"]
+        composition.PropertyOrder := ["title", "help", "summary", "properties", "property-actions", "route", "feedback", "footer"]
+        editor.Spec.Composition := composition
         NativeListV2Action(editor, "edit")
         if !IsObject(editor.Child) || !editor.Child.HasOwnProp("Rows")
             return false
         child := editor.Child
+        if child.Gui.Title != "tes3np - Adjust item" || child.PropertyEntries[1].Label != "Item name"
+            || child.Properties.Text != "Item name: Original item (inherited)"
+            || child.Buttons["edit-property"].Text != "Change property"
+            || child.Buttons["route-up"].Text != "Earlier" || child.Buttons["route-down"].Text != "Later"
+            || child.Buttons["ok"].Text != "Keep item" || child.Buttons["cancel"].Text != "Back"
+            return false
+        child.Buttons["route-down"].GetPos(&downX, &downY)
+        child.Buttons["route-up"].GetPos(&upX, &upY)
+        child.Buttons["cancel"].GetPos(&backX, &backY)
+        child.Buttons["ok"].GetPos(&keepX, &keepY)
+        if downY > upY || (downY = upY && downX >= upX)
+            || backY > keepY || (backY = keepY && backX >= keepX)
+            return false
+        NativeListV2OpenPropertyAt(child, 3)
+        if !IsObject(child.Detail)
+            return false
+        detail := child.Detail
+        if detail.Gui.Title != "tes3np - Adjust value" || detail.Buttons["ok"].Text != "Keep value"
+            || detail.Buttons["cancel"].Text != "Back" || detail.Buttons["default"].Text != "Reset value"
+            || detail.Edit.Value != "0.075"
+            return false
+        detail.Buttons["cancel"].GetPos(&detailBackX, &detailBackY)
+        detail.Buttons["ok"].GetPos(&detailKeepX, &detailKeepY)
+        if detailBackY > detailKeepY || (detailBackY = detailKeepY && detailBackX >= detailKeepX)
+            return false
+        detail.Edit.Value := "0.0001"
+        NativeListV2DetailAction(detail, "ok")
+        if !IsObject(child.Detail) || detail.Feedback.Text != "Check the value." || child.Numeric.Has("hold")
+            return false
+        NativeListV2DetailAction(detail, "default")
+        NativeListV2DetailAction(detail, "cancel")
+        if IsObject(child.Detail) || child.Numeric.Has("hold")
+            return false
+        editor.Spec.DeleteProp("Composition")
+        editor.Spec.DeleteProp("PropertyContent")
         if DllCall("IsWindowEnabled", "Ptr", fixtureGui.Hwnd) || child.Steps.Length != 2
             return false
         child.Rows.Choose(1), NativeListV2RouteSelection(child)
@@ -6556,6 +6700,9 @@ CheckNativeListV2Window()
         if !IsObject(editor.Child) || editor.Child.Numeric["delay"] != 0
             return false
         child := editor.Child
+        if child.Gui.Title != "tes3np - Edit event" || child.PropertyEntries[1].Label != "Display name"
+            || child.Buttons["ok"].Text != "Apply event" || child.Buttons["cancel"].Text != "Cancel"
+            return false
         NativeListV2OpenPropertyAt(child, 3)
         if !IsObject(child.Detail) || child.Detail.Entry.Field.Id != "hold"
             return false
@@ -6657,8 +6804,16 @@ CheckNativeListV2Window()
         NativeListV2PropertyAction(child, "ok")
         if IsObject(editor.Child) || editor.Lists[1][2].Value != "context#one"
             return false
+        if !CheckNativeListV2DragTransfer(editor)
+            throw Error("Native cross-list drag/drop notification or cancellation failed.")
+        if !CheckNativeListV2GoldScrollbar(editor)
+            throw Error("Dedicated native scrollbar geometry, input or paint failed.")
         if !CheckNativeListV2ModalClose(fixtureGui, fixture.Spec, view)
             throw Error("Closing the ordered-list modal did not leave its settings owner visible and enabled.")
+        if !CheckNativeListV2LayoutVariants()
+            throw Error("Alternative modern/legacy list layouts or bound field drafts failed.")
+        if !CheckNativeListV2SharedSizing()
+            throw Error("Action List controls do not follow their native owner dimensions.")
         return true
     }
     finally
@@ -6675,6 +6830,372 @@ CheckNativeListV2Window()
         if IsObject(editor)
             NativeListV2ReleaseCallback(editor)
     }
+}
+
+; Exercise the shared drag notification path using real list HWND geometry.
+; No game input or extension command is sent.
+NativeListV2FixtureDragInfo(control, index)
+{
+    rect := Buffer(16, 0), pt := Buffer(8, 0), info := Buffer(A_PtrSize * 2 + 8, 0)
+    if index
+    {
+        if DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x0198, "Ptr", index - 1, "Ptr", rect, "Int") = -1
+            return 0
+        NumPut("Int", 6, "Int", NumGet(rect, 4, "Int") + 2, pt)
+    }
+    else
+        NumPut("Int", 6, "Int", 6, pt)
+    if !DllCall("user32\ClientToScreen", "Ptr", control.Hwnd, "Ptr", pt)
+        return 0
+    NumPut("Ptr", control.Hwnd, info, A_PtrSize)
+    NumPut("Int64", NumGet(pt, 0, "Int64"), info, A_PtrSize * 2)
+    return info
+}
+
+CheckNativeListV2DragTransfer(editor)
+{
+    NativeListV2SelectList(editor, 1)
+    first := editor.ListRows[1], second := editor.ListRows[2]
+    before := ListV2CommandText(8, editor.Lists), row := editor.Lists[1][1]
+    start := NativeListV2FixtureDragInfo(first, 1), target := NativeListV2FixtureDragInfo(second, 1)
+    if !IsObject(start) || !IsObject(target)
+        return false
+    if NativeListV2Drag(editor, first.Hwnd, 1157, start.Ptr) != 1
+        return false
+    NativeListV2Drag(editor, first.Hwnd, 1160, target.Ptr)
+    if ListV2CommandText(8, editor.Lists) != before || editor.DragFrom
+        return false
+    if NativeListV2Drag(editor, first.Hwnd, 1157, start.Ptr) != 1
+        return false
+    NativeListV2Drag(editor, first.Hwnd, 1159, target.Ptr)
+    if editor.Lists[1].Length != 1 || editor.Lists[2].Length != 2 || editor.Index != 2
+        || editor.ListFocus[2].Text != "Focused List" || editor.ListFocus[1].Text != ""
+        || editor.Lists[2][1].Name != row.Name || editor.Lists[2][1].Value != row.Value
+        return false
+    ; Restore fixture order via the same transaction helper, not saved data.
+    return NativeListV2MoveAcross(editor, 2, 1, editor.Lists[2][1].Id, 1, 1)
+}
+
+; Actual native controls, not screenshots of a simulated scrollbar.
+CheckNativeListV2GoldScrollbar(editor)
+{
+    NativeListV2SelectList(editor, 1)
+    before := editor.Lists[1].Clone(), oldTop := DllCall("SendMessageW", "Ptr", editor.Rows.Hwnd, "UInt", 0x018E, "Ptr", 0, "Ptr", 0, "Int")
+    bar := editor.ScrollBars[1], other := editor.ScrollBars[2]
+    try
+    {
+        Loop 20
+            editor.Lists[1].Push({Id: 100 + A_Index, Kind: "fixed", Name: "", Value: "", Numeric: ""})
+        NativeListV2RefreshRows(editor, 1)
+        if bar.Page.MaxOffset <= 1 || other.Page.MaxOffset != 1
+            return false
+        if !bar.Up.Visible || !bar.Track.Visible || !bar.Thumb.Visible || !bar.Down.Visible || other.Thumb.Visible
+            return false
+        for scale in [1.0, 0.75, 0.5, 1.0]
+        {
+            ScaleOwnedMenuContent(editor.Gui, scale)
+            NativeListV2SetItemHeights(editor)
+            if DllCall("user32\GetWindowLongW", "Ptr", bar.Rows.Hwnd, "Int", -16, "UInt") & 0x200000
+                return false
+            bar.Rows.GetPos(&rx, &ry, &rw, &rh)
+            bar.Lane.GetPos(&lx, &ly, &lw, &lh)
+            bar.Up.GetPos(&ux, &uy, &uw, &uh)
+            bar.Down.GetPos(&dx, &dy, &dw, &dh)
+            bar.Track.GetPos(&tx, &ty, &tw, &th)
+            bar.Thumb.GetPos(&mx, &my, &mw, &mh)
+            if Abs(rx + rw - lx) > 1 || ux != lx || dx != lx || tx != lx || uw != lw || dw != lw || tw != lw
+                || Abs(uy - ly) > 1 || Abs(uy + uh - ty) > 1 || Abs(ty + th - dy) > 1
+                || Abs(dy + dh - (ly + lh)) > 1 || mx < lx || mx + mw > lx + lw
+                || my < ty || my + mh > ty + th
+                return false
+            bar.Page.Offset := bar.Page.MaxOffset
+            NativeListScrollApply(bar)
+            top := DllCall("SendMessageW", "Ptr", bar.Rows.Hwnd, "UInt", 0x018E, "Ptr", 0, "Ptr", 0, "Int")
+            if top != bar.Page.MaxOffset - 1 || bar.Page.Offset != top + 1
+                return false
+        }
+        ; Reuse the actual viewport wheel handler with a physical screen point.
+        point := Buffer(8, 0)
+        NumPut("Int", 8, "Int", 8, point)
+        if !DllCall("user32\ClientToScreen", "Ptr", bar.Rows.Hwnd, "Ptr", point)
+            return false
+        packed := (NumGet(point, 0, "Int") & 0xFFFF) | ((NumGet(point, 4, "Int") & 0xFFFF) << 16)
+        previous := bar.Page.Offset
+        result := NativeListV2HandleMessage(bar.Rows.Hwnd, 0x020A, 120 << 16, packed)
+        if !IsObject(result) || result.Value != 0 || bar.Page.Offset != Max(1, previous - 3)
+            return false
+        ; Hover must not reveal a system scrollbar: the control is a sibling,
+        ; and the same buffered client painter is used for all states.
+        for control in [bar.Up, bar.Track, bar.Thumb, bar.Down]
+            DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x0200, "Ptr", 0, "Ptr", 0)
+        if DllCall("user32\GetWindowLongW", "Ptr", bar.Rows.Hwnd, "Int", -16, "UInt") & 0x200000
+            return false
+        if !NativeListScrollPixelProbe(bar.Thumb, 0x6FA6BC)
+            return false
+        return true
+    }
+    finally
+    {
+        ScaleOwnedMenuContent(editor.Gui, 1.0)
+        NativeListV2SetItemHeights(editor)
+        editor.Lists[1] := before
+        NativeListV2RefreshRows(editor, 1)
+        DllCall("SendMessageW", "Ptr", bar.Rows.Hwnd, "UInt", 0x0197, "Ptr", oldTop, "Ptr", 0)
+        NativeListScrollSync(bar)
+    }
+}
+
+NativeListScrollPixelProbe(control, expected)
+{
+    bounds := Buffer(16, 0)
+    if !DllCall("user32\GetClientRect", "Ptr", control.Hwnd, "Ptr", bounds)
+        return false
+    w := NumGet(bounds, 8, "Int"), h := NumGet(bounds, 12, "Int")
+    if w < 4 || h < 4
+        return false
+    target := DllCall("user32\GetDC", "Ptr", control.Hwnd, "Ptr")
+    if !target
+        return false
+    dc := 0, bitmap := 0, oldBitmap := 0
+    try
+    {
+        dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", target, "Ptr")
+        if !dc
+            return false
+        bitmap := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", target, "Int", w, "Int", h, "Ptr")
+        if !bitmap
+            return false
+        oldBitmap := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
+        if !oldBitmap || oldBitmap = -1
+            return false
+        DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x0318, "Ptr", dc, "Ptr", 4)
+        return DllCall("gdi32\GetPixel", "Ptr", dc, "Int", w // 2, "Int", h // 2, "UInt") = expected
+    }
+    finally
+    {
+        if oldBitmap && oldBitmap != -1
+            DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", oldBitmap, "Ptr")
+        if bitmap
+            DllCall("gdi32\DeleteObject", "Ptr", bitmap)
+        if dc
+            DllCall("gdi32\DeleteDC", "Ptr", dc)
+        DllCall("user32\ReleaseDC", "Ptr", control.Hwnd, "Ptr", target)
+    }
+}
+
+; Use the actual parent controls and field helpers rather than hardcoded
+; assertions about a particular extension's configuration.
+CheckNativeListV2SharedSizing()
+{
+    owner := Gui("-DPIScale", "Shared control sizing owner")
+    popup := 0, editor := 0
+    try
+    {
+        ownerSpec := {WindowWidth: 680, ButtonWidth: 250, ButtonHeight: 44, ButtonLayout: "center",
+            LegacyActions: false, Actions: [{Id: "save", Caption: "Save Trainer", Action: "save"},
+                {Id: "back", Caption: "Cancel", Action: "close"}],
+            Fields: [{Id: "reference", Kind: "text", Label: "Reference", Suffix: "ms"},
+                {Id: "period", Kind: "text", Label: "Repeat Until Stopped interval", Suffix: "seconds", ListEditorField: true}]}
+        edits := Map(), pickers := Map()
+        y := 20
+        for field in ownerSpec.Fields
+            y := AddNativeMacroBodyField(owner, field, y, 624, edits, pickers)
+        edits["period"].Value := "6"
+        footer := AddNativeMacroPanelActions(owner, ownerSpec, y, 624)
+        parent := {Gui: owner, Spec: ownerSpec, Actions: footer.Controls, Edits: edits}
+        reference := edits["reference"], suffix := reference.NativeMacroSuffixControl
+        reference.GetPos(, , &refW, &refH)
+        suffix.GetPos(, , &suffixW, &suffixH)
+        footer.Controls[1].GetPos(, , &buttonW, &buttonH)
+        metrics := NativeListV2ParentMetrics(parent)
+        if metrics.ButtonWidth != buttonW || metrics.ButtonHeight != buttonH
+            || metrics.InputWidth != refW + suffixW || metrics.InputHeight != Max(refH, suffixH)
+            return false
+        ; Measure after the owner is scaled; round-trip logical dimensions
+        ; must remain within a pixel rather than being scaled twice.
+        ScaleOwnedMenuContent(owner, 0.75)
+        scaled := NativeListV2ParentMetrics(parent)
+        if Abs(scaled.ButtonWidth - metrics.ButtonWidth) > 1 || Abs(scaled.ButtonHeight - metrics.ButtonHeight) > 1
+            || Abs(scaled.InputWidth - metrics.InputWidth) > 2 || Abs(scaled.InputHeight - metrics.InputHeight) > 1
+            return false
+        ScaleOwnedMenuContent(owner, 1.0)
+        for width in [944, 604]
+        {
+            fixture := NativeListV2Fixture(), view := ListV2ParseView(fixture.Source, 7, 2, true)
+            fixture.Spec.Content := {Actions: [["add", "Insert"], ["duplicate", "Copy"]], Footer: [["apply", "Keep"], ["cancel", "Back"]],
+                FocusCaption: "Selected group", BusyCloseCaption: "Dismiss", CancelCaption: "Back", ActionAlignment: "left",
+                FooterAlignment: "center", WideWidth: 1000, NarrowWidth: 660, ColumnThreshold: 800, WideRows: 7, NarrowRows: 4}
+            fixture.Spec.Description := "Example overview supplied by the extension."
+            fixture.Spec.ShortcutDescription := "Example key instructions supplied by the extension."
+            fixture.Spec.ListDescriptions := ["First list description.", "A longer second list description supplied by the extension to test measured wrapping."]
+            fixture.Spec.BoundField := ownerSpec.Fields[2]
+            fixture.Spec.BoundField.Description := "Controls how often the repeating list runs."
+            popup := Gui("-DPIScale", "Shared control sizing fixture")
+            editor := NativeListV2Content(popup, parent, fixture.Spec, view, width)
+            if editor.Buttons.Count != 4 || editor.Buttons["add"].Text != "Insert" || editor.Buttons["duplicate"].Text != "Copy"
+                || editor.Buttons["apply"].Text != "Keep" || editor.Buttons["cancel"].Text != "Back"
+                || editor.ListFocus[1].Text != "Selected group" || editor.ListFocus[2].Text != ""
+                return false
+            for index, control in editor.ListDescriptionControls
+            {
+                if !IsObject(control) || StrReplace(control.Text, Chr(10), " ") != fixture.Spec.ListDescriptions[index]
+                    return false
+                control.GetPos(&dx, &dy, &dw, &dh)
+                editor.ListHeadings[index].GetPos(, &hy, , &hh)
+                editor.ListRows[index].GetPos(&rx, &ry, &rw)
+                if dx != rx || dy < hy + hh || dy + dh > ry || dw < rw
+                    return false
+            }
+            if width = 944
+            {
+                editor.ListRows[1].GetPos(, &firstY)
+                editor.ListRows[2].GetPos(, &secondY)
+                if firstY != secondY
+                    return false
+            }
+            editor.Buttons["apply"].GetPos(&ax, &ay, &aw, &ah)
+            editor.Buttons["cancel"].GetPos(&cx, &cy, &cw, &ch)
+            editor.Buttons["add"].GetPos(&addX)
+            if Abs(aw - metrics.ButtonWidth) > 1 || Abs(ah - metrics.ButtonHeight) > 1 || cw != aw || ch != ah
+                || ax <= 28 || cx - ax - aw != 18 || ay != cy || Abs(ax + cx + cw - (56 + width)) > 1 || addX != 28
+                return false
+            edit := editor.BoundEdit, edit.GetPos(&ex, &ey, &ew, &eh)
+            edit.NativeMacroSuffixControl.GetPos(&sx, &sy, &sw, &sh)
+            if Abs(ew + sw - metrics.InputWidth) > 2 || Abs(eh - metrics.InputHeight) > 1
+                || eh != sh || ey != sy || sx != ex + ew || edit.Value != "6"
+                return false
+            labelFound := false, descriptionFound := false
+            for control in popup
+            {
+                if control.Type != "Text"
+                    continue
+                if control.Text = fixture.Spec.BoundField.Label
+                {
+                    control.GetPos(&lx, &ly, &lw, &lh)
+                    labelFound := lx = 28 && ((ly + lh <= ey) || (lx + lw < ex && Abs((ly * 2 + lh) - (ey * 2 + eh)) <= 3))
+                    if width = 944 && ly + lh <= ey
+                        return false
+                }
+                if StrReplace(control.Text, Chr(10), " ") = fixture.Spec.BoundField.Description
+                {
+                    control.GetPos(&tx, &ty)
+                    descriptionFound := tx = 28 && ty >= ey + eh
+                }
+            }
+            if !labelFound || !descriptionFound
+                return false
+            edit.Value := "9"
+            if edits["period"].Value != "6"
+                return false
+            editor.Closed := true
+            for bar in editor.ScrollBars
+                NativeListScrollClose(bar)
+            editor.ScrollBars := []
+            DestroyScaledMenu(popup)
+            popup := 0, editor := 0
+        }
+        return true
+    }
+    finally
+    {
+        if IsObject(editor)
+        {
+            editor.Closed := true
+            if editor.HasOwnProp("ScrollBars")
+                for bar in editor.ScrollBars
+                    NativeListScrollClose(bar)
+            if editor.HasOwnProp("ScrollBars")
+                editor.ScrollBars := []
+        }
+        if IsObject(popup)
+            DestroyScaledMenu(popup)
+        DestroyScaledMenu(owner)
+    }
+}
+
+CheckNativeListV2LayoutVariants()
+{
+    for count in [1, 2, 3, 4]
+    {
+        fixture := NativeListV2Fixture(), view := ListV2ParseView(fixture.Source, 7, 2, true)
+        spec := fixture.Spec
+        spec.Names := [], view.Lists := []
+        Loop count
+            spec.Names.Push("List " A_Index), view.Lists.Push([])
+        variantGui := Gui("-DPIScale", "Generic layout fixture"), editor := 0
+        try
+        {
+            ; A parent bound field remains unchanged until a real extension
+            ; acknowledges Apply; construction and cancellation are local.
+            parentEdit := variantGui.Add("Edit", "Hidden", "6")
+            parent := {Edits: Map("period", parentEdit)}
+            if count = 2
+            {
+                spec.BoundField := {Id: "period", Kind: "text", Label: "Example period", Suffix: "seconds",
+                    Description: "Example field description below input."}
+                spec.Composition := NativeListV2DefaultComposition()
+                spec.Composition.ListOrder := ["title", "overview", "shortcuts", "lists", "choice", "field", "actions", "feedback", "footer"]
+                spec.Composition.RowActions := ["remove", "edit"]
+            }
+            editor := NativeListV2Content(variantGui, parent, spec, view, 604)
+            if count <= 2
+            {
+                if !editor.HasOwnProp("ListRows") || editor.ListRows.Length != count || editor.HasOwnProp("Mode")
+                    return false
+                if count = 2
+                {
+                    editor.ListRows[1].GetPos(&x1, &y1, &w1, &h1)
+                    editor.ListRows[2].GetPos(&x2, &y2, &w2, &h2)
+                    if x1 != x2 || y1 + h1 >= y2 || editor.BoundEdit.Value != "6"
+                        return false
+                    editor.BoundEdit.GetPos(, &editY, , &editH)
+                    editor.Buttons["add"].GetPos(, &addY)
+                    if editY + editH > addY || editor.RowActions[1] != "remove" || editor.RowActions[2] != "edit"
+                        return false
+                    descriptionFound := false
+                    for control in variantGui
+                        if control.Type = "Text" && StrReplace(control.Text, Chr(10), " ") = spec.BoundField.Description
+                        {
+                            control.GetPos(&descX, &descY)
+                            descriptionFound := descX = x1 && descY >= editY + editH
+                        }
+                    if !descriptionFound
+                        return false
+                    editor.BoundEdit.Value := "9"
+                    if parentEdit.Value != "6"
+                        return false
+                }
+                NativeListV2SelectList(editor, count)
+            }
+            else
+            {
+                if !editor.HasOwnProp("Mode") || editor.HasOwnProp("ListRows")
+                    return false
+                editor.Mode.Choose(count)
+                NativeMacroListSwitch(editor)
+            }
+            NativeListV2Choose(editor, 5), NativeListV2Action(editor, "add")
+            if editor.Lists[count].Length != 1 || editor.Lists[count][1].Kind != "fixed"
+                return false
+            for index, rows in editor.Lists
+                if index != count && rows.Length
+                    return false
+        }
+        finally
+        {
+            if IsObject(editor)
+            {
+                editor.Closed := true
+                if editor.HasOwnProp("ScrollBars")
+                    for bar in editor.ScrollBars
+                        NativeListScrollClose(bar)
+                if editor.HasOwnProp("ScrollBars")
+                    editor.ScrollBars := []
+            }
+            DestroyScaledMenu(variantGui)
+        }
+    }
+    return true
 }
 
 CheckNativeListV2ModalClose(owner, spec, view)
@@ -6778,4 +7299,271 @@ NativeListV2PaintProbe(editor, control, kind, itemIndex, state, background)
             DllCall("gdi32\DeleteDC", "Ptr", memoryDC)
         DllCall("user32\ReleaseDC", "Ptr", control.Hwnd, "Ptr", sourceDC)
     }
+}
+
+CheckNativeMacroPanelLayouts()
+{
+    folder := A_Temp "\tes3np-layout-check-" NewLauncherFileId()
+    try
+    {
+        DirCreate(folder)
+        IniWrite("1", folder "\macro.ini", "Macro", "PanelProtocol")
+        basePath := folder "\panel.ini", altPath := folder "\panel-detail.ini"
+        for path in [basePath, altPath]
+        {
+            IniWrite("1", path, "Panel", "Fields")
+            IniWrite(path = basePath ? "selection" : "title", path, "Field1", "Id")
+            IniWrite("Value", path, "Field1", "Label")
+        }
+        IniWrite("detail", basePath, "Panel", "Layouts")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || !spec.HasOwnProp("Layouts") || spec.Layouts.Count != 1
+            || spec.Fields[1].Id != "selection" || spec.Layouts["detail"].Fields[1].Id != "title"
+            return false
+        link := {Folder: folder, PanelSpec: spec, PanelSerial: 2}
+        path := folder "\panel-view.ini"
+        IniWrite("2", path, "Panel", "Ack")
+        IniWrite("Ready", path, "Panel", "Status")
+        IniWrite("", path, "Panel", "Message")
+        IniWrite("detail", path, "Panel", "Layout")
+        IniWrite("Edit item", path, "Panel", "Title")
+        IniWrite("Item", path, "Values", "title")
+        view := ReadNativeMacroPanelView(link)
+        if !IsObject(view) || view.Layout != "detail" || view.Title != "Edit item"
+            || view.Spec != spec.Layouts["detail"] || view.Values["title"] != "Item"
+            return false
+        IniWrite("../detail", path, "Panel", "Layout")
+        if IsObject(ReadNativeMacroPanelView(link))
+            return false
+        IniWrite("main", path, "Panel", "Layout")
+        IniWrite("1", path, "Values", "selection")
+        view := ReadNativeMacroPanelView(link)
+        if !IsObject(view) || view.Spec != spec || view.Values["selection"] != "1"
+            return false
+        IniWrite("detail,detail", basePath, "Panel", "Layouts")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("detail", basePath, "Panel", "Layouts")
+        if NativeMacroListLaunchArguments(spec) != ""
+            return false
+        IniWrite("1", altPath, "Panel", "Buttons")
+        IniWrite("list", altPath, "Button1", "Id")
+        IniWrite("List", altPath, "Button1", "Caption")
+        IniWrite("2", altPath, "ListEditor", "Protocol")
+        IniWrite("list", altPath, "ListEditor", "Button")
+        IniWrite("List", altPath, "ListEditor", "Title")
+        IniWrite("1", altPath, "ListEditor", "Lists")
+        IniWrite("Items", altPath, "ListEditor", "List1")
+        IniWrite("1", altPath, "ListEditor", "NumericProperties")
+        IniWrite("1", altPath, "ListEditor", "RouteTiming")
+        IniWrite("1", altPath, "ListEditor", "RouteSubset")
+        spec := ReadNativeMacroPanelSpec(folder)
+        expected := " --tes3np-list-numeric-v1 --tes3np-list-route-timing-v1 --tes3np-list-route-subset-v1 --tes3np-list-editor-v2"
+        if !IsObject(spec) || NativeMacroListEditorEnabled(spec)
+            || NativeMacroListLaunchArguments(spec) != expected
+            || NativeMacroListLaunchArguments(spec.Layouts["detail"]) != expected
+            return false
+        IniWrite("Example overview", altPath, "ListEditor", "Description")
+        IniWrite("Example shortcut help", altPath, "ListEditor", "ShortcutDescription")
+        IniWrite("Example list help", altPath, "ListEditor", "List1Description")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || spec.Layouts["detail"].ListEditor.Description != "Example overview"
+            || spec.Layouts["detail"].ListEditor.ShortcutDescription != "Example shortcut help"
+            || spec.Layouts["detail"].ListEditor.ListDescriptions[1] != "Example list help"
+            || NativeMacroListLaunchArguments(spec) != expected
+            return false
+        oversized := ""
+        Loop 257
+            oversized .= "x"
+        IniWrite(oversized, altPath, "ListEditor", "List1Description")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniDelete(altPath, "ListEditor", "Description")
+        IniDelete(altPath, "ListEditor", "ShortcutDescription")
+        IniDelete(altPath, "ListEditor", "List1Description")
+        contentFields := Map("ContentVersion", "1", "ActionButtons", "add,duplicate", "FooterButtons", "apply,cancel",
+            "Caption_add", "Insert", "Caption_duplicate", "Copy", "Caption_apply", "Keep", "Caption_cancel", "Back",
+            "FocusCaption", "Selected group", "BusyCloseCaption", "Dismiss", "ActionAlignment", "left", "FooterAlignment", "center",
+            "WideWidth", "1000", "NarrowWidth", "660", "ColumnThreshold", "800", "WideRows", "7", "NarrowRows", "4")
+        for key, value in contentFields
+            IniWrite(value, altPath, "ListEditor", key)
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || spec.Layouts["detail"].ListEditor.Content.Actions[1][2] != "Insert"
+            || spec.Layouts["detail"].ListEditor.Content.CancelCaption != "Back"
+            || spec.Layouts["detail"].ListEditor.Content.WideRows != 7
+            || NativeMacroListLaunchArguments(spec) != expected
+            return false
+        for invalid in ["add,add", "execute", "add,unknown"]
+        {
+            IniWrite(invalid, altPath, "ListEditor", "ActionButtons")
+            if IsObject(ReadNativeMacroPanelSpec(folder))
+                return false
+        }
+        IniWrite("add,duplicate", altPath, "ListEditor", "ActionButtons")
+        IniWrite("apply", altPath, "ListEditor", "FooterButtons")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        for key, value in contentFields
+            IniDelete(altPath, "ListEditor", key)
+        bodyPath := folder "\body-detail.ini"
+        IniWrite("1", bodyPath, "Body", "Controls")
+        IniWrite("field", bodyPath, "Control1", "Type")
+        IniWrite("title", bodyPath, "Control1", "Field")
+        section := "ListPropertyEditor"
+        propertyContent := NativeListV2DefaultPropertyContent()
+        for key, value in propertyContent.Copy
+            IniWrite(value, bodyPath, section, key)
+        IniWrite("1", bodyPath, section, "Version")
+        IniWrite("route-down,route-up,edit-step", bodyPath, section, "RouteOrder")
+        IniWrite("cancel,ok", bodyPath, section, "FooterOrder")
+        IniWrite("Adjust item", bodyPath, section, "Title")
+        IniWrite("Keep item", bodyPath, section, "Apply")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || !spec.Layouts["detail"].ListEditor.HasOwnProp("PropertyContent")
+            return false
+        declared := spec.Layouts["detail"].ListEditor.PropertyContent
+        if declared.Copy["Title"] != "Adjust item" || declared.Copy["Apply"] != "Keep item"
+            || declared.RouteOrder[1] != "route-down" || declared.FooterOrder[1] != "cancel"
+            || NativeMacroListLaunchArguments(spec) != expected
+            return false
+        definitions := NativeListV2PropertyButtons(declared, declared.RouteOrder, false)
+        if definitions.Length != 2 || definitions[1][1] != "route-down" || definitions[2][1] != "route-up"
+            return false
+        for invalid in ["route-up,route-up,edit-step", "route-up,route-down,execute", "route-up,route-down"]
+        {
+            IniWrite(invalid, bodyPath, section, "RouteOrder")
+            if IsObject(ReadNativeMacroPanelSpec(folder))
+                return false
+        }
+        IniWrite("route-down,route-up,edit-step", bodyPath, section, "RouteOrder")
+        IniWrite("cancel,cancel", bodyPath, section, "FooterOrder")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("cancel,ok", bodyPath, section, "FooterOrder")
+        IniWrite("2", bodyPath, section, "Version")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniDelete(bodyPath, section, "Version")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("1", bodyPath, section, "Version")
+        IniDelete(bodyPath, section, "Apply")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        oversized := ""
+        Loop 49
+            oversized .= "x"
+        IniWrite(oversized, bodyPath, section, "Apply")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("Keep item", bodyPath, section, "Apply")
+        composition := NativeListV2DefaultComposition()
+        compositionSection := "ListModalComposition"
+        IniWrite("1", bodyPath, compositionSection, "Version")
+        for key, value in composition.Copy
+            IniWrite(value, bodyPath, compositionSection, key)
+        for key in ["ListOrder", "PropertyOrder", "DetailOrder", "DetailFooter", "RowActions"]
+        {
+            orderText := ""
+            for item in composition.%key%
+                orderText .= (orderText = "" ? "" : ",") item
+            IniWrite(orderText, bodyPath, compositionSection, key)
+        }
+        ; A complete declaration requires both pre-existing content contracts.
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        for key, value in contentFields
+            IniWrite(value, altPath, "ListEditor", key)
+        IniWrite("Adjust value", bodyPath, compositionSection, "DetailTitle")
+        IniWrite("cancel,ok", bodyPath, compositionSection, "DetailFooter")
+        IniWrite("remove,edit", bodyPath, compositionSection, "RowActions")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || !spec.Layouts["detail"].ListEditor.HasOwnProp("Composition")
+            return false
+        declaredComposition := spec.Layouts["detail"].ListEditor.Composition
+        if declaredComposition.Copy["DetailTitle"] != "Adjust value"
+            || declaredComposition.DetailFooter[1] != "cancel" || declaredComposition.RowActions[1] != "remove"
+            || NativeMacroListLaunchArguments(spec) != expected
+            return false
+        for invalid in ["edit,edit", "edit,execute", "edit"]
+        {
+            IniWrite(invalid, bodyPath, compositionSection, "RowActions")
+            if IsObject(ReadNativeMacroPanelSpec(folder))
+                return false
+        }
+        IniWrite("remove,edit", bodyPath, compositionSection, "RowActions")
+        IniWrite("title,overview,shortcuts,choice,lists,actions,field,feedback,footer", bodyPath, compositionSection, "ListOrder")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("title,overview,shortcuts,lists,choice,field,actions,feedback,footer", bodyPath, compositionSection, "ListOrder")
+        IniWrite("title,context,label,default,input,restore,feedback,execute", bodyPath, compositionSection, "DetailOrder")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("title,context,label,default,input,restore,feedback,footer", bodyPath, compositionSection, "DetailOrder")
+        IniWrite("2", bodyPath, compositionSection, "Version")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("1", bodyPath, compositionSection, "Version")
+        IniDelete(bodyPath, compositionSection, "DetailApply")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("Apply", bodyPath, compositionSection, "DetailApply")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec)
+            return false
+        IniDelete(bodyPath, compositionSection)
+        for key, value in contentFields
+            IniDelete(altPath, "ListEditor", key)
+        oversized := ""
+        Loop 8193
+            oversized .= "x"
+        FileAppend(oversized, bodyPath, "UTF-16")
+        if FileGetSize(bodyPath) <= 16384 || IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        FileDelete(bodyPath)
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || spec.Layouts["detail"].ListEditor.HasOwnProp("PropertyContent")
+            return false
+        IniWrite("title", altPath, "ListEditor", "Field")
+        IniWrite("Example help", altPath, "ListEditor", "FieldDescription")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || spec.Layouts["detail"].ListEditor.BoundField.Id != "title"
+            || !spec.Layouts["detail"].Fields[1].ListEditorField
+            || spec.Layouts["detail"].ListEditor.BoundField.Description != "Example help"
+            return false
+        IniWrite("missing", altPath, "ListEditor", "Field")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniDelete(altPath, "ListEditor", "Field")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniDelete(altPath, "ListEditor", "FieldDescription")
+        ; Conflicting capabilities across views must fail package parsing.
+        IniWrite("1", basePath, "Panel", "Buttons")
+        IniWrite("list", basePath, "Button1", "Id")
+        IniWrite("List", basePath, "Button1", "Caption")
+        IniWrite("1", basePath, "ListEditor", "Protocol")
+        IniWrite("list", basePath, "ListEditor", "Button")
+        IniWrite("List", basePath, "ListEditor", "Title")
+        IniWrite("1", basePath, "ListEditor", "Lists")
+        IniWrite("Items", basePath, "ListEditor", "List1")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniDelete(basePath, "ListEditor")
+        IniDelete(basePath, "Panel", "Buttons")
+        IniDelete(basePath, "Button1")
+        IniWrite("event-grid", altPath, "Field1", "Type")
+        IniWrite("3", altPath, "Field1", "Slots")
+        IniWrite("1", altPath, "Field1", "Columns")
+        IniWrite("rows", altPath, "Field1", "Style")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || !spec.Layouts["detail"].Fields[1].RowStyle
+            return false
+        IniWrite("2", altPath, "Field1", "Columns")
+        return !IsObject(ReadNativeMacroPanelSpec(folder))
+    }
+    catch
+        return false
+    finally
+        try DirDelete(folder, true)
 }

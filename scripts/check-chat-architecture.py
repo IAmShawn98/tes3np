@@ -225,7 +225,7 @@ expect(
 expect(
     "Banner presentation is independent of Discord authentication",
     "if (activationId == 0 || closingChat || IsDisposed) return;" in source
-    and "void RefreshHappyHourBanner()\n    {\n        if ((!restartNotice.Active && happyHourEndsAt <= DateTimeOffset.UtcNow) || !IsWindow(owner))" in source
+    and "void RefreshHappyHourBanner()\n    {\n        if ((!restartNotice.BannerActive && happyHourEndsAt <= DateTimeOffset.UtcNow) || !IsWindow(owner))" in source
     and "void DetectLatestHappyHour()\n    {\n        if (closingChat || IsDisposed) return;" in source,
 )
 expect(
@@ -1874,7 +1874,7 @@ expect(
     "Jiub Happy Hour face must use only the existing verified banner signal",
     "OnMessage(0x8334, LauncherHappyHourFaceStateChanged)" in jiub_ui
     and "PostMessage(owner, 0x8334, active ? new IntPtr(1) : IntPtr.Zero" in source
-    and "SyncAnnouncementFace(!restartNotice.Active && happyHourEndsAt > DateTimeOffset.UtcNow);" in source
+    and "SyncAnnouncementFace(!restartNotice.BannerActive && happyHourEndsAt > DateTimeOffset.UtcNow);" in source
     and "SyncAnnouncementFace(false);" in source
     and "NotifyLauncherHappyHourFace(active);" in source
     and "HappyHourBannerVisible := visible" in jiub_ui,
@@ -1883,7 +1883,7 @@ expect(
     "Jiub Happy Hour face must follow banner close, hide and restore",
     'banner.FormClosed += (_, _) => {' in source
     and 'if (!happyHourBanner.Visible) {' in source
-    and 'happyHourBanner.Show();\n                    // The verified banner is visible again after a launcher restore.\n                    SyncAnnouncementFace(!restartNotice.Active && happyHourEndsAt > DateTimeOffset.UtcNow);' in source
+    and 'happyHourBanner.Show();\n                    // The verified banner is visible again after a launcher restore.\n                    SyncAnnouncementFace(!restartNotice.BannerActive && happyHourEndsAt > DateTimeOffset.UtcNow);' in source
     and 'happyHourBanner.Hide();\n                // Keep Jiub\'s appearance in sync when the banner is hidden.\n                SyncAnnouncementFace(false);' in source,
 )
 expect(
@@ -2391,6 +2391,11 @@ expect(
     and 'Macro state must precede the rename button.' in launcher_smoke_tests
     and 'SetAccessibleTextFont(itemRow.Status, state.Error ? "cB22222" : "c241408")' in macro_menu_ui
     and 'Inline macro state overlaps name, rename or actions.' in launcher_smoke_tests
+    and 'face.AccessibleWrappedName := false' in macro_menu_ui
+    and 'statusLaneW := Max(statusLaneW,' in macro_menu_ui
+    and 'row.PreferredNameWidth' in macro_menu_ui
+    and 'Extension name must retain full text and single-line fitting.' in launcher_smoke_tests
+    and 'Long paged extension names must remain single-line without losing stored text.' in launcher_smoke_tests
     and 'Macro state color change altered the measured font.' in launcher_smoke_tests
     and 'CharacterPage.MacroViewportHeight := slots * pitch - 12' in macro_menu_ui
     and ': 144 + visibleCount * rowPitch + populatedOffset' in macro_menu_ui
@@ -2611,7 +2616,7 @@ expect(
     and 'NativeMacroChoiceGridPlan(field.Choices.Length, minWidth, buttonHeight, editWidth)' in macro_menu_ui
     and 'NativeMacroChoiceGridPlan(9, minWidth, 34)' in launcher_smoke_tests
     and 'intro := ReadNativeMacroPanelIntro(path)' in macro_menu_ui
-    and 'y := AddNativeMacroPanelIntro(panel, link.PanelSpec.Intro, y, contentWidth)' in macro_menu_ui
+    and 'y := AddNativeMacroPanelIntro(panel, spec.Intro, y, contentWidth)' in macro_menu_ui
     and 'AddGoldPromptCopy(panel, 28, y, contentWidth, 20, copy)' in macro_menu_ui
     and 'spec.Intro.Paragraphs.Length != 2' in launcher_smoke_tests
     and 'statusHeight := NativeMacroStatusHeight(status, initialStatus)' in macro_menu_ui
@@ -2693,6 +2698,21 @@ expect(
     and 'MacroQuickKeyRoute' not in macro_menu_ui
     and 'EditMacroQuickKeyPlan' not in macro_menu_ui
     and 'auto-potting' not in macro_menu_ui,
+)
+
+expect(
+    "Optional native panel layouts are declared, bounded and acknowledgement-gated",
+    'base.Layouts := variants' in macro_menu_ui
+    and 'spec := spec.Layouts[layout]' in macro_menu_ui
+    and 'if !spec.Layouts.Has(layout)' in macro_menu_ui
+    and in_order(macro_menu_ui, 'if view.Ack < panel.Waiting', 'view.Layout != panel.Layout', 'OpenNativeMacroPanel(panel.Item, link)')
+    and 'for field in spec.Fields' in macro_menu_ui
+    and 'field.RowStyle := style = "rows"' in macro_menu_ui
+    and 'listArg := NativeMacroListLaunchArguments(panelSpec)' in macro_menu_ui
+    and 'NativeMacroListLaunchArguments(base)' in macro_menu_ui
+    and 'NativeMacroListCapabilitiesEqual(editor, layout.ListEditor)' in macro_menu_ui
+    and 'NativeMacroListLaunchArguments(spec) != expected' in launcher_smoke_tests
+    and 'CheckNativeMacroPanelLayouts()' in launcher_smoke_tests,
 )
 
 expect(
@@ -3097,7 +3117,7 @@ expect(
     and 'VerifiedRestartEvent = verifiedRestartEventIds.Contains(e.Key)' in source
     and 'var sent = DiscordTimestamp(id);' in restart_notice
     and 'id <= LastEventId' in restart_notice
-    and 'restartNotice.Active ? "SERVER RESTART" : "HAPPY HOUR ACTIVE"' in happy_hour_banner
+    and 'restartNotice.BannerActive ? "SERVER RESTART" : "HAPPY HOUR ACTIVE"' in happy_hour_banner
     and 'HappyHourBannerTime(restartNotice.Deadline)' in happy_hour_banner
     and 'RestartSourceWindowCovered(happyHourSearchOldestId)' in chat_history
     and 'watch.Tick += (_, _) => MaintainRestartNotice();' in chat_window
@@ -3108,6 +3128,20 @@ expect(
     and 'nextRestartStatusHeartbeat = now.AddSeconds(10);' in restart_notice
     and 'CheckRestartNoticeCoverage()' in source
     and "'--check-restart-notices'" in windows_build,
+)
+expect(
+    "Verified reboot confirmation holds only the shared presentation for 30 seconds",
+    'RecoveryBannerDuration = TimeSpan.FromSeconds(30)' in restart_notice
+    and 'public bool BannerActive => Active || RecoveryPending;' in restart_notice
+    and 'recovered && sent >= now - RecoveryBannerDuration' in restart_notice
+    and 'RecoveryUntil = now + RecoveryBannerDuration;' in restart_notice
+    and 'if (restartNotice.ExpireRecovery(now))' in restart_notice
+    and 'if (!restartNotice.BannerActive) return;' in restart_notice
+    and 'restartNotice.RecoveryPending ? "Server was just rebooted"' in happy_hour_banner
+    and 'happyHourBannerClockText = restartNotice.RecoveryPending ? ""' in happy_hour_banner
+    and 'tracker.ExpireRecovery(confirmedAt.AddSeconds(30))' in restart_notice
+    and 'tracker.ResolveStatus(probe, "Discord", confirmedAt.AddSeconds(29))' in restart_notice
+    and 'if (restartNotice.BannerActive) SyncAnnouncementFace(false);' in happy_hour_banner,
 )
 theme_heading_sources = [
     "src/ui/update-dialogs.ahk", "src/ui/update-notes.ahk", "src/ui/patcher.ahk",
@@ -3185,10 +3219,111 @@ v2_open = section_between(macro_menu_ui, "\nOpenNativeListV2Editor(panel)\n{", "
 expect(
     "List instance popup completes geometry and row population before reveal",
     in_order(v2_open, 'ScaleOwnedMenuContent(popup, scale)', 'NativeListV2SetItemHeights(editor)',
-             'NativeListV2RefreshRows(editor, 1)', 'ShowGoldNativePrompt(popup, scale)'),
+             'NativeListV2RefreshAll(editor)', 'ShowGoldNativePrompt(popup, scale)'),
+)
+expect(
+    "Modern list descriptive copy is optional extension metadata, not Character Trainer text",
+    'IniRead(path, "ListEditor", "Description", "")' in macro_menu_ui
+    and 'IniRead(path, "ListEditor", "ShortcutDescription", "")' in macro_menu_ui
+    and 'IniRead(path, "ListEditor", "List" A_Index "Description", "")' in macro_menu_ui
+    and 'spec.ListDescriptions[index]' in macro_menu_ui
+    and 'AddNativeBalancedCopy(popup, 28, y, width, spec.Description, false)' in macro_menu_ui
+    and 'AddNativeBalancedCopy(popup, 28, y, width, spec.ShortcutDescription, false)' in macro_menu_ui
+    and 'Actions are customizable automation blocks' not in macro_menu_ui
+    and 'Press F8 to toggle the repeating actions' not in macro_menu_ui
+    and 'Example overview supplied by the extension.' in launcher_smoke_tests
+    and 'Example list help' in launcher_smoke_tests,
+)
+expect(
+    "Opt-in modern list content definitions are macro-owned and validated",
+    'ReadNativeListContentSpec(path)' in macro_menu_ui
+    and 'spec.Content.Actions' in macro_menu_ui
+    and 'spec.Content.Footer' in macro_menu_ui
+    and 'spec.Content.FocusCaption' in macro_menu_ui
+    and 'spec.Content.WideWidth' in macro_menu_ui
+    and 'content.ColumnThreshold' in macro_menu_ui
+    and 'ContentVersion' in launcher_smoke_tests
+    and 'editor.Buttons["add"].Text != "Insert"' in launcher_smoke_tests
+    and '["add,add", "execute", "add,unknown"]' in launcher_smoke_tests,
+)
+property_content = section_between(macro_menu_ui, "\nReadNativeListPropertyContent(path)\n{", "\nNativeListV2PropertyButtons(")
+property_dialog = section_between(macro_menu_ui, "\nOpenNativeListV2Property(editor, mode, index, row, requiredValueOnly := false)\n{", "\nCloseNativeListV2Property(")
+expect(
+    "Optional versioned event property content is package-defined and uses only validated native actions",
+    'RegExMatch(IniRead(bodyPath)' in macro_menu_ui
+    and 'listEditor.PropertyContent := propertyContent' in macro_menu_ui
+    and 'FileGetSize(path) > 16384' in macro_menu_ui
+    and 'IniRead(path, section, "Version", "") != "1"' in property_content
+    and 'NativeMacroPanelText(value, limit)' in property_content
+    and 'keys.Length != group[2].Length' in property_content
+    and 'if !allowed || seen.Has(key)' in property_content
+    and 'editor.Spec.PropertyContent : NativeListV2DefaultPropertyContent()' in property_dialog
+    and 'copy["Title"]' in property_dialog
+    and 'NativeListV2PropertyButtons(content, content.RouteOrder' in property_dialog
+    and 'NativeListV2PropertyButtons(content, content.FooterOrder)' in property_dialog
+    and 'child.Content.Copy["NameLabel"]' in macro_menu_ui
+    and 'child.Buttons["ok"].Text != "Keep item"' in launcher_smoke_tests
+    and 'child.Buttons["ok"].Text != "Apply event"' in launcher_smoke_tests
+    and 'route-up,route-down,execute' in launcher_smoke_tests,
+)
+modal_composition = section_between(macro_menu_ui, "\nReadNativeListComposition(path)\n{", "\nNativeListV2DetailButtons(")
+expect(
+    "List and nested property composition is package-owned with bounded blocks and native action IDs",
+    'listEditor.Composition := composition' in macro_menu_ui
+    and 'IniRead(path, section, "Version", "") != "1"' in modal_composition
+    and 'declared.Length != allowed.Length' in modal_composition
+    and 'if !found || seen.Has(token)' in modal_composition
+    and 'seen["lists"] > seen["choice"]' in modal_composition
+    and 'for block in composition.ListOrder' in macro_menu_ui
+    and 'for block in composition.PropertyOrder' in property_dialog
+    and 'for block in composition.DetailOrder' in macro_menu_ui
+    and 'NativeListV2DetailButtons(composition, composition.DetailFooter, timing)' in macro_menu_ui
+    and 'editor.RowActions := composition.RowActions' in macro_menu_ui
+    and 'Action: editor.RowActions[x >= right - lane ? 2 : 1]' in macro_menu_ui
+    and 'detail.Buttons["ok"].Text != "Keep value"' in launcher_smoke_tests
+    and 'detail.Feedback.Text != "Check the value."' in launcher_smoke_tests
+    and 'edit,execute' in launcher_smoke_tests
+    and 'editY + editH > addY' in launcher_smoke_tests,
 )
 v1_close = section_between(macro_menu_ui, "\nCloseNativeMacroListEditor(panel, *)\n{", "\nReadNativeMacroPanelSpec(folder)")
 v2_close = section_between(macro_menu_ui, "\nCloseNativeListV2Editor(editor)\n{", "\nOpenNativeListV2Property(")
+expect(
+    "Modern native list views select independent targets without altering action data or wire format",
+    'NativeListV2LayoutPlan(spec.Names.Length, width)' in macro_menu_ui
+    and 'modern := spec.Names.Length <= 2' in macro_menu_ui
+    and 'NativeListV2SelectList(editor, entry.ListIndex)' in macro_menu_ui
+    and 'editor.ListLabels[entry.ListIndex]' in macro_menu_ui
+    and 'NativeListV2RefreshAll(editor)' in macro_menu_ui
+    and 'IniWrite(boundValue, path, "Values", spec.ListEditor.BoundField.Id)' in macro_menu_ui
+    and 'panel.Edits[id].Value := view.Values[id]' in macro_menu_ui
+    and 'CheckNativeListV2LayoutVariants()' in launcher_smoke_tests
+    and 'Two native lists must have distinct side-by-side geometry.' in launcher_smoke_tests,
+)
+expect(
+    "Modern Action List refinements preserve shared data and native scrollbar input",
+    'NativeListV2MoveAcross(editor, source, from, id, hit.List, hit.Insert)' in macro_menu_ui
+    and 'ListV2CommandText(999999999, listsDraft)' in macro_menu_ui
+    and 'NativeListV2DrawCarets(dc, markX' in macro_menu_ui
+    and 'NativeListV2FocusLabels(editor)' in macro_menu_ui
+    and 'Drag actions to reorder them or move them between lists.' in macro_menu_ui
+    and 'AddNativeBalancedCopy(popup, 28, y, lowerWidth, field.Description, !modern)' in macro_menu_ui
+    and 'PaintNativeGoldScrollBar(' not in macro_menu_ui
+    and 'GetWindowDC' not in section_between(macro_menu_ui, '\nNativeListV2SubclassProc(', '\nNativeListV2HandleMessage(')
+    and 'NativeListScrollCreate(editor, rows' in macro_menu_ui
+    and '-0x200000 -0x100000 Background241C12' in macro_menu_ui
+    and 'StartUpdateNotesDrag(bar.Drag.PanelHwnd, bar.Thumb.Hwnd, bar.Track.Hwnd' in macro_menu_ui
+    and 'JumpMissedUpdateList(bar.Page, bar.Track, bar.Refresh)' in macro_menu_ui
+    and 'UpdateNotesMouseWheel(bar.Lane.Hwnd, bar.Page, bar.Refresh' in macro_menu_ui
+    and (chat_root / 'scrollbar-texture.b64').read_text(encoding='utf-8-sig').strip() in macro_menu_ui
+    and 'CheckNativeListV2GoldScrollbar(editor)' in launcher_smoke_tests
+    and 'NativeListV2ParentMetrics(parent)' in macro_menu_ui
+    and 'NativeListV2BoundField(editor, parent, spec.BoundField, y + 6, width, sharedMetrics)' in macro_menu_ui
+    and 'lowerWidth, sharedMetrics, "center")' in macro_menu_ui
+    and 'AddNativeMacroPanelEdit(popup, inputY, metrics.InputHeight, false, inputWidth * 2)' in macro_menu_ui
+    and 'CheckNativeListV2SharedSizing()' in launcher_smoke_tests
+    and 'CheckNativeListV2TransferData()' in launcher_smoke_tests
+    and 'CheckNativeListV2DragTransfer(editor)' in launcher_smoke_tests,
+)
 expect(
     "List modal closes re-enable their settings owner before popup destruction without forcing focus",
     in_order(v1_close, 'DllCall("EnableWindow", "Ptr", panel.Gui.Hwnd, "Int", 1)', 'CloseGoldNativePrompt(editor.Gui)')

@@ -24,7 +24,18 @@ internal sealed partial class GameChatWindow
     {
         public ulong LastEventId { get; private set; }
         public DateTimeOffset Deadline { get; private set; }
+        static readonly TimeSpan RecoveryBannerDuration = TimeSpan.FromSeconds(30);
+        public DateTimeOffset RecoveryUntil { get; private set; }
         public bool Active => Deadline != default;
+        public bool RecoveryPending => RecoveryUntil != default;
+        public bool BannerActive => Active || RecoveryPending;
+
+        public bool ExpireRecovery(DateTimeOffset now)
+        {
+            if (!RecoveryPending || now < RecoveryUntil) return false;
+            RecoveryUntil = default;
+            return true;
+        }
         public bool IsOffline(DateTimeOffset now) => Active && now >= Deadline;
 
         public (ServerStatusState Status, string Source) ResolveStatus(
@@ -41,6 +52,11 @@ internal sealed partial class GameChatWindow
             {
                 recovered = Active;
                 Deadline = default;
+                // Retain the banner for 30 seconds after a fresh, verified
+                // completion of a tracked restart. Old archive replays do
+                // not start a new display window or extend an existing one.
+                if (recovered && sent >= now - RecoveryBannerDuration)
+                    RecoveryUntil = now + RecoveryBannerDuration;
             }
             else
             {
@@ -50,6 +66,7 @@ internal sealed partial class GameChatWindow
                 if (!Active && deadline <= now &&
                     (!allowExpired || deadline < now.AddMinutes(-10))) return false;
                 Deadline = deadline;
+                RecoveryUntil = default;
             }
             LastEventId = id;
             return true;
@@ -106,8 +123,14 @@ internal sealed partial class GameChatWindow
 
     void MaintainRestartNotice()
     {
-        if (closingChat || IsDisposed || !restartNotice.Active) return;
+        if (closingChat || IsDisposed) return;
         var now = DateTimeOffset.UtcNow;
+        if (restartNotice.ExpireRecovery(now))
+        {
+            nextRestartBannerRefresh = default;
+            RefreshHappyHourBanner();
+        }
+        if (!restartNotice.BannerActive) return;
         // Keep the IPC heartbeat fresh independently of asynchronous probes.
         if (restartNotice.IsOffline(now) && now >= nextRestartStatusHeartbeat)
         {
@@ -152,10 +175,31 @@ internal sealed partial class GameChatWindow
         }
         ulong done = IdAt(now.AddMinutes(3));
         if (!tracker.Observe(done, reboot, now.AddMinutes(3), true, out bool recovered) ||
-            !recovered || tracker.Active || tracker.IsOffline(now.AddMinutes(4)) ||
+            !recovered || tracker.Active || !tracker.BannerActive ||
+            tracker.RecoveryUntil != now.AddMinutes(3).AddSeconds(30) || tracker.IsOffline(now.AddMinutes(4)) ||
             tracker.Observe(last, Warning(10, "seconds"), now.AddMinutes(4), true, out _)) return 5;
         foreach (var probe in Enum.GetValues<ServerStatusState>())
             if (tracker.ResolveStatus(probe, "Discord", now.AddMinutes(4)) != (probe, "Discord")) return 10;
+        // Recovery presentation never extends the maintenance status override.
+        var confirmedAt = now.AddMinutes(3);
+        foreach (var probe in Enum.GetValues<ServerStatusState>())
+            if (tracker.ResolveStatus(probe, "Discord", confirmedAt.AddSeconds(29)) != (probe, "Discord")) return 11;
+        if (tracker.ExpireRecovery(confirmedAt.AddSeconds(29)) || !tracker.BannerActive ||
+            tracker.Observe(done, reboot, confirmedAt.AddSeconds(15), true, out _) ||
+            tracker.RecoveryUntil != confirmedAt.AddSeconds(30) ||
+            !tracker.ExpireRecovery(confirmedAt.AddSeconds(30)) || tracker.BannerActive ||
+            tracker.ExpireRecovery(confirmedAt.AddSeconds(31))) return 12;
+        var delayed = new RestartNoticeTracker();
+        if (!delayed.Observe(last, Warning(10, "seconds"), now.AddSeconds(-7), false, out _) ||
+            !delayed.Observe(done, reboot, confirmedAt.AddSeconds(31), true, out bool delayedRecovered) ||
+            !delayedRecovered || delayed.BannerActive) return 13;
+        var next = new RestartNoticeTracker();
+        if (!next.Observe(last, Warning(10, "seconds"), now.AddSeconds(-7), false, out _) ||
+            !next.Observe(done, reboot, confirmedAt.AddSeconds(2), true, out _) ||
+            next.RecoveryUntil != confirmedAt.AddSeconds(32) ||
+            !next.Observe(IdAt(confirmedAt.AddSeconds(5)), Warning(5, "minutes"),
+                confirmedAt.AddSeconds(5), false, out _) || next.RecoveryPending ||
+            !next.Active || next.IsOffline(confirmedAt.AddSeconds(32))) return 14;
         var cold = new RestartNoticeTracker();
         if (cold.Observe(last, Warning(10, "seconds"), now.AddMinutes(3), false, out _) ||
             cold.Observe(last, Warning(10, "seconds"), now.AddHours(2), true, out _) ||
@@ -164,7 +208,7 @@ internal sealed partial class GameChatWindow
             cold.Observe(IdAt(now.AddDays(1)), Warning(60, "minutes"), now, true, out _)) return 6;
         var replay = new RestartNoticeTracker();
         if (!replay.Observe(done, reboot, now.AddMinutes(4), true, out bool replayRecovered) ||
-            replayRecovered || replay.Active ||
+            replayRecovered || replay.BannerActive ||
             replay.Observe(last, Warning(10, "seconds"), now.AddMinutes(4), true, out _)) return 7;
         var rows = DiscordFeedReader.Read("[{\"id\":\"chat-messages-1-123\",\"body\":\"test\",\"verifiedRestartAuthor\":true}," +
             "{\"id\":\"chat-messages-1-124\",\"body\":\"test\",\"sourceAuthor\":\"Yagrum\"}]");

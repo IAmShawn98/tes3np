@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^[0-9a-f]{40}$')]
-    [string]$ExpectedRevision
+    [string]$ExpectedRevision,
+    [switch]$NoLaunch
 )
 $ErrorActionPreference = 'Stop'
 $releaseZipHash = '1fb8b349d465e4e41ff71d54755a63410b891ea2e6530409294585fd421f78d2'
@@ -119,7 +120,7 @@ try {
         }
     }
     Write-Host 'PASS: Fresh canonical launcher installation verified.' -ForegroundColor Green
-    Start-Process -FilePath (Join-Path $root 'tes3np.exe') -WorkingDirectory $root
+    if (!$NoLaunch) { Start-Process -FilePath (Join-Path $root 'tes3np.exe') -WorkingDirectory $root }
 } finally {
     $env:TES3NP_MARKERLESS_CONSOLE_EXE = $oldExe
     $env:TES3NP_MARKERLESS_CONSOLE_DLLS = $oldDlls

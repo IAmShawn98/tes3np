@@ -44,8 +44,9 @@ internal sealed partial class GameChatWindow
         NotifyLauncherHappyHourFace(active);
     }
 
-    string AnnouncementHeading => restartNotice.Active ? "SERVER RESTART" : "HAPPY HOUR ACTIVE";
-    string AnnouncementDetail => !restartNotice.Active ? "Mastery Points Are Doubled!" :
+    string AnnouncementHeading => restartNotice.BannerActive ? "SERVER RESTART" : "HAPPY HOUR ACTIVE";
+    string AnnouncementDetail => restartNotice.RecoveryPending ? "Server was just rebooted" :
+        !restartNotice.BannerActive ? "Mastery Points Are Doubled!" :
         happyHourBannerClockText.Length == 0 ? "Waiting for server reboot..." : "Server is restarting in";
 
     static Form GoldHappyHourWindow(int width, int height, string title)
@@ -101,7 +102,7 @@ internal sealed partial class GameChatWindow
         string heading = AnnouncementHeading;
         using var masteryFont = GameChatTypography.ThemeFont(12, System.Drawing.FontStyle.Bold);
         using var timerFont = GameChatTypography.ThemeFont(11, System.Drawing.FontStyle.Bold);
-        int width = 8 + (restartNotice.Active ? HappyHourRunWidth(heading, happyHourBannerRainbow.Font) :
+        int width = 8 + (restartNotice.BannerActive ? HappyHourRunWidth(heading, happyHourBannerRainbow.Font) :
             heading.Sum(ch => HappyHourRunWidth(ch.ToString(), happyHourBannerRainbow.Font)));
         width += HappyHourRunWidth(" - ", happyHourBannerRainbow.Font);
         width += HappyHourRunWidth(AnnouncementDetail, masteryFont);
@@ -113,7 +114,7 @@ internal sealed partial class GameChatWindow
         happyHourBannerRequiredWidth = happyHourBannerTitleInset.Right + 10;
         if (!happyHourBannerLayoutLogged) {
             happyHourBannerLayoutLogged = true;
-            Log((restartNotice.Active ? "SERVER RESTART" : "HAPPY HOUR") + " | Single-line banner measured width=" +
+            Log((restartNotice.BannerActive ? "SERVER RESTART" : "HAPPY HOUR") + " | Single-line banner measured width=" +
                 happyHourBannerRequiredWidth + "; text='" + heading +
                 " - " + AnnouncementDetail + " " +
                 happyHourBannerClockText + "'");
@@ -138,7 +139,7 @@ internal sealed partial class GameChatWindow
                 color, HappyHourLineFlags);
             x += width;
         }
-        if (restartNotice.Active)
+        if (restartNotice.BannerActive)
             DrawSegment(heading, headingFont, System.Drawing.Color.FromArgb(255, 156, 49));
         else
             for (int i = 0; i < heading.Length; i++)
@@ -191,7 +192,7 @@ internal sealed partial class GameChatWindow
         bool active = happyHourEndsAt > DateTimeOffset.UtcNow;
         // Derive the remaining time from the immutable, real Discord
         // expiry on every tick; never decrement a paused local counter.
-        happyHourBannerClockText = restartNotice.Active
+        happyHourBannerClockText = restartNotice.RecoveryPending ? "" : restartNotice.Active
             ? (restartNotice.IsOffline(DateTimeOffset.UtcNow) ? "" : HappyHourBannerTime(restartNotice.Deadline))
             : HappyHourBannerTime(happyHourEndsAt);
         happyHourBannerClockColor = restartNotice.Active
@@ -203,7 +204,7 @@ internal sealed partial class GameChatWindow
 
     void RefreshHappyHourBanner()
     {
-        if ((!restartNotice.Active && happyHourEndsAt <= DateTimeOffset.UtcNow) || !IsWindow(owner))
+        if ((!restartNotice.BannerActive && happyHourEndsAt <= DateTimeOffset.UtcNow) || !IsWindow(owner))
         {
             if (happyHourBanner is { IsDisposed: false }) happyHourBanner.Close();
             happyHourBanner = null;
@@ -212,13 +213,13 @@ internal sealed partial class GameChatWindow
         // Menus must not pause the active countdown. Leave the
         // separate dialog gate below to protect focus and z-order.
         RefreshHappyHourBannerClock();
-        if (restartNotice.Active) SyncAnnouncementFace(false);
+        if (restartNotice.BannerActive) SyncAnnouncementFace(false);
         if (OtherLauncherDialogOpen()) {
             // Leave existing launcher dialogs in control of focus/z-order.
             // This is the only gate before the single Happy Hour banner.
             if (DateTime.UtcNow - lastHappyHourBannerGateLog > TimeSpan.FromSeconds(10)) {
                 lastHappyHourBannerGateLog = DateTime.UtcNow;
-                Log(restartNotice.Active ? "SERVER RESTART | Banner waiting for launcher dialog" :
+                Log(restartNotice.BannerActive ? "SERVER RESTART | Banner waiting for launcher dialog" :
                     "HAPPY HOUR | Banner waiting for launcher dialog; messageId=" + lastHappyHourMessageId);
             }
             return;
@@ -293,10 +294,10 @@ internal sealed partial class GameChatWindow
             banner.Show();
             SetNativeWindowOwner(banner.Handle, owner);
             // Notify Jiub only after the verified Discord-backed banner shows.
-            SyncAnnouncementFace(!restartNotice.Active && happyHourEndsAt > DateTimeOffset.UtcNow);
+            SyncAnnouncementFace(!restartNotice.BannerActive && happyHourEndsAt > DateTimeOffset.UtcNow);
             // Initialize the visible clock on the first show as well.
             RefreshHappyHourBannerClock();
-            Log(restartNotice.Active ? "SERVER RESTART | Shared banner window created" :
+            Log(restartNotice.BannerActive ? "SERVER RESTART | Shared banner window created" :
                 "HAPPY HOUR | Banner window created for real message " +
                 lastHappyHourMessageId + "; expires=" + happyHourEndsAt.ToString("O"));
         }
@@ -307,11 +308,11 @@ internal sealed partial class GameChatWindow
             if (IsWindowVisible(owner) && !IsIconic(owner)) {
                 PositionHappyHourBanner();
                 if (happyHourBanner.Visible)
-                    SyncAnnouncementFace(!restartNotice.Active && happyHourEndsAt > DateTimeOffset.UtcNow);
+                    SyncAnnouncementFace(!restartNotice.BannerActive && happyHourEndsAt > DateTimeOffset.UtcNow);
                 if (!happyHourBanner.Visible) {
                     happyHourBanner.Show();
                     // The verified banner is visible again after a launcher restore.
-                    SyncAnnouncementFace(!restartNotice.Active && happyHourEndsAt > DateTimeOffset.UtcNow);
+                    SyncAnnouncementFace(!restartNotice.BannerActive && happyHourEndsAt > DateTimeOffset.UtcNow);
                 }
             } else if (happyHourBanner.Visible) {
                 happyHourBanner.Hide();
@@ -336,7 +337,7 @@ internal sealed partial class GameChatWindow
         happyHourTicker?.Stop();
         happyHourTicker?.Dispose();
         happyHourTicker = null;
-        if (!restartNotice.Active)
+        if (!restartNotice.BannerActive)
         {
             if (happyHourBanner is { IsDisposed: false }) happyHourBanner.Close();
             happyHourBanner = null;
@@ -346,10 +347,10 @@ internal sealed partial class GameChatWindow
         ticker.Tick += (_, _) => {
             if (happyHourEndsAt <= DateTimeOffset.UtcNow) {
                 ticker.Stop();
-                if (!restartNotice.Active) RefreshHappyHourBanner();
+                if (!restartNotice.BannerActive) RefreshHappyHourBanner();
                 return;
             }
-            if (!restartNotice.Active) RefreshHappyHourBanner();
+            if (!restartNotice.BannerActive) RefreshHappyHourBanner();
         };
         happyHourTicker = ticker;
         ticker.Start();
