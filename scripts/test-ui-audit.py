@@ -315,7 +315,11 @@ class InventoryCoverageTests(unittest.TestCase):
         self.assertIn("Floor(width * dpi)", windows)
         self.assertIn('Ceil(NumGet(bounds, 12, "Int") / dpi)', windows)
         self.assertIn('Ceil(NumGet(bounds, 0, "Int") / dpi)', windows)
-        self.assertIn("CharacterPage := CreateAccessibleLayoutGui(", characters)
+        self.assertIn("CharacterPage := CreateCharacterBookWindow(LauncherGui)", characters)
+        constructor = characters[characters.index("CreateCharacterBookWindow(owner)"):
+                                 characters.index("\nPrepareCharacterBookBackdrop(page, owner)")]
+        self.assertIn('page := CreateAccessibleLayoutGui("-Caption -Border +Owner" backdrop.Hwnd', constructor)
+        self.assertIn("page.BookBackdrop := backdrop", constructor)
         self.assertIn("settings := CreateAccessibleLayoutGui(", settings)
         self.assertNotIn("Round((w - padding) * A_ScreenDPI / 96)", settings)
 

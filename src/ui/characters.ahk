@@ -234,6 +234,61 @@ CharacterBookDescriptionY()
     return BookHeadingCopyY(CharacterPage.BookCharacterHeading, 70, 380, 30, 80)
 }
 
+; The cached Book and its dimmer share a native owner chain. Retaining both
+; HWNDs preserves the existing fast reopen and automatic owner restoration.
+CreateCharacterBookWindow(owner)
+{
+    backdrop := CreateGoldPromptBackdrop(owner)
+    try
+    {
+        page := CreateAccessibleLayoutGui("-Caption -Border +Owner" backdrop.Hwnd, "tes3np — Characters")
+        page.BookBackdrop := backdrop
+        return page
+    }
+    catch
+    {
+        backdrop.Destroy()
+        throw
+    }
+}
+
+PrepareCharacterBookBackdrop(page, owner)
+{
+    backdrop := page.BookBackdrop
+    ResizeGoldPromptBackdrop(backdrop, owner)
+    ; Stage the owner before the book; do not adopt a descendant's cloak.
+    return !RestoreHasProtectedDescendant(backdrop.Hwnd)
+        && AcquireNativePresentation(backdrop)
+}
+
+HideCharacterBookPresentation(page)
+{
+    backdrop := page.BookBackdrop
+    stage := !RestoreHasProtectedDescendant(backdrop.Hwnd)
+        && AcquireNativePresentation(backdrop)
+    try
+    {
+        page.Hide()
+        backdrop.Hide()
+    }
+    finally ReleaseNativePresentation(backdrop, stage)
+}
+
+DestroyCharacterBookWindow(page)
+{
+    backdrop := page.HasOwnProp("BookBackdrop") ? page.BookBackdrop : 0
+    try
+    {
+        if LiveInterfaceWindowHwnd(page)
+            DestroyScaledMenu(page)
+    }
+    finally
+    {
+        if LiveInterfaceWindowHwnd(backdrop)
+            backdrop.Destroy()
+    }
+}
+
 OpenCharacterPage(*)
 {
     global CharacterPage, LauncherGui, CharacterHeading, LaunchSettingsHeading, DataTransferButton, WipeCharacterButton, CharacterDescription, AddCharacterButton, CharacterRows, BookDragStrip, CharacterLimitNotice, ButtonFaces, EditorControls, V016CharacterLayoutApplied
@@ -247,6 +302,7 @@ OpenCharacterPage(*)
         ; the first re-Show can publish its empty background before Windows
         ; repaints child HWNDs. Keep the existing bitmap/controls intact and
         ; reveal only after the entire cached page has been repainted.
+        backdropStage := PrepareCharacterBookBackdrop(CharacterPage, LauncherGui)
         staged := SetPageCompositorCloak(CharacterPage, true)
         try
         {
@@ -268,14 +324,13 @@ OpenCharacterPage(*)
             CharacterPage.Show("Hide w" Round(960 * bookScale)
                 " h" Round((650 + GetCharacterBookExtra()) * bookScale))
             PositionOwnedMenuAtParent(CharacterPage, LauncherGui)
-            CharacterPage.Show()
-            if staged
-                RevealPaintedPage(CharacterPage)
+            PresentPreparedWindow(CharacterPage, "", CharacterPage.BookBackdrop)
         }
         finally
         {
             if staged
                 SetPageCompositorCloak(CharacterPage, false)
+            ReleaseNativePresentation(CharacterPage.BookBackdrop, backdropStage)
         }
         RefreshMacroProcesses()
         if MacroItems.Length
@@ -296,7 +351,7 @@ OpenCharacterPage(*)
     EditorControls := []
     ; A rebuilt character book needs its canonical button layout reapplied.
     V016CharacterLayoutApplied := false
-    CharacterPage := CreateAccessibleLayoutGui("-Caption -Border +Owner" LauncherGui.Hwnd, "tes3np — Characters")
+    CharacterPage := CreateCharacterBookWindow(LauncherGui)
     CharacterPage.BackColor := "FF00FF"
     CharacterPage.BookExtra := 0
     CharacterPage.BookFaceArtworkRevision := 0
@@ -369,6 +424,7 @@ OpenCharacterPage(*)
     RefreshProfiles()
     CharacterPage.InterfaceFontMode := AccessibilityTextSize
     PrepareWindowDisplay(CharacterPage)
+    backdropStage := PrepareCharacterBookBackdrop(CharacterPage, LauncherGui)
     staged := SetPageCompositorCloak(CharacterPage, true)
     try
     {
@@ -391,7 +447,7 @@ OpenCharacterPage(*)
                 BumpBookFaceArtworkRevision(CharacterPage)
         }
         PositionOwnedMenuAtParent(CharacterPage, LauncherGui)
-        CharacterPage.Show()
+        PresentPreparedWindow(CharacterPage, "", CharacterPage.BookBackdrop)
         ; Preserve the original magenta color key and custom button faces.
         RevealWindowDisplay(CharacterPage, true, !staged)
         if staged
@@ -401,6 +457,7 @@ OpenCharacterPage(*)
     {
         if staged
             SetPageCompositorCloak(CharacterPage, false)
+        ReleaseNativePresentation(CharacterPage.BookBackdrop, backdropStage)
     }
     if MacroItems.Length
         SetTimer(RefreshMacroProcesses, 1000)
@@ -881,7 +938,7 @@ CloseCharacterPage(*)
     startedAt := A_TickCount
     ShowLauncherWindow(true)
     preparedMs := A_TickCount - startedAt
-    CharacterPage.Hide()
+    HideCharacterBookPresentation(CharacterPage)
     hiddenMs := A_TickCount - startedAt
     ; Capture only slow transitions, with no character names or file paths.
     ; The video showed a visibly persistent book after Close, so measure the

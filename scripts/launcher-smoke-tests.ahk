@@ -4266,6 +4266,7 @@ CheckPreparedNativePromptPresentation()
     }
     FileAppend("PASS: prepared prompt and retained replacement presentation" Chr(10), "*")
     CheckGoldPromptBackdropCoverage()
+    CheckCharacterBookBackdropPresentation()
 }
 
 AssertGoldPromptWindowRect(hwnd, left, top, width, height)
@@ -4336,6 +4337,88 @@ CheckGoldPromptBackdropCoverage()
         root.Destroy()
     }
     FileAppend("PASS: full launcher and extended book backdrop coverage, preserved prompt centering and nested ownership" Chr(10), "*")
+}
+
+CheckCharacterBookBackdropPresentation()
+{
+    global LauncherGui, CharacterPage
+    previousLauncher := LauncherGui, previousBook := CharacterPage
+    root := Gui("-Caption -Border -DPIScale +ToolWindow", "Book backdrop fixture")
+    page := 0, prompt := 0
+    try
+    {
+        MonitorGetWorkArea(MonitorGetPrimary(), &left, &top, &right, &bottom)
+        x := left + 30, y := top + 40
+        root.Show("NA x" x " y" y " w400 h300")
+        LauncherGui := root
+        page := CreateCharacterBookWindow(root)
+        CharacterPage := page
+        dim := page.BookBackdrop, dimHwnd := dim.Hwnd, pageHwnd := page.Hwnd
+        if DllCall("GetWindow", "Ptr", pageHwnd, "UInt", 4, "Ptr") != dimHwnd
+            || DllCall("GetWindow", "Ptr", dimHwnd, "UInt", 4, "Ptr") != root.Hwnd
+            || DllCall("IsWindowVisible", "Ptr", dimHwnd)
+            || DllCall("IsWindowVisible", "Ptr", pageHwnd)
+            throw Error("Character Book backdrop was not prepared as a hidden owned group.")
+        key := Buffer(4, 0), alpha := Buffer(1, 0), flags := Buffer(4, 0)
+        if !DllCall("GetLayeredWindowAttributes", "Ptr", dimHwnd,
+            "Ptr", key, "Ptr", alpha, "Ptr", flags, "Int")
+            || NumGet(alpha, 0, "UChar") != 165 || NumGet(flags, 0, "UInt") != 2
+            throw Error("Character Book backdrop opacity differs from native prompts.")
+        for pass in [1, 2]
+        {
+            if pass = 2
+                root.Show("NA x" (x + 10) " y" (y + 12) " w420 h320")
+            stage := PrepareCharacterBookBackdrop(page, root)
+            staged := SetPageCompositorCloak(page, true)
+            try
+            {
+                page.Show("Hide w" Round(220 * 96 / A_ScreenDPI) " h" Round(160 * 96 / A_ScreenDPI))
+                PositionOwnedMenuAtParent(page, root)
+                PresentPreparedWindow(page, "NA", dim)
+            }
+            finally
+            {
+                if staged
+                    SetPageCompositorCloak(page, false)
+                ReleaseNativePresentation(dim, stage)
+            }
+            rx := pass = 1 ? x : x + 10, ry := pass = 1 ? y : y + 12
+            rw := pass = 1 ? 400 : 420, rh := pass = 1 ? 300 : 320
+            AssertGoldPromptWindowRect(dimHwnd, rx, ry, rw, rh)
+            if page.Hwnd != pageHwnd || dim.Hwnd != dimHwnd
+                || LauncherRestoreGui(pageHwnd) != page || LauncherRestoreGui(dimHwnd) != dim
+                || !DllCall("IsWindowVisible", "Ptr", pageHwnd)
+                || !DllCall("IsWindowVisible", "Ptr", dimHwnd)
+                || !DllCall("IsWindowVisible", "Ptr", root.Hwnd)
+                || ReadNativeCloakState(pageHwnd) != 0 || ReadNativeCloakState(dimHwnd) != 0
+                throw Error("Character Book and retained backdrop did not present together.")
+            prompt := CreateGoldNativePrompt(page, "Nested Book prompt fixture", 120, 80)
+            AssertGoldPromptWindowRect(prompt.NativePromptBackdrop.Hwnd, rx, ry, rw, rh)
+            if DllCall("GetWindow", "Ptr", prompt.NativePromptBackdrop.Hwnd, "UInt", 4, "Ptr") != pageHwnd
+                throw Error("Book child prompt changed its immediate owner.")
+            CloseGoldNativePrompt(prompt)
+            prompt := 0
+            HideCharacterBookPresentation(page)
+            if DllCall("IsWindowVisible", "Ptr", pageHwnd)
+                || DllCall("IsWindowVisible", "Ptr", dimHwnd)
+                || !DllCall("IsWindowVisible", "Ptr", root.Hwnd)
+                throw Error("Closing Character Book left a visible backdrop or hid the launcher.")
+        }
+        DestroyCharacterBookWindow(page)
+        page := 0
+        if DllCall("IsWindow", "Ptr", pageHwnd) || DllCall("IsWindow", "Ptr", dimHwnd)
+            throw Error("Character Book shutdown leaked its retained backdrop.")
+    }
+    finally
+    {
+        if IsObject(prompt)
+            try CloseGoldNativePrompt(prompt)
+        if IsObject(page)
+            try DestroyCharacterBookWindow(page)
+        CharacterPage := previousBook, LauncherGui := previousLauncher
+        root.Destroy()
+    }
+    FileAppend("PASS: Character Book backdrop presentation, cached reopen, nested coverage and cleanup" Chr(10), "*")
 }
 
 CheckLauncherRestorePresentation()

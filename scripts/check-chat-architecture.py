@@ -2069,7 +2069,7 @@ expect(
         'if reuseCached',
         'RepaintMenuButtons()',
     )
-    and 'ShowLauncherWindow(true)\n    preparedMs := A_TickCount - startedAt\n    CharacterPage.Hide()' in characters_close
+    and 'ShowLauncherWindow(true)\n    preparedMs := A_TickCount - startedAt\n    HideCharacterBookPresentation(CharacterPage)' in characters_close
     and 'LogLauncherEvent("UI | Character Book close " hiddenMs "ms | Parent " preparedMs' in characters_close
     and 'HideProfileEditor()\n    CloseMacroPage()' in characters_close,
 )
@@ -2079,7 +2079,7 @@ expect(
     and in_order(
         characters_close,
         'ShowLauncherWindow(true)',
-        'CharacterPage.Hide()',
+        'HideCharacterBookPresentation(CharacterPage)',
         'HideProfileEditor()',
         'CloseMacroPage()',
     )
@@ -2097,13 +2097,30 @@ expect(
     "Fresh and cached Character Book are staged until their controls paint",
     'SetPageCompositorCloak(CharacterPage, true)' in characters_open
     and characters_open.count('SetPageCompositorCloak(CharacterPage, true)') == 2
-    and characters_open.count('RevealPaintedPage(CharacterPage)') == 2
+    and characters_open.count('RevealPaintedPage(CharacterPage)') == 1
+    and characters_open.count('PresentPreparedWindow(CharacterPage, "", CharacterPage.BookBackdrop)') == 2
     and characters_open.count('SetPageCompositorCloak(CharacterPage, false)') == 2
     and 0 <= characters_open.find('PrepareWindowDisplay(CharacterPage)')
         < characters_open.rfind('CharacterPage.Show("Hide w" Round(960 * bookScale)')
         < characters_open.rfind('RevealWindowDisplay(CharacterPage, true, !staged)')
         < characters_open.rfind('RevealPaintedPage(CharacterPage)')
     and 'FinishButtonDisplay()\n                RevealPaintedPage(CharacterPage)' not in characters_open,
+)
+expect(
+    "Character Book reuses a shared dimmer and retains both windows across cached navigation",
+    'backdrop := CreateGoldPromptBackdrop(owner)' in characters_ui
+    and 'CreateAccessibleLayoutGui("-Caption -Border +Owner" backdrop.Hwnd' in characters_ui
+    and 'page.BookBackdrop := backdrop' in characters_ui
+    and 'ResizeGoldPromptBackdrop(backdrop, owner)' in characters_ui
+    and 'ResizeGoldPromptBackdrop(backdrop, owner)' in gold_prompts
+    and characters_open.count('PrepareCharacterBookBackdrop(CharacterPage, LauncherGui)') == 2
+    and characters_open.count('PresentPreparedWindow(CharacterPage, "", CharacterPage.BookBackdrop)') == 2
+    and characters_open.count('ReleaseNativePresentation(CharacterPage.BookBackdrop, backdropStage)') == 2
+    and in_order(section_between(characters_ui, '\nHideCharacterBookPresentation(page)', '\nDestroyCharacterBookWindow(page)'),
+        'AcquireNativePresentation(backdrop)', 'page.Hide()', 'backdrop.Hide()', 'ReleaseNativePresentation(backdrop, stage)')
+    and 'DestroyCharacterBookWindow(CharacterPage)' in (ROOT / "src" / "app" / "bootstrap.ahk").read_text(encoding="utf-8-sig")
+    and 'CheckCharacterBookBackdropPresentation()' in launcher_smoke_tests
+    and 'Closing Character Book left a visible backdrop or hid the launcher.' in launcher_smoke_tests,
 )
 expect(
     "Settings first visible frame waits for composited parchment and native button paint",
@@ -2375,7 +2392,7 @@ expect(
     "Character Book prompts dim the full launcher without changing native ownership or nested prompt bounds",
     'global LauncherGui, CharacterPage' in gold_prompts
     and 'ownerHwnd = LiveInterfaceWindowHwnd(CharacterPage)' in gold_prompts
-    and 'DllCall("GetWindow", "Ptr", ownerHwnd, "UInt", 4, "Ptr") = LauncherGui.Hwnd' in gold_prompts
+    and 'DllCall("GetAncestor", "Ptr", ownerHwnd, "UInt", 3, "Ptr") = LauncherGui.Hwnd' in gold_prompts
     and 'DllCall("IsWindowVisible", "Ptr", LauncherGui.Hwnd)' in gold_prompts
     and '!DllCall("IsIconic", "Ptr", LauncherGui.Hwnd)' in gold_prompts
     and 'Min(NumGet(bounds, offset, "Int"), NumGet(launcherBounds, offset, "Int"))' in gold_prompts

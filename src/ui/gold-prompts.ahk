@@ -16,7 +16,7 @@ CreateGoldPromptBackdrop(owner := 0)
     anchorHwnd := 0
     if ownerHwnd = LiveInterfaceWindowHwnd(CharacterPage)
         && IsSet(LauncherGui) && LiveInterfaceWindowHwnd(LauncherGui)
-        && DllCall("GetWindow", "Ptr", ownerHwnd, "UInt", 4, "Ptr") = LauncherGui.Hwnd
+        && DllCall("GetAncestor", "Ptr", ownerHwnd, "UInt", 3, "Ptr") = LauncherGui.Hwnd
         && DllCall("IsWindowVisible", "Ptr", LauncherGui.Hwnd)
         && !DllCall("IsIconic", "Ptr", LauncherGui.Hwnd)
     {
@@ -49,6 +49,20 @@ CreateGoldPromptBackdrop(owner := 0)
         try dim.Destroy()
         throw
     }
+}
+
+; Reposition a retained backdrop to its owner's current physical bounds
+; without changing visibility, activation or native ownership.
+ResizeGoldPromptBackdrop(backdrop, owner)
+{
+    bounds := Buffer(16, 0)
+    if !DllCall("user32\GetWindowRect", "Ptr", owner.Hwnd, "Ptr", bounds)
+        throw OSError()
+    x := NumGet(bounds, 0, "Int"), y := NumGet(bounds, 4, "Int")
+    w := NumGet(bounds, 8, "Int") - x, h := NumGet(bounds, 12, "Int") - y
+    if !DllCall("SetWindowPos", "Ptr", backdrop.Hwnd, "Ptr", 0,
+        "Int", x, "Int", y, "Int", w, "Int", h, "UInt", 0x14, "Int")
+        throw OSError()
 }
 
 ShowCenteredGoldPrompt(dialog, backdrop, width, height)

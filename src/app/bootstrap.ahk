@@ -148,7 +148,7 @@ CleanupLauncher(*)
     SetTimer(ReleaseInterfaceFrame, 0)
     ReleaseInterfaceFrame()
     if IsObject(CharacterPage)
-        DestroyScaledMenu(CharacterPage)
+        DestroyCharacterBookWindow(CharacterPage)
     LauncherGui.Destroy()
     DisposeButtonPainter()
     for icon in IconHandles
