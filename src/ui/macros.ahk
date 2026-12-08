@@ -3978,9 +3978,13 @@ OpenNativeMacroPanel(item, link)
             ; the retired panel. Failed/aborted replacements release both.
             if IsObject(NativeMacroPanel) && LiveInterfaceWindowHwnd(NativeMacroPanel.Gui)
                 && NativeMacroPanel.Gui.NativePromptBackdrop == backdrop
+            {
                 try DestroyScaledMenu(previous)
+            }
             else
+            {
                 try CloseGoldNativePrompt(previous)
+            }
         }
     }
 }
