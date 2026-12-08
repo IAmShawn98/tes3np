@@ -1079,12 +1079,18 @@ SetPaintedLabelText(label, text)
     {
         ; A static control can paint its native background during WM_SETTEXT.
         ; Suppress that paint so the book's color key never exposes the launcher.
-        DllCall("SendMessageW", "Ptr", handle, "UInt", 0x000B, "Ptr", 0, "Ptr", 0, "Ptr")
+        ; Hidden controls must remain hidden: WM_SETREDRAW(TRUE) can add
+        ; WS_VISIBLE even when the original control was deliberately hidden.
+        visible := DllCall("IsWindowVisible", "Ptr", handle)
+        if visible
+            DllCall("SendMessageW", "Ptr", handle, "UInt", 0x000B, "Ptr", 0, "Ptr", 0, "Ptr")
         try DllCall("SetWindowTextW", "Ptr", handle, "WStr", text, "Int")
         finally
-            DllCall("SendMessageW", "Ptr", handle, "UInt", 0x000B, "Ptr", 1, "Ptr", 0, "Ptr")
+            if visible
+                DllCall("SendMessageW", "Ptr", handle, "UInt", 0x000B, "Ptr", 1, "Ptr", 0, "Ptr")
         ; RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW.
-        DllCall("RedrawWindow", "Ptr", handle, "Ptr", 0, "Ptr", 0, "UInt", 0x0121)
+        if visible
+            DllCall("RedrawWindow", "Ptr", handle, "Ptr", 0, "Ptr", 0, "UInt", 0x0121)
     }
     finally Critical(previousCritical)
 }

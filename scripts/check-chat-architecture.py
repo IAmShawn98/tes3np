@@ -480,8 +480,8 @@ expect(
     "Launcher first paint completes before optional Chat Host startup",
     in_order(section_between(bootstrap, "StartLauncher()\n{", "RequireLauncherAssets()\n{"),
                  "BuildLauncherWindow()", "RegisterLauncherEventHandlers()", "ShowLauncherWindow()",
-                 'DllCall("RedrawWindow", "Ptr", LauncherGui.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x0181)',
                  'LogLauncherEvent("Launcher startup completed.', "SetTimer(StartEmbeddedInGameChat, -1)")
+    and 'PrepareInitialLauncherFaces()\n        PresentPreparedWindow(LauncherGui)' in launcher_layout
     and "ShowLauncherWithGameUpdates" not in bootstrap + embedded_chat
     and "LauncherUpdatesFirstPaintReady" not in embedded_chat
     and "SetPageCompositorCloak(LauncherGui, true)" not in embedded_chat
@@ -2124,20 +2124,30 @@ expect(
 # WM_PRINTCLIENT pixels and validates visible row sizes at 50/100 percent.
 loading_flicker = (ROOT / "src" / "ui" / "loading.ahk").read_text(encoding="utf-8-sig")
 notes_flicker = (ROOT / "src" / "ui" / "update-notes.ahk").read_text(encoding="utf-8-sig")
+interface_end = section_between(loading_flicker, "\nEndInterfaceUpdate()", "\nCaptureInterfaceFrame(")
 expect(
-    "Covered Settings changes never disable the top-level redraw/visibility",
-    'settingsCovered := IsObject(InterfaceFrameCover)' in loading_flicker
-    and 'if !settingsCovered && IsObject(InterfaceUpdateGui)' in loading_flicker
-    and 'InterfaceParentRedrawSuppressed := true' in loading_flicker
-    and 'if InterfaceParentRedrawSuppressed' in loading_flicker
-    and 'isCoveredSettings := IsObject(InterfaceFrameCover)' in loading_flicker
-    and 'if isCharacterBook || isCoveredSettings' in loading_flicker
-    and '0x0181' in loading_flicker
+    "Covered interface changes preserve top-level visibility and paint before releasing cover",
+    'InterfaceParentRedrawSuppressed := true' not in loading_flicker
+    and '"UInt", 0x000B' not in loading_flicker
+    and in_order(interface_end, 'SyncDynamicButtonGeometry()', 'ResetThemedPointerState()', 'PaintPreparedWindow(InterfaceUpdateGui)')
+    and interface_end.rfind("ReleaseInterfaceFrame()") > interface_end.find("PaintPreparedWindow(InterfaceUpdateGui)")
     and 'Covered Settings unexpectedly lost WS_VISIBLE.' in launcher_smoke_tests
     and "targetWindow := LiveInterfaceWindowHwnd(InterfaceUpdateGui)" in loading_flicker
     and "try hwnd := window.Hwnd" in loading_flicker
     and 'face.Gui.HasOwnProp("SettingsAction") && face.Control = face.Gui.SettingsAction' in loading_flicker
     and "CheckDestroyedInterfaceUpdateTarget()" in launcher_smoke_tests,
+)
+expect(
+    "Prepared native surfaces paint their children before releasing owned compositor stages",
+    'PresentPreparedWindow(gui, options := "", backdrop := 0, finish := 0)' in window_presenter
+    and in_order(section_between(window_presenter, '\nPresentPreparedWindow(gui, options :=', '\nLauncherRestoreGui(hwnd)'), 'ownerStage := AcquireNativePresentation(backdrop)',
+                 'backdrop.Show("NA")', 'PaintPreparedWindow(backdrop)', 'gui.Show(options)',
+                 'PaintPreparedWindow(gui)', 'finish.Call()', 'ReleaseNativePresentation(gui, windowStage)',
+                 'ReleaseNativePresentation(backdrop, ownerStage)')
+    and 'StageLauncherRestoreWindow(LauncherGui.Hwnd)' in window_presenter
+    and 'SetTimer(FinishLauncherRestorePresentation, -1)' in window_presenter
+    and 'CheckPreparedNativePromptPresentation()' in launcher_smoke_tests
+    and 'CheckLauncherRestorePresentation()' in launcher_smoke_tests,
 )
 expect(
     "Note-row background and text are painted in one buffered native pass",
@@ -2199,6 +2209,14 @@ expect(
     and 'if !ButtonFaces.Has(probeHandle)' in launcher_smoke_tests,
 )
 macro_menu_ui = (ROOT / "src" / "ui" / "macros.ahk").read_text(encoding="utf-8-sig")
+expect(
+    "Native panel layout replacement retains the presented backdrop until the next panel is ready",
+    'previous := NativeMacroPanel.Gui' in macro_menu_ui
+    and 'backdrop := previous.NativePromptBackdrop' in macro_menu_ui
+    and 'CreateGoldNativePrompt(owner, "tes3np - " spec.WindowTitle, spec.WindowWidth, 620, backdrop)' in macro_menu_ui
+    and 'try DestroyScaledMenu(previous)' in macro_menu_ui
+    and 'CloseNativeMacroPanelFromGui(gui, *)' in macro_menu_ui,
+)
 expect(
     "Parent-relative menus derive position from current owner HWND with monitor clamping",
     'PositionOwnedMenuAtParent(menu, owner)' in window_presenter
@@ -2311,7 +2329,7 @@ expect(
     "Borderless changelog native cards own their dimmers and release them on every exit",
     '#Include src\\ui\\gold-prompts.ahk' in entry_script
     and 'CreateGoldPromptBackdrop(owner := 0)' in gold_prompts
-    and 'CreateGoldNativePrompt(owner, title, width, height)' in gold_prompts
+    and 'CreateGoldNativePrompt(owner, title, width, height, backdrop := 0)' in gold_prompts
     and 'Gui("-Caption -Border -DPIScale +Owner" backdrop.Hwnd, title)' in gold_prompts
     and 'ScaleOwnedMenuContent(panel, scale)' in gold_prompts
     and 'ShowCenteredGoldPrompt(panel, panel.NativePromptBackdrop,' in gold_prompts
@@ -3531,10 +3549,12 @@ expect(
     "Preview and revert keep the main window visible and return focus to Settings only after repaint",
     in_order(display_refresh, 'DllCall("IsIconic", "Ptr", launcherHwnd, "Int")',
              'DllCall("ShowWindow", "Ptr", launcherHwnd, "Int", 9)', 'DllCall("GetWindowRect", "Ptr", launcherHwnd,')
-    and 'if suspendRedraw\n        DllCall("SendMessageW"' in control_scale
-    and 'if suspendRedraw\n        DllCall("SendMessageW"' in font_update
+    and '&& AcquireNativePresentation(LauncherGui)' in control_scale
+    and 'finally ReleaseNativePresentation(LauncherGui, staged)' in control_scale
+    and '&& AcquireNativePresentation(LauncherGui)' in font_update
+    and 'finally ReleaseNativePresentation(LauncherGui, staged)' in font_update
     and in_order(display_settings, 'RefreshLauncherDisplay("Restoring display settings...", settings)',
-                 'PositionOwnedMenuAtParent(settings, LauncherGui)', "settings.Show()",
+                 'PositionOwnedMenuAtParent(settings, LauncherGui)', "PresentPreparedWindow(settings)",
                  'DllCall("EnableWindow", "Ptr", LauncherGui.Hwnd, "Int", 0)')
     and 'DllCall("IsIconic", "Ptr", LauncherGui.Hwnd, "Int")' in launcher_smoke_tests
     and '"Restoring display settings..."' in launcher_smoke_tests,

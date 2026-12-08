@@ -27,9 +27,8 @@ StartLauncher()
     SetTimer(HoverTimer, 30)
     ; Present the native launcher independently of the optional Chat Host.
     ShowLauncherWindow()
-    ; RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW: finish native
-    ; child painting before background services are scheduled.
-    DllCall("RedrawWindow", "Ptr", LauncherGui.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x0181)
+    ; ShowLauncherWindow completes child painting before revealing the
+    ; native launcher; background services begin only after that boundary.
 
     RestoreTrackedGameJournal()
     StartLauncherCarousel()
@@ -102,6 +101,8 @@ RegisterLauncherEventHandlers()
     OnMessage(0x0007, HandleThemedButtonFocus)
     OnMessage(0x0008, HandleThemedButtonFocus)
     OnMessage(0x0215, HandleCaptureLost)
+    OnMessage(0x0013, HandleLauncherRestoreQuery)
+    OnMessage(0x0018, HandleLauncherOwnedVisibility)
     LauncherGui.OnEvent("Close", QuitLauncher)
     LauncherGui.OnEvent("Size", LauncherServerUpdatesResized)
     OnExit(GuardPatchExit)
@@ -142,6 +143,7 @@ CleanupLauncher(*)
     CleanupMacros()
     CleanupPatcher()
     SetTimer(HoverTimer, 0)
+    FinishLauncherRestorePresentation()
     SetTimer(ShowSlowInterfaceLoading, 0)
     SetTimer(ReleaseInterfaceFrame, 0)
     ReleaseInterfaceFrame()

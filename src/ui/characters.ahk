@@ -1359,7 +1359,7 @@ PromptOriginalCharacterSpecies(current := "")
         ScaleOwnedMenuContent(dialog, dialogScale)
         dialog.Show("Hide w" Round(360 * dialogScale) " h" Round(155 * dialogScale))
         PositionOwnedMenuAtParent(dialog, CharacterPage)
-        dialog.Show()
+        PresentPreparedWindow(dialog)
         WinWaitClose("ahk_id " dialog.Hwnd)
     }
     finally

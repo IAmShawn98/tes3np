@@ -53,6 +53,162 @@ RevealPaintedPage(gui)
     SetPageCompositorCloak(gui, false)
 }
 
+; Acquire only our own presentation cloak, not one held by another operation.
+AcquireNativePresentation(gui)
+{
+    hwnd := LiveInterfaceWindowHwnd(gui)
+    if !hwnd
+        return false
+    state := Buffer(4, 0)
+    try
+    {
+        if DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", hwnd,
+            "UInt", 14, "Ptr", state, "UInt", 4, "Int") != 0
+            || (NumGet(state, 0, "UInt") & 1)
+            return false
+    }
+    catch
+        return false
+    return SetPageCompositorCloak(gui, true)
+}
+
+ReleaseNativePresentation(gui, acquired)
+{
+    if acquired && LiveInterfaceWindowHwnd(gui)
+        SetPageCompositorCloak(gui, false)
+}
+
+PaintPreparedWindow(gui)
+{
+    if hwnd := LiveInterfaceWindowHwnd(gui)
+        DllCall("RedrawWindow", "Ptr", hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x0181)
+}
+
+; Size and style a new backdrop while hidden. Specialized paint callbacks
+; finish before either acquired cloak is released.
+PresentPreparedWindow(gui, options := "", backdrop := 0, finish := 0)
+{
+    backdropHwnd := LiveInterfaceWindowHwnd(backdrop)
+    showBackdrop := backdropHwnd && !DllCall("IsWindowVisible", "Ptr", backdropHwnd)
+    ownerStage := false, windowStage := false
+    try
+    {
+        if showBackdrop
+            ownerStage := AcquireNativePresentation(backdrop)
+        if showBackdrop || !DllCall("IsWindowVisible", "Ptr", gui.Hwnd)
+            windowStage := AcquireNativePresentation(gui)
+        if showBackdrop
+        {
+            backdrop.Show("NA")
+            PaintPreparedWindow(backdrop)
+        }
+        gui.Show(options)
+        PaintPreparedWindow(gui)
+        if IsObject(finish)
+            finish.Call()
+    }
+    finally
+    {
+        ReleaseNativePresentation(gui, windowStage)
+        ReleaseNativePresentation(backdrop, ownerStage)
+    }
+}
+
+; Windows restores owned popups automatically. Stage the actual native GUI
+; group without showing dormant windows or changing focus.
+global LauncherRestoreStages := Map()
+
+LauncherRestoreGui(hwnd)
+{
+    global LauncherGui
+    root := LiveInterfaceWindowHwnd(LauncherGui)
+    if !root || !hwnd || !DllCall("IsWindow", "Ptr", hwnd)
+        return 0
+    if hwnd != root && DllCall("GetAncestor", "Ptr", hwnd, "UInt", 3, "Ptr") != root
+        return 0
+    gui := 0
+    try gui := GuiFromHwnd(hwnd)
+    return IsObject(gui) ? gui : 0
+}
+
+StageLauncherRestoreWindow(hwnd)
+{
+    global LauncherRestoreStages
+    gui := LauncherRestoreGui(hwnd)
+    if !IsObject(gui) || LauncherRestoreStages.Has(hwnd)
+        return
+    if AcquireNativePresentation(gui)
+        LauncherRestoreStages[hwnd] := gui
+}
+
+QueueLauncherRestorePresentation(hwnd)
+{
+    global LauncherGui
+    if !IsObject(LauncherRestoreGui(hwnd))
+        return
+    StageLauncherRestoreWindow(LauncherGui.Hwnd)
+    StageLauncherRestoreWindow(hwnd)
+    ; Defer until the native operation returns, not a fixed loading interval.
+    SetTimer(FinishLauncherRestorePresentation, -1)
+}
+
+HandleLauncherRestoreQuery(wParam, lParam, message, hwnd)
+{
+    global LauncherGui
+    if hwnd = LiveInterfaceWindowHwnd(LauncherGui) && DllCall("IsIconic", "Ptr", hwnd)
+        QueueLauncherRestorePresentation(hwnd)
+    ; Leave the native WM_QUERYOPEN result unchanged.
+}
+
+HandleLauncherOwnedVisibility(wParam, lParam, message, hwnd)
+{
+    ; SW_PARENTOPENING is distinct from an application-requested Show.
+    if wParam && lParam = 3
+        QueueLauncherRestorePresentation(hwnd)
+}
+
+FinishLauncherRestorePresentation()
+{
+    global LauncherRestoreStages, LauncherGui
+    SetTimer(FinishLauncherRestorePresentation, 0)
+    if !LauncherRestoreStages.Count
+        return
+    stages := LauncherRestoreStages
+    LauncherRestoreStages := Map()
+    root := LiveInterfaceWindowHwnd(LauncherGui)
+    try
+    {
+        if root && !DllCall("IsIconic", "Ptr", root)
+        {
+            ; Include visible owned GUIs even if individual notifications
+            ; were coalesced. Never force a dormant popup to appear.
+            hwnd := DllCall("GetTopWindow", "Ptr", 0, "Ptr")
+            Loop 4096
+            {
+                if !hwnd
+                    break
+                next := DllCall("GetWindow", "Ptr", hwnd, "UInt", 2, "Ptr")
+                if DllCall("IsWindowVisible", "Ptr", hwnd)
+                    && !DllCall("IsIconic", "Ptr", hwnd)
+                {
+                    gui := LauncherRestoreGui(hwnd)
+                    if IsObject(gui)
+                        PaintPreparedWindow(gui)
+                }
+                hwnd := next
+            }
+        }
+    }
+    finally
+    {
+        for hwnd, gui in stages
+            if hwnd != root
+                ReleaseNativePresentation(gui, true)
+        if root && stages.Has(root)
+            ReleaseNativePresentation(stages[root], true)
+    }
+}
+
 ; Center the menu on its owner's current bounds, including while the menu is cloaked.
 PositionOwnedMenuAtParent(menu, owner)
 {
@@ -92,7 +248,12 @@ GetOwnedMenuScale()
 
 GetOwnedMenuFitScale(owner, width, height, horizontalMargin := 24, verticalMargin := 24)
 {
-    WinGetPos(&x, &y, &w, &h, "ahk_id " owner.Hwnd)
+    ; Prompt backdrops are deliberately hidden during construction.
+    rect := Buffer(16, 0)
+    if !DllCall("GetWindowRect", "Ptr", owner.Hwnd, "Ptr", rect)
+        throw OSError()
+    x := NumGet(rect, 0, "Int"), y := NumGet(rect, 4, "Int")
+    w := NumGet(rect, 8, "Int") - x, h := NumGet(rect, 12, "Int") - y
     monitor := MonitorFromPoint(x + w // 2, y + h // 2)
     MonitorGetWorkArea(monitor, &left, &top, &right, &bottom)
     return Max(0.1, Min(1.0, (right - left - horizontalMargin) / width,
@@ -544,10 +705,9 @@ ScaleOwnedMenuContent(gui, scale)
     ; resize must still leave the page owning both generations of fonts.
     ownedFonts := previousFonts.Clone()
     gui.OwnedGeneratedFonts := ownedFonts
-    ; Suppress intermediate parent paints while button geometry/fonts change.
+    ; Preserve WS_VISIBLE and stage visible menus during font/geometry changes.
     visible := DllCall("IsWindowVisible", "Ptr", gui.Hwnd)
-    if visible
-        DllCall("SendMessageW", "Ptr", gui.Hwnd, "UInt", 0x000B, "Ptr", 0, "Ptr", 0)
+    stage := visible && AcquireNativePresentation(gui)
     try
     {
         for control in gui
@@ -593,20 +753,17 @@ ScaleOwnedMenuContent(gui, scale)
             DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x0030,
                 "Ptr", fontCache[oldFont], "Ptr", 0)
         }
+        for font in previousFonts
+            if retainedFonts.Has(font)
+                newFonts.Push(font)
+            else
+                DllCall("gdi32\DeleteObject", "Ptr", font)
+        gui.OwnedGeneratedFonts := newFonts
+        gui.OwnedContentScale := scale
+        if stage
+            PaintPreparedWindow(gui)
     }
-    finally
-    {
-        if visible
-            DllCall("SendMessageW", "Ptr", gui.Hwnd, "UInt", 0x000B,
-                "Ptr", 1, "Ptr", 0)
-    }
-    for font in previousFonts
-        if retainedFonts.Has(font)
-            newFonts.Push(font)
-        else
-            DllCall("gdi32\DeleteObject", "Ptr", font)
-    gui.OwnedGeneratedFonts := newFonts
-    gui.OwnedContentScale := scale
+    finally ReleaseNativePresentation(gui, stage)
 }
 
 ; Character Book is cached after Close. A saved Interface Text change must

@@ -1407,7 +1407,7 @@ ChooseMacroScript(scripts)
         ScaleOwnedMenuContent(chooser, chooserScale)
         chooser.Show("Hide w" Round(500 * chooserScale) " h" Round(165 * chooserScale))
         PositionOwnedMenuAtParent(chooser, MacroPage)
-        chooser.Show()
+        PresentPreparedWindow(chooser)
         WinWaitClose("ahk_id " chooser.Hwnd)
     }
     finally
@@ -3879,18 +3879,35 @@ OpenNativeMacroPanel(item, link)
     global NativeMacroPanel, CharacterPage, LauncherGui, ButtonFaces
     if !MacroSessionLinkAlive(link)
         return
-    CloseNativeMacroPanel()
-    panel := 0
+    previous := 0, backdrop := 0, panel := 0
     try
     {
         owner := IsObject(CharacterPage) && DllCall("IsWindowVisible", "Ptr", CharacterPage.Hwnd)
             ? CharacterPage.Hwnd : LauncherGui.Hwnd
+        ; Replace an acknowledged layout on the same link without exposing
+        ; the underlying page or stacking a second dimmer. The old panel
+        ; remains complete but cannot accept new input during construction.
+        if IsObject(NativeMacroPanel) && NativeMacroPanel.Link == link
+            && !IsObject(NativeMacroPanel.ListEditor)
+            && LiveInterfaceWindowHwnd(NativeMacroPanel.Gui)
+            && DllCall("IsWindowVisible", "Ptr", NativeMacroPanel.Gui.Hwnd)
+            && LiveInterfaceWindowHwnd(NativeMacroPanel.Gui.NativePromptBackdrop)
+            && DllCall("GetWindow", "Ptr", NativeMacroPanel.Gui.NativePromptBackdrop.Hwnd, "UInt", 4, "Ptr") = owner
+        {
+            SetTimer(RefreshNativeMacroPanel, 0)
+            previous := NativeMacroPanel.Gui
+            backdrop := previous.NativePromptBackdrop
+            DllCall("EnableWindow", "Ptr", previous.Hwnd, "Int", 0)
+            NativeMacroPanel := 0
+        }
+        else
+            CloseNativeMacroPanel()
         initialView := ReadNativeMacroPanelView(link)
         spec := IsObject(initialView) && initialView.Ack >= link.PanelSerial ? initialView.Spec : link.PanelSpec
         layout := IsObject(initialView) && initialView.Ack >= link.PanelSerial ? initialView.Layout : "main"
         headingOverride := IsObject(initialView) && initialView.Ack >= link.PanelSerial ? initialView.Title : ""
         contentWidth := spec.WindowWidth - 56
-        panel := CreateGoldNativePrompt(owner, "tes3np - " spec.WindowTitle, spec.WindowWidth, 620)
+        panel := CreateGoldNativePrompt(owner, "tes3np - " spec.WindowTitle, spec.WindowWidth, 620, backdrop)
         initialStatus := IsObject(initialView) ? initialView.Status : "Waiting for extension status..."
         edits := Map(), pickers := Map()
         if spec.BodySpec.Custom
@@ -3936,8 +3953,8 @@ OpenNativeMacroPanel(item, link)
             Edits: edits, Pickers: pickers, ListEditor: 0,
             Loaded: false, Waiting: link.PanelSerial,
             PendingAction: "", PendingSince: A_TickCount}
-        panel.OnEvent("Escape", CloseNativeMacroPanel)
-        panel.OnEvent("Close", CloseNativeMacroPanel)
+        panel.OnEvent("Escape", CloseNativeMacroPanelFromGui)
+        panel.OnEvent("Close", CloseNativeMacroPanelFromGui)
         RefreshNativeMacroPanel()
         if IsObject(NativeMacroPanel) && NativeMacroPanel.Gui == panel
         {
@@ -3953,6 +3970,26 @@ OpenNativeMacroPanel(item, link)
             try CloseGoldNativePrompt(panel)
         MsgBox("Could not open this extension's native panel. Stop and run the extension again.", "Extensions", "Icon!")
     }
+    finally
+    {
+        if LiveInterfaceWindowHwnd(previous)
+        {
+            ; A successful replacement owns the same backdrop; destroy only
+            ; the retired panel. Failed/aborted replacements release both.
+            if IsObject(NativeMacroPanel) && LiveInterfaceWindowHwnd(NativeMacroPanel.Gui)
+                && NativeMacroPanel.Gui.NativePromptBackdrop == backdrop
+                try DestroyScaledMenu(previous)
+            else
+                try CloseGoldNativePrompt(previous)
+        }
+    }
+}
+
+CloseNativeMacroPanelFromGui(gui, *)
+{
+    global NativeMacroPanel
+    if IsObject(NativeMacroPanel) && NativeMacroPanel.Gui == gui
+        CloseNativeMacroPanel()
 }
 
 CloseNativeMacroPanel(*)

@@ -17,8 +17,12 @@ CreateGoldPromptBackdrop(owner := 0)
     dim := Gui("-Caption -Border -DPIScale +ToolWindow +Owner" ownerHwnd, "tes3np Native Prompt Backdrop")
     dim.BackColor := "000000"
     try {
-        dim.Show("NA x" lx " y" ly " w" lw " h" lh)
-        WinSetTransparent(165, "ahk_id " dim.Hwnd)
+        ; Set final geometry and opacity without exposing a construction surface.
+        dim.Show("Hide x" lx " y" ly " w" lw " h" lh)
+        dim.Opt("+E0x80000")
+        if !DllCall("SetLayeredWindowAttributes", "Ptr", dim.Hwnd,
+            "UInt", 0, "UChar", 165, "UInt", 2, "Int")
+            throw OSError()
         return dim
     } catch {
         try dim.Destroy()
@@ -39,12 +43,16 @@ ShowCenteredGoldPrompt(dialog, backdrop, width, height)
     MonitorGetWorkArea(monitor, &workLeft, &workTop, &workRight, &workBottom)
     x := Max(workLeft, Min(workRight - width, left + Round((dw - width) / 2)))
     y := Max(workTop, Min(workBottom - height, top + Round((dh - height) / 2)))
-    dialog.Show("w" width " h" height " x" x " y" y)
+    PresentPreparedWindow(dialog, "w" width " h" height " x" x " y" y, backdrop)
 }
 
-CreateGoldNativePrompt(owner, title, width, height)
+CreateGoldNativePrompt(owner, title, width, height, backdrop := 0)
 {
-    backdrop := CreateGoldPromptBackdrop(owner)
+    ; A replacement dialog may reuse the already-presented owner dimmer.
+    newBackdrop := !IsObject(backdrop)
+    if newBackdrop
+        backdrop := CreateGoldPromptBackdrop(owner)
+    panel := 0
     try
     {
         panel := Gui("-Caption -Border -DPIScale +Owner" backdrop.Hwnd, title)
@@ -61,7 +69,10 @@ CreateGoldNativePrompt(owner, title, width, height)
     }
     catch
     {
-        backdrop.Destroy()
+        if IsObject(panel)
+            try panel.Destroy()
+        if newBackdrop
+            try backdrop.Destroy()
         throw
     }
 }
@@ -129,9 +140,24 @@ CloseGoldNativePrompt(panel)
     if !IsObject(panel)
         return
     backdrop := panel.HasOwnProp("NativePromptBackdrop") ? panel.NativePromptBackdrop : 0
-    try DestroyScaledMenu(panel)
-    if IsObject(backdrop)
-        try backdrop.Destroy()
+    ; Remove the dialog and dimmer as one presentation group.
+    ownerStage := LiveInterfaceWindowHwnd(backdrop)
+        && DllCall("IsWindowVisible", "Ptr", backdrop.Hwnd)
+        && AcquireNativePresentation(backdrop)
+    panelStage := LiveInterfaceWindowHwnd(panel)
+        && DllCall("IsWindowVisible", "Ptr", panel.Hwnd)
+        && AcquireNativePresentation(panel)
+    try
+    {
+        try DestroyScaledMenu(panel)
+        if IsObject(backdrop)
+            try backdrop.Destroy()
+    }
+    finally
+    {
+        ReleaseNativePresentation(panel, panelStage)
+        ReleaseNativePresentation(backdrop, ownerStage)
+    }
 }
 
 
@@ -188,7 +214,7 @@ UpdateGameRecoveryNotice(record, status)
         ScaleOwnedMenuContent(panel, scale)
         panel.Show("Hide w" Round(width * scale) " h" Round(height * scale))
         PositionOwnedMenuAtParent(panel, LauncherGui)
-        panel.Show("NA")
+        PresentPreparedWindow(panel, "NA")
         GameRecoveryNotice := {Panel: panel, Record: record, Status: copy.Control, Button: button,
             Track: track, Bar: bar}
         AnimateGameRecoveryNoticeBar(GameRecoveryNotice)

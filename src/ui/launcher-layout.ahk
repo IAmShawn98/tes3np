@@ -26,9 +26,8 @@ ApplyLauncherControlScale(suspendRedraw := true)
     if !IsObject(LauncherGui) || LauncherControlLayout.Count = 0
         return
     scale := LauncherScale / 100
-    suspendRedraw := suspendRedraw && DllCall("IsWindowVisible", "Ptr", LauncherGui.Hwnd)
-    if suspendRedraw
-        DllCall("SendMessageW", "Ptr", LauncherGui.Hwnd, "UInt", 0x000B, "Ptr", 0, "Ptr", 0)
+    staged := suspendRedraw && DllCall("IsWindowVisible", "Ptr", LauncherGui.Hwnd)
+        && AcquireNativePresentation(LauncherGui)
     try
     {
         for hwnd, item in LauncherControlLayout
@@ -53,12 +52,10 @@ ApplyLauncherControlScale(suspendRedraw := true)
         ApplyLauncherStatusFont(scale)
         ReflowLauncherAccessibleEdgeControls(scale)
         ScaleLauncherVersionLabel(scale)
+        DllCall("RedrawWindow", "Ptr", LauncherGui.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x0085 | 0x0100 | 0x0001 | 0x0004)
+        RepaintMenuButtons()
     }
-    finally
-        if suspendRedraw
-            DllCall("SendMessageW", "Ptr", LauncherGui.Hwnd, "UInt", 0x000B, "Ptr", 1, "Ptr", 0)
-    DllCall("RedrawWindow", "Ptr", LauncherGui.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x0085 | 0x0100 | 0x0001 | 0x0004)
-    RepaintMenuButtons()
+    finally ReleaseNativePresentation(LauncherGui, staged)
 }
 
 ReflowLauncherAccessibleEdgeControls(scale)
@@ -186,7 +183,10 @@ ShowLauncherWindow(reuseCached := false, *)
     global LauncherGui, LauncherControlLayout, LauncherCachedScale, LauncherCachedLayoutCount
     global LauncherUpdateBadge, LauncherUpdateNumber, LauncherVersionLabel
     if DllCall("IsIconic", "Ptr", LauncherGui.Hwnd)
+    {
+        QueueLauncherRestorePresentation(LauncherGui.Hwnd)
         DllCall("ShowWindow", "Ptr", LauncherGui.Hwnd, "Int", 9) ; SW_RESTORE
+    }
     placement := GetLauncherPlacement()
     if placement.Scale = LauncherCachedScale && DllCall("IsWindowVisible", "Ptr", LauncherGui.Hwnd)
         && LauncherControlLayout.Count = LauncherCachedLayoutCount
@@ -247,17 +247,18 @@ ShowLauncherWindow(reuseCached := false, *)
         LauncherGui.Show("Hide w960 h716")
         ApplyLauncherScaleToWindow(true, placement)
         PrepareInitialLauncherFaces()
-        LauncherGui.Show()
-        RepaintMenuButtons()
+        PresentPreparedWindow(LauncherGui)
         return
     }
-    ; Stage the existing window while changing its bounds.
-    LauncherGui.Show()
-    cloaked := SetPageCompositorCloak(LauncherGui, true)
-    try ApplyLauncherScaleToWindow(true, placement)
-    finally
-        if cloaked
-            RevealPaintedPage(LauncherGui)
+    ; Stage before Show or geometry changes, including a cached reopen.
+    cloaked := AcquireNativePresentation(LauncherGui)
+    try
+    {
+        LauncherGui.Show()
+        ApplyLauncherScaleToWindow(false, placement)
+        PaintPreparedWindow(LauncherGui)
+    }
+    finally ReleaseNativePresentation(LauncherGui, cloaked)
 }
 
 GetLauncherScaleForWorkArea(workWidth, workHeight, dpiFactor, requestedScale := 0)

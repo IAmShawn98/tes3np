@@ -175,7 +175,7 @@ PreviewLauncherSettings(settings, scaleList, textList, readability, reduceMotion
     ; Preview may have moved/rescaled the launcher; return Settings relative
     ; to that CURRENT location, not its pre-preview desktop coordinates.
     PositionOwnedMenuAtParent(settings, LauncherGui)
-    settings.Show()
+    PresentPreparedWindow(settings)
     ; Settings is modal again once the preview has been rejected/restored.
     DllCall("EnableWindow", "Ptr", LauncherGui.Hwnd, "Int", 0)
     if saveFailed
@@ -339,9 +339,8 @@ ApplyAccessibilityTextSize(suspendRedraw := true)
     ; positions. ApplyLauncherControlScale already moves every captured control
     ; from its immutable baseline, including at 50/60/70/80/90 percent.
     scale := LauncherScale / 100
-    suspendRedraw := suspendRedraw && DllCall("IsWindowVisible", "Ptr", LauncherGui.Hwnd)
-    if suspendRedraw
-        DllCall("SendMessageW", "Ptr", LauncherGui.Hwnd, "UInt", 0x000B, "Ptr", 0, "Ptr", 0)
+    staged := suspendRedraw && DllCall("IsWindowVisible", "Ptr", LauncherGui.Hwnd)
+        && AcquireNativePresentation(LauncherGui)
     try
     {
         for handle, face in ButtonFaces
@@ -362,12 +361,10 @@ ApplyAccessibilityTextSize(suspendRedraw := true)
         ApplyLauncherStatusFont(scale)
         ReflowLauncherAccessibleEdgeControls(scale)
         ScaleLauncherVersionLabel(scale)
+        DllCall("RedrawWindow", "Ptr", LauncherGui.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x0085 | 0x0100 | 0x0001 | 0x0004)
+        RepaintMenuButtons()
     }
-    finally
-        if suspendRedraw
-            DllCall("SendMessageW", "Ptr", LauncherGui.Hwnd, "UInt", 0x000B, "Ptr", 1, "Ptr", 0)
-    DllCall("RedrawWindow", "Ptr", LauncherGui.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x0085 | 0x0100 | 0x0001 | 0x0004)
-    RepaintMenuButtons()
+    finally ReleaseNativePresentation(LauncherGui, staged)
 }
 ApplyEnhancedReadability()
 {

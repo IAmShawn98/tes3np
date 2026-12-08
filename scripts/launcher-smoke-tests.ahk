@@ -4132,6 +4132,8 @@ CheckDestroyedInterfaceUpdateTarget()
         {
             if InterfaceUpdateDepth != 1 || !InterfaceUpdating
                 throw Error("Interface cleanup did not permit the next transition.")
+            if !DllCall("IsWindowVisible", "Ptr", next.Hwnd)
+                throw Error("Covered native owner unexpectedly lost WS_VISIBLE.")
         }
         finally EndInterfaceUpdate()
         if InterfaceUpdateDepth || InterfaceUpdating || InterfaceParentRedrawSuppressed
@@ -4142,12 +4144,147 @@ CheckDestroyedInterfaceUpdateTarget()
     try FileAppend("PASS: themed save callback may destroy its GUI without stale interface cleanup" Chr(10), "*")
 }
 
+CheckPreparedNativePromptPresentation()
+{
+    owner := Gui("-Caption -Border", "Native presentation smoke")
+    panel := 0, replacement := 0, backdropHwnd := 0, panelHwnd := 0
+    try
+    {
+        owner.Add("Text", "x10 y10 w200 h30", "Complete owner")
+        hidden := owner.Add("Text", "x10 y50 w200 h30 Hidden", "Hidden caption")
+        owner.Show("NA w320 h240")
+        SetPaintedLabelText(hidden, "Updated hidden caption")
+        if DllCall("IsWindowVisible", "Ptr", hidden.Hwnd)
+            || hidden.Text != "Updated hidden caption"
+            throw Error("Updating a hidden caption changed its visibility.")
+        panel := CreateGoldNativePrompt(owner, "Prepared prompt", 220, 120)
+        panel.Add("Text", "x12 y12 w196 h45 BackgroundTrans", "Complete prompt")
+        backdropHwnd := panel.NativePromptBackdrop.Hwnd, panelHwnd := panel.Hwnd
+        if DllCall("IsWindowVisible", "Ptr", backdropHwnd)
+            || DllCall("IsWindowVisible", "Ptr", panelHwnd)
+            throw Error("Native prompt exposed a construction surface.")
+        key := Buffer(4, 0), alpha := Buffer(1, 0), flags := Buffer(4, 0)
+        if !DllCall("GetLayeredWindowAttributes", "Ptr", backdropHwnd,
+            "Ptr", key, "Ptr", alpha, "Ptr", flags, "Int")
+            || NumGet(alpha, 0, "UChar") != 165 || NumGet(flags, 0, "UInt") != 2
+            throw Error("Native prompt backdrop was not prepared at its final opacity.")
+        ShowGoldNativePrompt(panel, 1.0)
+        for hwnd in [backdropHwnd, panelHwnd]
+        {
+            state := Buffer(4, 0)
+            if !DllCall("IsWindowVisible", "Ptr", hwnd)
+                || DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", hwnd,
+                    "UInt", 14, "Ptr", state, "UInt", 4, "Int") != 0
+                || (NumGet(state, 0, "UInt") & 1)
+                throw Error("Prepared native prompt did not reveal its complete group.")
+        }
+        replacement := CreateGoldNativePrompt(owner, "Replacement prompt", 220, 120,
+            panel.NativePromptBackdrop)
+        replacement.Add("Text", "x12 y12 w196 h45 BackgroundTrans", "Replacement")
+        replacementHwnd := replacement.Hwnd
+        if replacement.NativePromptBackdrop.Hwnd != backdropHwnd
+            || DllCall("IsWindowVisible", "Ptr", replacementHwnd)
+            || !DllCall("IsWindowVisible", "Ptr", panelHwnd)
+            throw Error("Replacement did not retain the completed prompt and dimmer.")
+        ShowGoldNativePrompt(replacement, 1.0)
+        DestroyScaledMenu(panel)
+        panel := 0
+        if DllCall("IsWindow", "Ptr", panelHwnd)
+            || !DllCall("IsWindowVisible", "Ptr", backdropHwnd)
+            || !DllCall("IsWindowVisible", "Ptr", replacementHwnd)
+            throw Error("Retiring a replaced prompt removed its shared dimmer.")
+        CloseGoldNativePrompt(replacement)
+        replacement := 0
+        if DllCall("IsWindow", "Ptr", backdropHwnd)
+            || DllCall("IsWindow", "Ptr", replacementHwnd)
+            || !DllCall("IsWindowVisible", "Ptr", owner.Hwnd)
+            throw Error("Native prompt cleanup changed its owner or leaked a surface.")
+    }
+    finally
+    {
+        if IsObject(replacement)
+            try CloseGoldNativePrompt(replacement)
+        if IsObject(panel)
+            try CloseGoldNativePrompt(panel)
+        owner.Destroy()
+    }
+    FileAppend("PASS: prepared prompt and retained replacement presentation" Chr(10), "*")
+}
+
+CheckLauncherRestorePresentation()
+{
+    global LauncherGui, LauncherRestoreStages
+    previous := LauncherGui
+    root := Gui("-Caption -Border", "Restore presentation smoke")
+    owned := Gui("+Owner" root.Hwnd " -Caption -Border", "Visible owned page")
+    dormant := Gui("+Owner" root.Hwnd " -Caption -Border", "Dormant owned page")
+    unrelated := Gui("-Caption -Border", "Unrelated window")
+    LauncherGui := root
+    try
+    {
+        root.Add("Text", "x10 y10 w200 h30", "Root")
+        owned.Add("Text", "x10 y10 w150 h30", "Owned")
+        root.Show("NA w320 h240")
+        owned.Show("NA w180 h100")
+        dormant.Show("Hide w180 h100")
+        unrelated.Show("NA w160 h80")
+        StageLauncherRestoreWindow(root.Hwnd)
+        StageLauncherRestoreWindow(owned.Hwnd)
+        StageLauncherRestoreWindow(unrelated.Hwnd)
+        if !LauncherRestoreStages.Has(root.Hwnd) || LauncherRestoreStages.Has(unrelated.Hwnd)
+            throw Error("Restore presentation did not isolate the launcher-owned group.")
+        FinishLauncherRestorePresentation()
+        if LauncherRestoreStages.Count || !DllCall("IsWindowVisible", "Ptr", root.Hwnd)
+            || !DllCall("IsWindowVisible", "Ptr", owned.Hwnd)
+            || DllCall("IsWindowVisible", "Ptr", dormant.Hwnd)
+            || !DllCall("IsWindowVisible", "Ptr", unrelated.Hwnd)
+            throw Error("Restore presentation changed native window visibility.")
+        for hwnd in [root.Hwnd, owned.Hwnd]
+        {
+            state := Buffer(4, 0)
+            if DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", hwnd,
+                "UInt", 14, "Ptr", state, "UInt", 4, "Int") != 0
+                || (NumGet(state, 0, "UInt") & 1)
+                throw Error("Restore presentation leaked an application cloak.")
+        }
+        ; An independently held cloak must not be released by group cleanup.
+        if !SetPageCompositorCloak(owned, true)
+            throw Error("Could not stage independent native cloak.")
+        try
+        {
+            StageLauncherRestoreWindow(root.Hwnd)
+            StageLauncherRestoreWindow(owned.Hwnd)
+            if LauncherRestoreStages.Has(owned.Hwnd)
+                throw Error("Restore presentation adopted an independent cloak.")
+            FinishLauncherRestorePresentation()
+            state := Buffer(4, 0)
+            if DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", owned.Hwnd,
+                "UInt", 14, "Ptr", state, "UInt", 4, "Int") != 0
+                || !(NumGet(state, 0, "UInt") & 1)
+                throw Error("Restore presentation released an independent cloak.")
+        }
+        finally SetPageCompositorCloak(owned, false)
+    }
+    finally
+    {
+        FinishLauncherRestorePresentation()
+        unrelated.Destroy()
+        dormant.Destroy()
+        owned.Destroy()
+        root.Destroy()
+        LauncherGui := previous
+    }
+    FileAppend("PASS: restore group isolation and cloak ownership" Chr(10), "*")
+}
+
 CheckDisplaySettingsAndReleaseNotes()
 {
     global LauncherGui, LauncherHeading, LauncherScale, LauncherScaleMode, LauncherRequestedScale, ButtonFaces
     global V016SettingsGuiHwnd, InterfaceFrameCover
     CheckInterfaceTextAccessibility()
     CheckDestroyedInterfaceUpdateTarget()
+    CheckPreparedNativePromptPresentation()
+    CheckLauncherRestorePresentation()
     CheckUpdateNoteCallbackLifetime()
     CheckExtremeDisplayFrameCoverage()
     if GetLauncherScaleForWorkArea(1920, 1040, 1.0) != 100

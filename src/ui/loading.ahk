@@ -3,7 +3,7 @@
 BeginInterfaceUpdate(gui := 0, message := "", showLoading := false, totalSteps := 0)
 {
     global CharacterPage, InterfaceUpdating, InterfaceUpdateDepth, InterfaceFrameCover, InterfaceUpdateGui, InterfaceCompletedSteps, InterfaceTotalSteps
-    global V016SettingsGuiHwnd, InterfaceParentRedrawSuppressed
+    global InterfaceParentRedrawSuppressed
     InterfaceUpdateDepth += 1
     if InterfaceUpdateDepth > 1
     {
@@ -28,6 +28,7 @@ BeginInterfaceUpdate(gui := 0, message := "", showLoading := false, totalSteps :
         ; hidden book visible if an asynchronous macro import finishes there.
         targetWindow := LiveInterfaceWindowHwnd(target)
         if !targetWindow || !DllCall("IsWindowVisible", "Ptr", targetWindow)
+            || DllCall("IsIconic", "Ptr", targetWindow)
             return
         InterfaceUpdateGui := target
         InterfaceCompletedSteps := 0
@@ -35,18 +36,8 @@ BeginInterfaceUpdate(gui := 0, message := "", showLoading := false, totalSteps :
         InterfaceUpdating := true
         SetInterfaceLoadingText("Waiting for Jiub...")
         InterfaceFrameCover := CaptureInterfaceFrame(InterfaceUpdateGui, showLoading)
-        ; Settings already has a captured cover. WM_SETREDRAW(FALSE) removes
-        ; WS_VISIBLE on top-level windows, disturbing presentation of the
-        ; layered parchment/owned cover. Change Settings controls behind the
-        ; cover without suppressing the entire owner's visibility.
-        settingsCovered := IsObject(InterfaceFrameCover) && V016SettingsGuiHwnd
-            && InterfaceUpdateGui.Hwnd = V016SettingsGuiHwnd
-        if !settingsCovered && IsObject(InterfaceUpdateGui)
-            && DllCall("IsWindow", "Ptr", InterfaceUpdateGui.Hwnd)
-        {
-            DllCall("SendMessageW", "Ptr", InterfaceUpdateGui.Hwnd, "UInt", 0x000B, "Ptr", 0, "Ptr", 0)
-            InterfaceParentRedrawSuppressed := true
-        }
+        ; Keep the completed frame above the real owner. Top-level
+        ; WM_SETREDRAW(FALSE) removes WS_VISIBLE and disturbs owned windows.
         if message != ""
             SetInterfaceLoadingText(message)
         if IsObject(InterfaceFrameCover) && !IsObject(InterfaceFrameCover.Panel)
@@ -68,7 +59,7 @@ LiveInterfaceWindowHwnd(window)
 EndInterfaceUpdate()
 {
     global CharacterPage, InterfaceUpdateGui, InterfaceUpdating, InterfaceUpdateDepth, InterfaceFrameCover
-    global InterfaceParentRedrawSuppressed, V016SettingsGuiHwnd
+    global InterfaceParentRedrawSuppressed
     ; Be defensive about mismatched cleanup. A stray EndInterfaceUpdate must not
     ; drive the depth negative or dereference a GUI that has already been closed.
     if InterfaceUpdateDepth <= 0
@@ -92,34 +83,16 @@ EndInterfaceUpdate()
         return
     }
     previousCritical := Critical("On")
-    redrawEnabled := !InterfaceParentRedrawSuppressed
-    isCharacterBook := InterfaceUpdateGui = CharacterPage
-    isCoveredSettings := IsObject(InterfaceFrameCover) && V016SettingsGuiHwnd
-        && targetWindow = V016SettingsGuiHwnd
     try
     {
-        if InterfaceParentRedrawSuppressed
-        {
-            DllCall("SendMessageW", "Ptr", targetWindow, "UInt", 0x000B, "Ptr", 1, "Ptr", 0)
-            redrawEnabled := true
-        }
-        if !isCharacterBook && !isCoveredSettings
-            DllCall("RedrawWindow", "Ptr", targetWindow, "Ptr", 0, "Ptr", 0, "UInt", 0x0081)
         ; Commit geometry and pointer state while the captured frame still
         ; covers the real window. This makes the first click after loading use
         ; the final controls even if the pointer never moved during the update.
         SyncDynamicButtonGeometry()
         ResetThemedPointerState()
         UpdateButtonHover()
-        if isCharacterBook || isCoveredSettings
-        {
-            ; Complete every Settings control paint behind the snapshot cover
-            ; without toggling Settings' top-level WS_VISIBLE state.
-            ; RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW.
-            DllCall("RedrawWindow", "Ptr", targetWindow, "Ptr", 0, "Ptr", 0, "UInt", 0x0181)
-        }
-        else
-            DllCall("UpdateWindow", "Ptr", targetWindow)
+        ; Complete every native child before removing the captured frame.
+        PaintPreparedWindow(InterfaceUpdateGui)
         if IsObject(InterfaceFrameCover)
         {
             for layer in [InterfaceFrameCover.Gui, InterfaceFrameCover.Dim, InterfaceFrameCover.Card]
@@ -134,9 +107,6 @@ EndInterfaceUpdate()
     {
         try
         {
-            ; Never leave a window redraw-suspended if an update action throws.
-            if !redrawEnabled && DllCall("IsWindow", "Ptr", targetWindow)
-                DllCall("SendMessageW", "Ptr", targetWindow, "UInt", 0x000B, "Ptr", 1, "Ptr", 0)
             SetTimer(ShowSlowInterfaceLoading, 0)
             InterfaceUpdating := false
             InterfaceParentRedrawSuppressed := false
@@ -154,6 +124,7 @@ EndInterfaceUpdate()
 CaptureInterfaceFrame(sourceWindow, showLoading := false, destination := unset)
 {
     if !DllCall("IsWindowVisible", "Ptr", sourceWindow.Hwnd)
+        || DllCall("IsIconic", "Ptr", sourceWindow.Hwnd)
     {
         if showLoading
             LogLauncherEvent("EXPANSION | Native capture source window not visible.")
@@ -223,9 +194,8 @@ CaptureInterfaceFrame(sourceWindow, showLoading := false, destination := unset)
         cover := Gui("-Caption -Border -DPIScale +ToolWindow +E0x08000000 +Owner" sourceWindow.Hwnd)
         face := cover.Add("Custom", "ClassStatic x0 y0 w" width " h" height " +0xE")
         DllCall("SendMessageW", "Ptr", face.Hwnd, "UInt", 0x172, "Ptr", 0, "Ptr", bitmap)
-        cover.Show("NA x" x " y" y " w" width " h" height)
+        PresentPreparedWindow(cover, "NA x" x " y" y " w" width " h" height)
         DllCall("SetWindowPos", "Ptr", cover.Hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x13)
-        DllCall("UpdateWindow", "Ptr", cover.Hwnd)
         frame := {Gui: cover, Face: face, Bitmap: bitmap, Dim: 0, Card: 0, Panel: 0,
             X: x, Y: y, Width: width, Height: height, Expanded: expanded}
         if showLoading
@@ -271,18 +241,22 @@ ReleaseCapturedInterfaceFrame(frame)
 {
     if !IsObject(frame)
         return
+    stage := AcquireNativePresentation(frame.Gui)
     try
     {
-        if IsObject(frame.Panel)
-        {
-            DestroyLoadingCard(frame)
-        }
+        ; Avoid exposing an undimmed stale snapshot during cleanup.
         try frame.Gui.Hide()
+        if IsObject(frame.Panel)
+            DestroyLoadingCard(frame)
         ; Detach before deletion: the native Static control does not own our bitmap.
         try DllCall("SendMessageW", "Ptr", frame.Face.Hwnd, "UInt", 0x172, "Ptr", 0, "Ptr", 0)
         try frame.Gui.Destroy()
     }
-    finally DllCall("DeleteObject", "Ptr", frame.Bitmap)
+    finally
+    {
+        ReleaseNativePresentation(frame.Gui, stage)
+        DllCall("DeleteObject", "Ptr", frame.Bitmap)
+    }
 }
 
 ; Keep the proven screenshot cover unmodified. Native windows supply dimming
@@ -296,10 +270,8 @@ CreateLoadingCard(owner, x, y, width, height, message := unset)
     {
         dim := Gui("-Caption -Border -DPIScale +ToolWindow +E0x08000000 +Owner" owner.Hwnd)
         dim.BackColor := "000000"
+        dim.Show("Hide x" x " y" y " w" width " h" height)
         PrepareWindowDisplay(dim)
-        dim.Show("NA x" x " y" y " w" width " h" height)
-        DllCall("SetLayeredWindowAttributes", "Ptr", dim.Hwnd, "UInt", 0, "UChar", 130, "UInt", 2)
-        DllCall("SetWindowPos", "Ptr", dim.Hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x13)
         card := Gui("-Caption -Border -DPIScale +ToolWindow +E0x08000000 +Owner" dim.Hwnd)
         card.BackColor := "C5A45C"
         scale := width / 960
@@ -311,10 +283,9 @@ CreateLoadingCard(owner, x, y, width, height, message := unset)
             IsLoading: true, Progress: 0, State: "normal", Action: 0}
         AttachButtonPainter(panel.Hwnd)
         PrepareWindowDisplay(card)
-        card.Show("NA x" (x + Round((width - cw) / 2)) " y" (y + Round((height - ch) / 2)) " w" cw " h" ch)
-        DllCall("RedrawWindow", "Ptr", card.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x185)
-        PaintButtonNow(panel.Hwnd)
-        DllCall("SetLayeredWindowAttributes", "Ptr", card.Hwnd, "UInt", 0, "UChar", 255, "UInt", 2)
+        PresentPreparedWindow(card,
+            "NA x" (x + Round((width - cw) / 2)) " y" (y + Round((height - ch) / 2)) " w" cw " h" ch,
+            dim, FinishPreparedLoadingCard.Bind(dim, card, panel))
         DllCall("SetWindowPos", "Ptr", card.Hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x13)
         ; Do not wait synchronously on DWM. The card is already painted and
         ; all three owned windows have been positioned before returning.
@@ -330,6 +301,16 @@ CreateLoadingCard(owner, x, y, width, height, message := unset)
             try dim.Destroy()
         throw err
     }
+}
+
+FinishPreparedLoadingCard(dim, card, panel)
+{
+    ; Preserve specialized paint and opacity inside the presentation transaction.
+    DllCall("RedrawWindow", "Ptr", card.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x185)
+    PaintButtonNow(panel.Hwnd)
+    DllCall("SetLayeredWindowAttributes", "Ptr", dim.Hwnd, "UInt", 0, "UChar", 130, "UInt", 2)
+    DllCall("SetLayeredWindowAttributes", "Ptr", card.Hwnd, "UInt", 0, "UChar", 255, "UInt", 2)
+    DllCall("SetWindowPos", "Ptr", dim.Hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x13)
 }
 
 DestroyLoadingCard(loading)
