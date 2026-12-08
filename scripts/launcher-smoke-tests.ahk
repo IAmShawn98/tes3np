@@ -4292,7 +4292,14 @@ CheckLauncherRestorePresentation()
 
 CheckLiveControlPresentation()
 {
-    global SettingsParchmentFrames
+    global SettingsParchmentFrames, BundledResourceRoot
+    ; Compiled smoke tests live outside the src/ resource path rewriter.
+    ; Use the same extracted artwork as the production parchment renderer.
+    assetRoot := A_IsCompiled ? BundledResourceRoot : A_ScriptDir
+    parchmentAsset := assetRoot "\assets\controls\scroll-panel.png"
+    if !FileExist(parchmentAsset)
+        throw Error("Parchment smoke fixture cannot load its bundled artwork.")
+    FileAppend("CHECK: Live-control parchment erase and cache" Chr(10), "*")
     InitButtonPainter()
     settings := Gui("-Caption -Border -DPIScale", "Parchment erase fixture")
     settings.BackColor := "010101"
@@ -4300,8 +4307,7 @@ CheckLiveControlPresentation()
     settingsHwnd := settings.Hwnd
     try
     {
-        settings.Parchment := settings.Add("Picture", "x10 y10 w200 h200",
-            A_ScriptDir "\assets\controls\scroll-panel.png")
+        settings.Parchment := settings.Add("Picture", "x10 y10 w200 h200", parchmentAsset)
         label := settings.Add("Text", "x50 y80 w120 h40 BackgroundTrans", "Parchment text")
         settings.Show("Hide w220 h220")
         AttachSettingsParchmentPainter(settings)
@@ -4337,6 +4343,7 @@ CheckLiveControlPresentation()
 
         ; Native prompt feedback must render the dark fill and glyphs in the
         ; same transfer without changing the native caption or visibility.
+        FileAppend("CHECK: Live-control buffered native feedback" Chr(10), "*")
         panel := Gui("-Caption -Border -DPIScale")
         panel.BackColor := "C5A45C"
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())

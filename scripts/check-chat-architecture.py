@@ -2159,6 +2159,10 @@ expect(
     and 'SettingsParchmentFrames[root].Key != key' in native_renderer
     and 'ReleaseSettingsParchmentFrame(hwnd)' in native_renderer
     and 'CheckLiveControlPresentation()' in launcher_smoke_tests
+    and 'assetRoot := A_IsCompiled ? BundledResourceRoot : A_ScriptDir' in section_between(
+        launcher_smoke_tests, "\nCheckLiveControlPresentation()", "\nCheckNativePanelPresentationChanges()")
+    and 'parchmentAsset := assetRoot "\\assets\\controls\\scroll-panel.png"' in launcher_smoke_tests
+    and 'settings.Add("Picture", "x10 y10 w200 h200", parchmentAsset)' in launcher_smoke_tests
     and 'Transparent child did not reuse its matching parchment pixels.' in launcher_smoke_tests
     and 'Destroyed Settings window retained its parchment raster.' in launcher_smoke_tests,
 )
