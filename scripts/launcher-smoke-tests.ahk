@@ -4265,6 +4265,77 @@ CheckPreparedNativePromptPresentation()
         owner.Destroy()
     }
     FileAppend("PASS: prepared prompt and retained replacement presentation" Chr(10), "*")
+    CheckGoldPromptBackdropCoverage()
+}
+
+AssertGoldPromptWindowRect(hwnd, left, top, width, height)
+{
+    rect := Buffer(16, 0)
+    if !DllCall("GetWindowRect", "Ptr", hwnd, "Ptr", rect)
+        || NumGet(rect, 0, "Int") != left || NumGet(rect, 4, "Int") != top
+        || NumGet(rect, 8, "Int") != left + width || NumGet(rect, 12, "Int") != top + height
+        throw Error("Native gold prompt coverage or centering did not match physical bounds.")
+}
+
+CheckGoldPromptBackdropCoverage()
+{
+    global LauncherGui, CharacterPage
+    previousLauncher := LauncherGui, previousBook := CharacterPage
+    root := Gui("-Caption -Border -DPIScale +ToolWindow", "Backdrop launcher fixture")
+    book := Gui("-Caption -Border -DPIScale +ToolWindow +Owner" root.Hwnd, "Backdrop book fixture")
+    panel := 0, nested := 0
+    try
+    {
+        LauncherGui := root, CharacterPage := book
+        MonitorGetWorkArea(MonitorGetPrimary(), &left, &top, &right, &bottom)
+        x := left + 40, y := top + 50
+        ; Ordinary book at three scales, plus a book extended beyond the
+        ; launcher. Compare the actual shared constructor's native rectangle.
+        for percent in [50, 70, 100, 100]
+        {
+            scale := percent / 100
+            rw := Round(480 * scale), rh := Round(360 * scale)
+            bx := x + Round(30 * scale), by := y + Round(20 * scale)
+            bw := Round(440 * scale), bh := Round(320 * scale)
+            extended := A_Index = 4
+            if extended
+                by := y - 20, bh := 390
+            root.Show("NA x" x " y" y " w" rw " h" rh)
+            book.Show("NA x" bx " y" by " w" bw " h" bh)
+            panel := CreateGoldNativePrompt(book, "Book prompt fixture", 220, 120)
+            dim := panel.NativePromptBackdrop
+            AssertGoldPromptWindowRect(dim.Hwnd, x, extended ? y - 20 : y, rw, extended ? 390 : rh)
+            if DllCall("GetWindow", "Ptr", dim.Hwnd, "UInt", 4, "Ptr") != book.Hwnd
+                || DllCall("IsWindowVisible", "Ptr", dim.Hwnd)
+                || DllCall("IsWindowVisible", "Ptr", panel.Hwnd)
+                throw Error("Book backdrop changed ownership or exposed construction.")
+            if extended
+            {
+                ShowGoldNativePrompt(panel, 1.0)
+                px := bx + Round((bw - 220) / 2), py := by + Round((bh - 120) / 2)
+                AssertGoldPromptWindowRect(panel.Hwnd, px, py, 220, 120)
+                nested := CreateGoldNativePrompt(panel, "Nested prompt fixture", 180, 100)
+                AssertGoldPromptWindowRect(nested.NativePromptBackdrop.Hwnd, px, py, 220, 120)
+                if DllCall("GetWindow", "Ptr", nested.NativePromptBackdrop.Hwnd, "UInt", 4, "Ptr") != panel.Hwnd
+                    throw Error("Nested prompt did not retain its immediate owner.")
+                CloseGoldNativePrompt(nested)
+                nested := 0
+            }
+            CloseGoldNativePrompt(panel)
+            panel := 0
+        }
+    }
+    finally
+    {
+        if IsObject(nested)
+            try CloseGoldNativePrompt(nested)
+        if IsObject(panel)
+            try CloseGoldNativePrompt(panel)
+        CharacterPage := previousBook, LauncherGui := previousLauncher
+        book.Destroy()
+        root.Destroy()
+    }
+    FileAppend("PASS: full launcher and extended book backdrop coverage, preserved prompt centering and nested ownership" Chr(10), "*")
 }
 
 CheckLauncherRestorePresentation()

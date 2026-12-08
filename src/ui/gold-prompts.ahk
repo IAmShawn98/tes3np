@@ -2,20 +2,41 @@
 
 CreateGoldPromptBackdrop(owner := 0)
 {
-    global LauncherGui
-    ; Use the owner's physical bounds so the dimmer stays aligned at mixed DPI.
+    global LauncherGui, CharacterPage
+    ; Use physical HWND bounds so the dimmer stays aligned at mixed DPI.
     if !owner
         owner := LauncherGui
     ownerHwnd := IsObject(owner) ? owner.Hwnd : owner
     bounds := Buffer(16, 0)
     if !ownerHwnd || !DllCall("user32\GetWindowRect", "Ptr", ownerHwnd, "Ptr", bounds)
         throw Error("Unable to locate owner for native prompt backdrop.")
+    ; The Character Book is a launcher-owned page, not the whole visible
+    ; surface. Cover both windows, but keep the prompt owned by the book.
+    ; Nested dialogs must still dim only their immediate parent.
+    anchorHwnd := 0
+    if ownerHwnd = LiveInterfaceWindowHwnd(CharacterPage)
+        && IsSet(LauncherGui) && LiveInterfaceWindowHwnd(LauncherGui)
+        && DllCall("GetWindow", "Ptr", ownerHwnd, "UInt", 4, "Ptr") = LauncherGui.Hwnd
+        && DllCall("IsWindowVisible", "Ptr", LauncherGui.Hwnd)
+        && !DllCall("IsIconic", "Ptr", LauncherGui.Hwnd)
+    {
+        launcherBounds := Buffer(16, 0)
+        if !DllCall("user32\GetWindowRect", "Ptr", LauncherGui.Hwnd, "Ptr", launcherBounds)
+            throw OSError()
+        for offset in [0, 4]
+            NumPut("Int", Min(NumGet(bounds, offset, "Int"), NumGet(launcherBounds, offset, "Int")), bounds, offset)
+        for offset in [8, 12]
+            NumPut("Int", Max(NumGet(bounds, offset, "Int"), NumGet(launcherBounds, offset, "Int")), bounds, offset)
+        anchorHwnd := ownerHwnd
+    }
     lx := NumGet(bounds, 0, "Int")
     ly := NumGet(bounds, 4, "Int")
     lw := NumGet(bounds, 8, "Int") - lx
     lh := NumGet(bounds, 12, "Int") - ly
     dim := Gui("-Caption -Border -DPIScale +ToolWindow +Owner" ownerHwnd, "tes3np Native Prompt Backdrop")
     dim.BackColor := "000000"
+    if anchorHwnd
+        dim.NativePromptAnchorHwnd := anchorHwnd
     try {
         ; Set final geometry and opacity without exposing a construction surface.
         dim.Show("Hide x" lx " y" ly " w" lw " h" lh)
@@ -33,7 +54,10 @@ CreateGoldPromptBackdrop(owner := 0)
 ShowCenteredGoldPrompt(dialog, backdrop, width, height)
 {
     rect := Buffer(16, 0)
-    if !DllCall("user32\GetWindowRect", "Ptr", backdrop.Hwnd, "Ptr", rect)
+    ; Coverage may extend beyond a book; retain its original centering anchor.
+    anchorHwnd := backdrop.HasOwnProp("NativePromptAnchorHwnd")
+        ? backdrop.NativePromptAnchorHwnd : backdrop.Hwnd
+    if !DllCall("user32\GetWindowRect", "Ptr", anchorHwnd, "Ptr", rect)
         throw Error("Unable to center update dialog.")
     left := NumGet(rect, 0, "Int")
     top := NumGet(rect, 4, "Int")

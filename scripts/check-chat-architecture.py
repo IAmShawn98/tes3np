@@ -2372,6 +2372,24 @@ expect(
         patcher, 'DismissFirstRunMorrowind(prompt, *)', '\n}'),
 )
 expect(
+    "Character Book prompts dim the full launcher without changing native ownership or nested prompt bounds",
+    'global LauncherGui, CharacterPage' in gold_prompts
+    and 'ownerHwnd = LiveInterfaceWindowHwnd(CharacterPage)' in gold_prompts
+    and 'DllCall("GetWindow", "Ptr", ownerHwnd, "UInt", 4, "Ptr") = LauncherGui.Hwnd' in gold_prompts
+    and 'DllCall("IsWindowVisible", "Ptr", LauncherGui.Hwnd)' in gold_prompts
+    and '!DllCall("IsIconic", "Ptr", LauncherGui.Hwnd)' in gold_prompts
+    and 'Min(NumGet(bounds, offset, "Int"), NumGet(launcherBounds, offset, "Int"))' in gold_prompts
+    and 'Max(NumGet(bounds, offset, "Int"), NumGet(launcherBounds, offset, "Int"))' in gold_prompts
+    and 'Gui("-Caption -Border -DPIScale +ToolWindow +Owner" ownerHwnd' in gold_prompts
+    and 'dim.NativePromptAnchorHwnd := anchorHwnd' in gold_prompts
+    and 'backdrop.NativePromptAnchorHwnd : backdrop.Hwnd' in gold_prompts
+    and 'CheckGoldPromptBackdropCoverage()' in section_between(
+        launcher_smoke_tests, '\nCheckPreparedNativePromptPresentation()\n{', '\nAssertGoldPromptWindowRect(')
+    and 'for percent in [50, 70, 100, 100]' in launcher_smoke_tests
+    and 'AssertGoldPromptWindowRect(dim.Hwnd, x, extended ? y - 20 : y, rw, extended ? 390 : rh)' in launcher_smoke_tests
+    and 'AssertGoldPromptWindowRect(nested.NativePromptBackdrop.Hwnd, px, py, 220, 120)' in launcher_smoke_tests,
+)
+expect(
     "Discord sign-in uses a borderless gold card with in-window close and original toggle",
     'FormBorderStyle = FormBorderStyle.None;' in sign_in_card
     and 'BackColor = Color.FromArgb(197, 164, 92);' in sign_in_card
