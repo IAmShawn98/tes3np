@@ -131,11 +131,68 @@ LauncherRestoreGui(hwnd)
     return IsObject(gui) ? gui : 0
 }
 
+ReadNativeCloakState(hwnd)
+{
+    state := Buffer(4, 0)
+    try
+    {
+        if DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", hwnd,
+            "UInt", 14, "Ptr", state, "UInt", 4, "Int") = 0
+            return NumGet(state, 0, "UInt")
+    }
+    catch
+    {
+        return -1
+    }
+    return -1
+}
+
+; Cloaking an owner can propagate to its owned windows. Windows may clear a
+; previously independent child cloak when the owner is uncloaked. Inspect
+; the entire owned subtree BEFORE acquiring an owner stage, not afterward.
+RestoreHasProtectedDescendant(parent)
+{
+    root := DllCall("GetAncestor", "Ptr", parent, "UInt", 3, "Ptr")
+    hwnd := DllCall("GetTopWindow", "Ptr", 0, "Ptr")
+    Loop 4096
+    {
+        if !hwnd
+            return false
+        next := DllCall("GetWindow", "Ptr", hwnd, "UInt", 2, "Ptr")
+        ; Inspect real native ownership even for non-AHK owned dialogs.
+        if hwnd != parent && DllCall("GetAncestor", "Ptr", hwnd, "UInt", 3, "Ptr") = root
+        {
+            owner := DllCall("GetWindow", "Ptr", hwnd, "UInt", 4, "Ptr")
+            Loop 64
+            {
+                if !owner
+                    break
+                if owner = parent
+                {
+                    state := ReadNativeCloakState(hwnd)
+                    ; Unknown or independent application/shell cloak: do
+                    ; not acquire an ancestor cloak that could overwrite it.
+                    if state < 0 || (state & 3)
+                        return true
+                    break
+                }
+                owner := DllCall("GetWindow", "Ptr", owner, "UInt", 4, "Ptr")
+            }
+        }
+        hwnd := next
+    }
+    ; An incomplete enumeration must not be treated as proof of safety.
+    return true
+}
+
 StageLauncherRestoreWindow(hwnd)
 {
     global LauncherRestoreStages
     gui := LauncherRestoreGui(hwnd)
     if !IsObject(gui) || LauncherRestoreStages.Has(hwnd)
+        return
+    ; Do not adopt inherited, shell or independent application cloaks.
+    if ReadNativeCloakState(hwnd) != 0 || RestoreHasProtectedDescendant(hwnd)
         return
     if AcquireNativePresentation(gui)
         LauncherRestoreStages[hwnd] := gui
@@ -167,6 +224,19 @@ HandleLauncherOwnedVisibility(wParam, lParam, message, hwnd)
         QueueLauncherRestorePresentation(hwnd)
 }
 
+RestoreWindowCoveredByStage(hwnd, stages)
+{
+    Loop 64
+    {
+        if !hwnd
+            return false
+        if stages.Has(hwnd)
+            return true
+        hwnd := DllCall("GetWindow", "Ptr", hwnd, "UInt", 4, "Ptr")
+    }
+    return false
+}
+
 FinishLauncherRestorePresentation()
 {
     global LauncherRestoreStages, LauncherGui
@@ -192,7 +262,11 @@ FinishLauncherRestorePresentation()
                     && !DllCall("IsIconic", "Ptr", hwnd)
                 {
                     gui := LauncherRestoreGui(hwnd)
-                    if IsObject(gui)
+                    ; Paint our staged subtrees (including owned native
+                    ; controls) and ordinary visible surfaces. Leave
+                    ; independently cloaked subtrees outside our stages alone.
+                    if IsObject(gui) && (RestoreWindowCoveredByStage(hwnd, stages)
+                        || ReadNativeCloakState(hwnd) = 0)
                         PaintPreparedWindow(gui)
                 }
                 hwnd := next

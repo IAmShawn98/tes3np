@@ -4254,9 +4254,22 @@ CheckLauncherRestorePresentation()
         {
             StageLauncherRestoreWindow(root.Hwnd)
             StageLauncherRestoreWindow(owned.Hwnd)
+            if LauncherRestoreStages.Has(root.Hwnd)
+                throw Error("Restore presentation staged an ancestor of an independent cloak.")
             if LauncherRestoreStages.Has(owned.Hwnd)
                 throw Error("Restore presentation adopted an independent cloak.")
+            cloakState := ReadNativeCloakState(owned.Hwnd)
+            if cloakState < 0 || !(cloakState & 1)
+                throw Error("Restore staging altered an independent cloak before cleanup.")
+            ; Exercise actual cleanup of a different eligible owned window,
+            ; not just a no-op transaction containing no acquired stages.
+            dormant.Show("NA")
+            StageLauncherRestoreWindow(dormant.Hwnd)
+            if !LauncherRestoreStages.Has(dormant.Hwnd)
+                throw Error("Restore presentation blocked an unrelated sibling stage.")
             FinishLauncherRestorePresentation()
+            if LauncherRestoreStages.Count || ReadNativeCloakState(dormant.Hwnd) != 0
+                throw Error("Restore presentation did not release the sibling stage.")
             state := Buffer(4, 0)
             if DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", owned.Hwnd,
                 "UInt", 14, "Ptr", state, "UInt", 4, "Int") != 0

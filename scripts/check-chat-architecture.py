@@ -2150,6 +2150,18 @@ expect(
     and 'CheckLauncherRestorePresentation()' in launcher_smoke_tests,
 )
 expect(
+    "Restore presentation protects an independently cloaked descendant before staging its ancestor",
+    'RestoreHasProtectedDescendant(parent)' in window_presenter
+    and 'owner := DllCall("GetWindow", "Ptr", hwnd, "UInt", 4, "Ptr")' in window_presenter
+    and 'if state < 0 || (state & 3)' in window_presenter
+    and in_order(section_between(window_presenter, '\nStageLauncherRestoreWindow(hwnd)', '\nQueueLauncherRestorePresentation(hwnd)'),
+                 'RestoreHasProtectedDescendant(hwnd)', 'AcquireNativePresentation(gui)')
+    and 'RestoreWindowCoveredByStage(hwnd, stages)' in window_presenter
+    and 'Restore presentation staged an ancestor of an independent cloak.' in launcher_smoke_tests
+    and 'Restore presentation did not release the sibling stage.' in launcher_smoke_tests
+    and 'Restore presentation released an independent cloak.' in launcher_smoke_tests,
+)
+expect(
     "Note-row background and text are painted in one buffered native pass",
     'AttachUpdateNoteRowPainter(row, premium, compact)' in notes_flicker
     and 'UpdateNoteRowWindowProc(handle, message, wParam, lParam, subclassId, reference)' in notes_flicker
