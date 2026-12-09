@@ -6519,7 +6519,25 @@ CheckNativeMacroRowActionProtocol()
                 IniWrite(value, viewPath, section, name)
         }
         view := ReadNativeMacroGridView(viewPath, field)
-        if !IsObject(view) || view.ActionRow != 2
+        if !IsObject(view) || view.ActionRow != 2 || view.PageCaption != ""
+            return false
+        IniWrite("below", path, "Field", "Pagination")
+        if ReadNativeMacroGridSpec(path, "Field", field)
+            return false
+        IniWrite("Page 1 / 20", path, "Field", "PageSample")
+        if !ReadNativeMacroGridSpec(path, "Field", field) || !field.PaginationBelow
+            return false
+        if IsObject(ReadNativeMacroGridView(viewPath, field))
+            return false
+        IniWrite("Page 2 / 3", viewPath, root, "PageCaption")
+        view := ReadNativeMacroGridView(viewPath, field)
+        if !IsObject(view) || view.PageCaption != "Page 2 / 3" || view.ActionRow != 2
+            return false
+        IniWrite("invalid", path, "Field", "Pagination")
+        if ReadNativeMacroGridSpec(path, "Field", field)
+            return false
+        IniWrite("below", path, "Field", "Pagination")
+        if !ReadNativeMacroGridSpec(path, "Field", field)
             return false
         IniWrite(1, viewPath, root ".slot1", "Selected")
         if IsObject(ReadNativeMacroGridView(viewPath, field))
@@ -6563,7 +6581,7 @@ CheckNativeMacroRowActionLayout()
             field := {Id: "items", Label: "Items", RowStyle: true, Slots: 3, Columns: 1,
                 RowActions: 3, RowActionSample: "Remove", HeadingSample: "Items",
                 HelpSample: "Choose a row.", DetailSample: "", SlotSample: "Example",
-                SideSample: "<", FooterSample: "Create"}
+                SideSample: "<", FooterSample: "Create", PaginationBelow: true, PageSample: "Page 1 / 20"}
             y := 20
             picker := AddNativeMacroEventGrid(fixtureGui, field, &y)
             for scale in [1.0, 0.7, 0.5]
@@ -6580,8 +6598,24 @@ CheckNativeMacroRowActionLayout()
                             Visible: !action || selectedRow != 0}
                     }
                     picker.State := {Heading: "Items", Help: "Choose a row.", Detail: "",
-                        Buttons: states, ActionRow: selectedRow}
+                        Buttons: states, ActionRow: selectedRow, PageCaption: "Page 2 / 3"}
                     RefreshNativeMacroEventGrid(picker, true)
+                    picker.PageLabel.GetPos(&px, &py, &pw, &ph)
+                    picker.Buttons["left"].GetPos(&lx, &ly, &lw, &lh)
+                    picker.Buttons["right"].GetPos(&rx, &ry, &rw, &rh)
+                    picker.Buttons["slot3"].GetPos(, &lastY, , &lastH)
+                    picker.Buttons["footer1"].GetPos(, &footerY)
+                    if picker.PageLabel.Text != "Page 2 / 3" || lx + lw > px || px + pw > rx
+                        || Min(ly, ry, py) <= lastY + lastH
+                        || Max(ly + lh, ry + rh, py + ph) >= footerY
+                        || ph < MeasureAccessibleWrappedText(picker.PageLabel, picker.PageLabel.Text, Max(1, pw - 4))
+                        return false
+                    if selectedRow = 3
+                    {
+                        picker.Buttons["action1"].GetPos(, &actionY, , &actionH)
+                        if actionY + actionH > Min(ly, ry, py)
+                            return false
+                    }
                     first := picker.Buttons["slot1"]
                     first.GetPos(&fx, &fy, &fw, &fh)
                     previousRight := fx

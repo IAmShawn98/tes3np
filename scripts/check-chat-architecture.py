@@ -2811,6 +2811,19 @@ expect(
 )
 
 expect(
+    "Row grids optionally present a validated page caption and navigation below the rows",
+    'pagination := IniRead(path, section, "Pagination", "side")' in macro_menu_ui
+    and 'field.PaginationBelow := pagination = "below"' in macro_menu_ui
+    and 'pageCaption := IniRead(path, root, "PageCaption", Chr(1))' in macro_menu_ui
+    and 'PageCaption: pageCaption' in macro_menu_ui
+    and 'PageLabel: pageLabel' in macro_menu_ui
+    and 'old.PageCaption != state.PageCaption' in macro_menu_ui
+    and 'SetNativeGoldCaption(picker.PageLabel, state.PageCaption)' in macro_menu_ui
+    and 'view.PageCaption != "Page 2 / 3"' in launcher_smoke_tests
+    and 'Min(ly, ry, py) <= lastY + lastH' in launcher_smoke_tests,
+)
+
+expect(
     "Optional native panel layouts are declared, bounded and acknowledgement-gated",
     'base.Layouts := variants' in macro_menu_ui
     and 'spec := spec.Layouts[layout]' in macro_menu_ui

@@ -4090,6 +4090,9 @@ NativeMacroPanelViewChanged(panel, view)
         if !IsObject(old) || old.Heading != state.Heading || old.Help != state.Help
             || old.Detail != state.Detail || old.Buttons.Count != state.Buttons.Count
             return true
+        if state.HasOwnProp("PageCaption")
+            && (!old.HasOwnProp("PageCaption") || old.PageCaption != state.PageCaption)
+            return true
         for buttonId, spec in state.Buttons
         {
             if !old.Buttons.Has(buttonId)
@@ -4343,6 +4346,13 @@ ReadNativeMacroGridSpec(path, section, field)
     if (style != "square" && style != "rows") || (style = "rows" && columns != "1")
         return false
     field.RowStyle := style = "rows"
+    pagination := IniRead(path, section, "Pagination", "side")
+    if (pagination != "side" && pagination != "below") || (pagination = "below" && !field.RowStyle)
+        return false
+    field.PaginationBelow := pagination = "below"
+    field.PageSample := IniRead(path, section, "PageSample", "")
+    if !NativeMacroPanelText(field.PageSample, 32) || (field.PaginationBelow && field.PageSample = "")
+        return false
     rowActions := IniRead(path, section, "RowActions", "0")
     if !RegExMatch(rowActions, "^[0-3]$") || (rowActions != "0" && !field.RowStyle)
         return false
@@ -4416,7 +4426,15 @@ ReadNativeMacroGridView(path, field)
         if !actionRow
             return 0
     }
-    return {Heading: heading, Help: help, Detail: detail, Buttons: buttons, ActionRow: actionRow}
+    pageCaption := ""
+    if field.HasOwnProp("PaginationBelow") && field.PaginationBelow
+    {
+        pageCaption := IniRead(path, root, "PageCaption", Chr(1))
+        if !NativeMacroPanelText(pageCaption, 32) || pageCaption = ""
+            return 0
+    }
+    return {Heading: heading, Help: help, Detail: detail, Buttons: buttons, ActionRow: actionRow,
+        PageCaption: pageCaption}
 }
 
 NativeMacroEventGridPlan(count, preferredColumns, minSize, sideWidth, contentWidth := 624)
@@ -4512,10 +4530,31 @@ AddNativeMacroEventGrid(panel, field, &y, contentWidth := 624)
             MoveStyledButton(buttons["slot" A_Index], startX + Mod(A_Index - 1, grid.Columns) * (grid.Size + 6),
                 y + ((A_Index - 1) // grid.Columns) * (grid.Size + 6), grid.Size, grid.Size)
     }
-    sideY := y + (grid.Height - sideHeight) // 2
-    MoveStyledButton(left, 28, sideY, sideWidth, sideHeight)
-    MoveStyledButton(right, 28 + contentWidth - sideWidth, sideY, sideWidth, sideHeight)
-    y += grid.Height + 12
+    pageLabel := 0
+    if field.HasOwnProp("PaginationBelow") && field.PaginationBelow
+    {
+        ; A stable footer lane below the complete row/action area. The label
+        ; and arrows share one measured, centered navigation group.
+        y += grid.Height + 12
+        SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+        labelWidth := Max(1, Min(contentWidth - 2 * (sideWidth + 10), contentWidth // 2))
+        pageLabel := AddGoldPromptText(panel, "x28 y" y " w" labelWidth " Background171008 +Wrap", "", true)
+        PrepareNativeGoldCaption(pageLabel)
+        labelHeight := MeasureAccessibleWrappedText(pageLabel, field.PageSample, labelWidth) + 6
+        navHeight := Max(sideHeight, labelHeight)
+        labelX := 28 + (contentWidth - labelWidth) // 2
+        pageLabel.Move(labelX, y + (navHeight - labelHeight) // 2, labelWidth, labelHeight)
+        MoveStyledButton(left, labelX - sideWidth - 10, y + (navHeight - sideHeight) // 2, sideWidth, sideHeight)
+        MoveStyledButton(right, labelX + labelWidth + 10, y + (navHeight - sideHeight) // 2, sideWidth, sideHeight)
+        y += navHeight + 12
+    }
+    else
+    {
+        sideY := y + (grid.Height - sideHeight) // 2
+        MoveStyledButton(left, 28, sideY, sideWidth, sideHeight)
+        MoveStyledButton(right, 28 + contentWidth - sideWidth, sideY, sideWidth, sideHeight)
+        y += grid.Height + 12
+    }
     footerWidth := (contentWidth - 24) // 2
     footerX := 28 + footerWidth + 24
     first := AddStyledButton(panel, 28, y, footerWidth, 36, "", SendNativeMacroPanelCommand.Bind("event", field.Id, "footer1"))
@@ -4542,7 +4581,7 @@ AddNativeMacroEventGrid(panel, field, &y, contentWidth := 624)
     }
     y += (stack ? 2 * footerHeight + 6 : footerHeight) + 26
     return {Field: field, Edit: edit, Buttons: buttons, Heading: heading, Help: help,
-        State: 0, RowActions: rowActions, ActionRow: -1}
+        State: 0, RowActions: rowActions, ActionRow: -1, PageLabel: pageLabel}
 }
 
 PositionNativeMacroRowActions(picker, selectedRow)
@@ -4596,6 +4635,9 @@ RefreshNativeMacroEventGrid(picker, enabled)
     state := picker.State
     if state.HasOwnProp("ActionRow")
         PositionNativeMacroRowActions(picker, state.ActionRow)
+    if picker.HasOwnProp("PageLabel") && IsObject(picker.PageLabel)
+        && state.HasOwnProp("PageCaption") && picker.PageLabel.Text != state.PageCaption
+        SetNativeGoldCaption(picker.PageLabel, state.PageCaption)
     if picker.Heading.Text != state.Heading
         SetNativeGoldCaption(picker.Heading, state.Heading)
     copy := state.Help
