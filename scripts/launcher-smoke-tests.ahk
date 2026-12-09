@@ -6587,6 +6587,7 @@ CheckNativeMacroRowActionLayout()
             for scale in [1.0, 0.7, 0.5]
             {
                 ScaleOwnedMenuContent(fixtureGui, scale)
+                picker.Buttons["footer1"].GetPos(, &fixedFooterY)
                 for selectedRow in [0, 1, 2, 3, 0]
                 {
                     states := Map()
@@ -6610,12 +6611,16 @@ CheckNativeMacroRowActionLayout()
                         || Max(ly + lh, ry + rh, py + ph) >= footerY
                         || ph < MeasureAccessibleWrappedText(picker.PageLabel, picker.PageLabel.Text, Max(1, pw - 4))
                         return false
+                    bottom := lastY + lastH
                     if selectedRow = 3
                     {
                         picker.Buttons["action1"].GetPos(, &actionY, , &actionH)
-                        if actionY + actionH > Min(ly, ry, py)
-                            return false
+                        bottom := Max(bottom, actionY + actionH)
                     }
+                    reserve := selectedRow ? 0 : Max(0, picker.RowActions.Height + picker.RowActions.Gap - 28)
+                    expectedGap := Max(1, Round((12 + reserve) * scale))
+                    if Abs(Min(ly, ry, py) - bottom - expectedGap) > 2 || footerY != fixedFooterY
+                        return false
                     first := picker.Buttons["slot1"]
                     first.GetPos(&fx, &fy, &fw, &fh)
                     previousRight := fx

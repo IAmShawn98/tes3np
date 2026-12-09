@@ -2820,7 +2820,11 @@ expect(
     and 'old.PageCaption != state.PageCaption' in macro_menu_ui
     and 'SetNativeGoldCaption(picker.PageLabel, state.PageCaption)' in macro_menu_ui
     and 'view.PageCaption != "Page 2 / 3"' in launcher_smoke_tests
-    and 'Min(ly, ry, py) <= lastY + lastH' in launcher_smoke_tests,
+    and 'Min(ly, ry, py) <= lastY + lastH' in launcher_smoke_tests
+    and 'PositionNativeMacroLowerPagination(picker, selectedRow, scale)' in macro_menu_ui
+    and 'reserve := selectedRow ? 0 : Max(0, layout.Height + layout.Gap - 28)' in macro_menu_ui
+    and 'target := bottom + Max(1, Round((12 + reserve) * scale))' in macro_menu_ui
+    and 'Abs(Min(ly, ry, py) - bottom - expectedGap) > 2 || footerY != fixedFooterY' in launcher_smoke_tests,
 )
 
 expect(

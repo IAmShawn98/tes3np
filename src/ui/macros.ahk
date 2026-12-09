@@ -4620,7 +4620,37 @@ PositionNativeMacroRowActions(picker, selectedRow)
                 x + left + (A_Index - 1) * gap, rowY + rowHeight + gap, Max(1, right - left), actionHeight)
         }
     }
+    PositionNativeMacroLowerPagination(picker, selectedRow, scale)
     picker.ActionRow := selectedRow
+}
+
+PositionNativeMacroLowerPagination(picker, selectedRow, scale)
+{
+    if !picker.HasOwnProp("PageLabel") || !IsObject(picker.PageLabel)
+        return
+    layout := picker.RowActions
+    last := picker.Buttons["slot" picker.Field.Slots]
+    last.GetPos(, &lastY, , &lastH)
+    bottom := lastY + lastH
+    if selectedRow = picker.Field.Slots
+    {
+        picker.Buttons["action1"].GetPos(, &actionY, , &actionH)
+        bottom := Max(bottom, actionY + actionH)
+    }
+    ; Recover part of the reserved action-strip space when collapsed.
+    ; Keep the full clearance when expanded and the footer stationary.
+    reserve := selectedRow ? 0 : Max(0, layout.Height + layout.Gap - 28)
+    target := bottom + Max(1, Round((12 + reserve) * scale))
+    left := picker.Buttons["left"], right := picker.Buttons["right"]
+    left.GetPos(&lx, &ly, &lw, &lh)
+    right.GetPos(&rx, &ry, &rw, &rh)
+    picker.PageLabel.GetPos(, &py)
+    delta := target - Min(ly, ry, py)
+    if !delta
+        return
+    MoveStyledButton(left, lx, ly + delta, lw, lh)
+    MoveStyledButton(right, rx, ry + delta, rw, rh)
+    picker.PageLabel.Move(, py + delta)
 }
 
 RefreshNativeMacroEventGrid(picker, enabled)
