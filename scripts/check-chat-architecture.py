@@ -2797,6 +2797,20 @@ expect(
 )
 
 expect(
+    "Native row grids support a bounded action strip for a single visible selected row",
+    'rowActions := IniRead(path, section, "RowActions", "0")' in macro_menu_ui
+    and '!RegExMatch(rowActions, "^[0-3]$")' in macro_menu_ui
+    and 'ids.Push("action" A_Index)' in macro_menu_ui
+    and 'if row.Selected && row.Visible' in macro_menu_ui
+    and 'ActionRow: actionRow' in macro_menu_ui
+    and 'grid.Height += actionHeight + 6' in macro_menu_ui
+    and 'PositionNativeMacroRowActions(picker, state.ActionRow)' in macro_menu_ui
+    and 'if selectedRow && A_Index > selectedRow' in macro_menu_ui
+    and 'CheckNativeMacroRowActionProtocol()' in launcher_smoke_tests
+    and 'CheckNativeMacroRowActionLayout()' in launcher_smoke_tests,
+)
+
+expect(
     "Optional native panel layouts are declared, bounded and acknowledgement-gated",
     'base.Layouts := variants' in macro_menu_ui
     and 'spec := spec.Layouts[layout]' in macro_menu_ui

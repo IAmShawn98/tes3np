@@ -4343,6 +4343,13 @@ ReadNativeMacroGridSpec(path, section, field)
     if (style != "square" && style != "rows") || (style = "rows" && columns != "1")
         return false
     field.RowStyle := style = "rows"
+    rowActions := IniRead(path, section, "RowActions", "0")
+    if !RegExMatch(rowActions, "^[0-3]$") || (rowActions != "0" && !field.RowStyle)
+        return false
+    field.RowActions := rowActions + 0
+    field.RowActionSample := IniRead(path, section, "RowActionSample", "")
+    if !NativeMacroPanelText(field.RowActionSample, 32)
+        return false
     field.Slots := slots + 0
     field.Columns := columns + 0
     for name, limit in Map("HeadingSample", 64, "HelpSample", 280, "DetailSample", 120, "FooterSample", 32, "SlotSample", 12, "SideSample", 12)
@@ -4368,6 +4375,9 @@ ReadNativeMacroGridView(path, field)
     ids := ["left", "right", "footer1", "footer2"]
     Loop field.Slots
         ids.Push("slot" A_Index)
+    actionCount := field.HasOwnProp("RowActions") ? field.RowActions : 0
+    Loop actionCount
+        ids.Push("action" A_Index)
     for id in ids
     {
         section := root "." id
@@ -4385,7 +4395,28 @@ ReadNativeMacroGridView(path, field)
         buttons[id] := {Caption: caption, Detail: secondary, Selected: selected + 0,
             Enabled: enabled + 0, Visible: visible + 0}
     }
-    return {Heading: heading, Help: help, Detail: detail, Buttons: buttons}
+    ; An inline action strip must belong to exactly one visible selected row.
+    ; Its commands remain extension-defined and use the ordinary event gate.
+    actionRow := 0, actionsVisible := false
+    Loop actionCount
+        if buttons["action" A_Index].Visible
+            actionsVisible := true
+    if actionsVisible
+    {
+        Loop field.Slots
+        {
+            row := buttons["slot" A_Index]
+            if row.Selected && row.Visible
+            {
+                if actionRow
+                    return 0
+                actionRow := A_Index
+            }
+        }
+        if !actionRow
+            return 0
+    }
+    return {Heading: heading, Help: help, Detail: detail, Buttons: buttons, ActionRow: actionRow}
 }
 
 NativeMacroEventGridPlan(count, preferredColumns, minSize, sideWidth, contentWidth := 624)
@@ -4442,6 +4473,7 @@ AddNativeMacroEventGrid(panel, field, &y, contentWidth := 624)
     extent := MeasureAccessibleSingleLineText(left, field.SideSample = "" ? "Ag" : field.SideSample)
     sideWidth := Min(Max(44, extent.Width + 16), (contentWidth - 68) // 2)
     sideHeight := Max(44, extent.Height + 12)
+    rowActions := 0
     if rowStyle
     {
         rowWidth := contentWidth - 2 * (sideWidth + 10)
@@ -4449,6 +4481,28 @@ AddNativeMacroEventGrid(panel, field, &y, contentWidth := 624)
         grid := {Height: field.Slots * (rowHeight + 6) - 6}
         Loop field.Slots
             MoveStyledButton(buttons["slot" A_Index], 28 + sideWidth + 10, y + (A_Index - 1) * (rowHeight + 6), rowWidth, rowHeight)
+        actionCount := field.HasOwnProp("RowActions") ? field.RowActions : 0
+        if actionCount
+        {
+            actionWidth := Max(1, (rowWidth - (actionCount - 1) * 6) // actionCount)
+            actionHeight := 36
+            Loop actionCount
+            {
+                id := "action" A_Index
+                button := AddStyledButton(panel, 28 + sideWidth + 10, y, actionWidth, 36, "",
+                    SendNativeMacroPanelCommand.Bind("event", field.Id, id))
+                ButtonFaces[button.Hwnd].AccessibleWrappedButton := true
+                sample := field.RowActionSample = "" ? "Ag" : field.RowActionSample
+                actionHeight := Max(actionHeight,
+                    MeasureAccessibleWrappedText(button, sample, Max(1, actionWidth - 16)) + 12)
+                button.Visible := false
+                buttons[id] := button
+            }
+            ; Reserve only one strip, regardless of how many rows are declared.
+            ; Moving it never changes the page capacity or the following footer.
+            grid.Height += actionHeight + 6
+            rowActions := {Count: actionCount, Pitch: rowHeight + 6, Height: actionHeight, Gap: 6}
+        }
     }
     else
     {
@@ -4487,7 +4541,47 @@ AddNativeMacroEventGrid(panel, field, &y, contentWidth := 624)
             button.Visible := false
     }
     y += (stack ? 2 * footerHeight + 6 : footerHeight) + 26
-    return {Field: field, Edit: edit, Buttons: buttons, Heading: heading, Help: help, State: 0}
+    return {Field: field, Edit: edit, Buttons: buttons, Heading: heading, Help: help,
+        State: 0, RowActions: rowActions, ActionRow: -1}
+}
+
+PositionNativeMacroRowActions(picker, selectedRow)
+{
+    if !picker.HasOwnProp("RowActions") || !IsObject(picker.RowActions)
+        return
+    if picker.ActionRow = selectedRow
+        return
+    layout := picker.RowActions
+    first := picker.Buttons["slot1"]
+    first.GetPos(&x, &y, &width, &height)
+    panel := first.Gui
+    scale := panel.HasOwnProp("OwnedContentScale") ? panel.OwnedContentScale : 1.0
+    gap := Max(1, Round(layout.Gap * scale))
+    actionHeight := Max(1, Round(layout.Height * scale))
+    strip := Round((layout.Height + layout.Gap) * scale)
+    Loop layout.Count
+        picker.Buttons["action" A_Index].Visible := false
+    Loop picker.Field.Slots
+    {
+        rowY := y + Round((A_Index - 1) * layout.Pitch * scale)
+        if selectedRow && A_Index > selectedRow
+            rowY += strip
+        MoveStyledButton(picker.Buttons["slot" A_Index], x, rowY, width, height)
+    }
+    if selectedRow
+    {
+        anchor := picker.Buttons["slot" selectedRow]
+        anchor.GetPos(, &rowY, , &rowHeight)
+        available := width - (layout.Count - 1) * gap
+        Loop layout.Count
+        {
+            left := ((A_Index - 1) * available) // layout.Count
+            right := (A_Index * available) // layout.Count
+            MoveStyledButton(picker.Buttons["action" A_Index],
+                x + left + (A_Index - 1) * gap, rowY + rowHeight + gap, Max(1, right - left), actionHeight)
+        }
+    }
+    picker.ActionRow := selectedRow
 }
 
 RefreshNativeMacroEventGrid(picker, enabled)
@@ -4500,6 +4594,8 @@ RefreshNativeMacroEventGrid(picker, enabled)
         return
     }
     state := picker.State
+    if state.HasOwnProp("ActionRow")
+        PositionNativeMacroRowActions(picker, state.ActionRow)
     if picker.Heading.Text != state.Heading
         SetNativeGoldCaption(picker.Heading, state.Heading)
     copy := state.Help

@@ -659,7 +659,7 @@ CheckMacroRegressionFixtures()
         ExitApp(252)
     if !CheckNativeMacroStatusSpacing()
         ExitApp(243)
-    if !CheckNativeMacroEventGrid()
+    if !CheckNativeMacroEventGrid() || !CheckNativeMacroRowActionProtocol()
         ExitApp(244)
     if !CheckNativeMacroCustomActions() || !CheckNativeMacroListProtocol()
         ExitApp(245)
@@ -3279,6 +3279,8 @@ CheckInterfaceTextAccessibility()
     CheckMeasuredBookEditorGeometry()
     if !CheckNativeMacroInputReadability()
         throw Error("Native extension input text sizing or scaled field geometry failed.")
+    if !CheckNativeMacroRowActionLayout()
+        throw Error("Native selected-row action layout failed.")
     try FileAppend("PASS: native extension input text and measured geometry at all text sizes and 50/70/100 percent" Chr(10), "*")
     CheckMeasuredVersionStatusHeader()
     CheckMeasuredLauncherEdgeControls()
@@ -6491,6 +6493,139 @@ CheckNativeMacroEventGrid()
         return false
     finally
         try DirDelete(folder, true)
+}
+
+CheckNativeMacroRowActionProtocol()
+{
+    folder := A_Temp "\tes3np-row-action-check-" NewLauncherFileId()
+    try
+    {
+        DirCreate(folder)
+        path := folder "\spec.ini"
+        for name, value in Map("Slots", "3", "Columns", "1", "Style", "rows",
+            "RowActions", "3", "RowActionSample", "Remove")
+            IniWrite(value, path, "Field", name)
+        field := {Id: "items"}
+        if !ReadNativeMacroGridSpec(path, "Field", field) || field.RowActions != 3
+            return false
+        viewPath := folder "\view.ini", root := "Grid.items"
+        for name in ["Heading", "Help", "Detail"]
+            IniWrite("", viewPath, root, name)
+        for id in ["slot1", "slot2", "slot3", "left", "right", "footer1", "footer2", "action1", "action2", "action3"]
+        {
+            section := root "." id
+            for name, value in Map("Caption", "Example", "Detail", "", "Selected", id = "slot2" ? 1 : 0,
+                "Enabled", 1, "Visible", 1)
+                IniWrite(value, viewPath, section, name)
+        }
+        view := ReadNativeMacroGridView(viewPath, field)
+        if !IsObject(view) || view.ActionRow != 2
+            return false
+        IniWrite(1, viewPath, root ".slot1", "Selected")
+        if IsObject(ReadNativeMacroGridView(viewPath, field))
+            return false
+        IniWrite(0, viewPath, root ".slot1", "Selected")
+        IniWrite(0, viewPath, root ".slot2", "Visible")
+        if IsObject(ReadNativeMacroGridView(viewPath, field))
+            return false
+        Loop 3
+            IniWrite(0, viewPath, root ".action" A_Index, "Visible")
+        view := ReadNativeMacroGridView(viewPath, field)
+        if !IsObject(view) || view.ActionRow != 0
+            return false
+        IniDelete(viewPath, root ".action3", "Caption")
+        if IsObject(ReadNativeMacroGridView(viewPath, field))
+            return false
+        IniWrite("4", path, "Field", "RowActions")
+        if ReadNativeMacroGridSpec(path, "Field", field)
+            return false
+        IniWrite("3", path, "Field", "RowActions")
+        IniWrite("square", path, "Field", "Style")
+        return !ReadNativeMacroGridSpec(path, "Field", field)
+    }
+    catch
+        return false
+    finally
+        try DirDelete(folder, true)
+}
+
+CheckNativeMacroRowActionLayout()
+{
+    global AccessibilityTextSize
+    oldMode := AccessibilityTextSize
+    fixtureGui := 0
+    try
+    {
+        for mode in ["Normal", "Large", "Extra Large"]
+        {
+            AccessibilityTextSize := mode
+            fixtureGui := Gui("-DPIScale")
+            field := {Id: "items", Label: "Items", RowStyle: true, Slots: 3, Columns: 1,
+                RowActions: 3, RowActionSample: "Remove", HeadingSample: "Items",
+                HelpSample: "Choose a row.", DetailSample: "", SlotSample: "Example",
+                SideSample: "<", FooterSample: "Create"}
+            y := 20
+            picker := AddNativeMacroEventGrid(fixtureGui, field, &y)
+            for scale in [1.0, 0.7, 0.5]
+            {
+                ScaleOwnedMenuContent(fixtureGui, scale)
+                for selectedRow in [0, 1, 2, 3, 0]
+                {
+                    states := Map()
+                    for id, button in picker.Buttons
+                    {
+                        action := SubStr(id, 1, 6) = "action"
+                        states[id] := {Caption: action ? "Remove" : "Example", Detail: "",
+                            Selected: id = "slot" selectedRow, Enabled: true,
+                            Visible: !action || selectedRow != 0}
+                    }
+                    picker.State := {Heading: "Items", Help: "Choose a row.", Detail: "",
+                        Buttons: states, ActionRow: selectedRow}
+                    RefreshNativeMacroEventGrid(picker, true)
+                    first := picker.Buttons["slot1"]
+                    first.GetPos(&fx, &fy, &fw, &fh)
+                    previousRight := fx
+                    Loop 3
+                    {
+                        control := picker.Buttons["action" A_Index]
+                        if control.Visible != (selectedRow != 0)
+                            return false
+                        if !selectedRow
+                            continue
+                        control.GetPos(&ax, &ay, &aw, &ah)
+                        picker.Buttons["slot" selectedRow].GetPos(, &ry, , &rh)
+                        if ay <= ry + rh || ax < previousRight || ax + aw > fx + fw + 1
+                            || ah < MeasureAccessibleWrappedText(control, control.Text, Max(1, aw - 4))
+                            return false
+                        previousRight := ax + aw
+                        if selectedRow < field.Slots
+                        {
+                            picker.Buttons["slot" (selectedRow + 1)].GetPos(, &ny)
+                            if ay + ah > ny
+                                return false
+                        }
+                    }
+                    if selectedRow
+                    {
+                        RefreshNativeMacroEventGrid(picker, false)
+                        if picker.Buttons["action1"].Enabled || !picker.Buttons["action1"].Visible
+                            return false
+                    }
+                }
+            }
+            DestroyScaledMenu(fixtureGui)
+            fixtureGui := 0
+        }
+        return true
+    }
+    catch
+        return false
+    finally
+    {
+        AccessibilityTextSize := oldMode
+        if IsObject(fixtureGui)
+            try DestroyScaledMenu(fixtureGui)
+    }
 }
 
 ; Verify the shared extension edit font, size, and measured geometry rather
