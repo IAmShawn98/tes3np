@@ -192,6 +192,9 @@ CaptureInterfaceFrame(sourceWindow, showLoading := false, destination := unset)
     try
     {
         cover := Gui("-Caption -Border -DPIScale +ToolWindow +E0x08000000 +Owner" sourceWindow.Hwnd)
+        ; Native extension panels are already smaller than the launcher. Avoid
+        ; shrinking their progress card a second time relative to the root.
+        cover.NativeMacroLoadingCard := sourceWindow.HasOwnProp("NativeMacroContentHeight") && !expanded
         face := cover.Add("Custom", "ClassStatic x0 y0 w" width " h" height " +0xE")
         DllCall("SendMessageW", "Ptr", face.Hwnd, "UInt", 0x172, "Ptr", 0, "Ptr", bitmap)
         PresentPreparedWindow(cover, "NA x" x " y" y " w" width " h" height)
@@ -262,6 +265,11 @@ ReleaseCapturedInterfaceFrame(frame)
 ; Keep the proven screenshot cover unmodified. Native windows supply dimming
 ; and the status card, so bitmap alpha cannot erase the card text or progress bar.
 
+NativeLoadingCardScale(width, height, enlarged := false)
+{
+    return enlarged ? Min(width / 560, height / 90) : width / 960
+}
+
 CreateLoadingCard(owner, x, y, width, height, message := unset)
 {
     global ButtonFaces, InterfaceLoadingText
@@ -274,10 +282,11 @@ CreateLoadingCard(owner, x, y, width, height, message := unset)
         PrepareWindowDisplay(dim)
         card := Gui("-Caption -Border -DPIScale +ToolWindow +E0x08000000 +Owner" dim.Hwnd)
         card.BackColor := "C5A45C"
-        scale := width / 960
-        cw := Round(320 * scale)
-        ch := Round(68 * scale)
-        SetAccessibleTextFont(card, "s" Round(11 * scale * 96 / A_ScreenDPI) " cC5A45C", LauncherThemeFont())
+        enlarged := owner.HasOwnProp("NativeMacroLoadingCard") && owner.NativeMacroLoadingCard
+        scale := NativeLoadingCardScale(width, height, enlarged)
+        cw := Max(1, Round(320 * scale))
+        ch := Max(1, Round(68 * scale))
+        SetAccessibleTextFont(card, "s" Max(1, Round(11 * scale * 96 / A_ScreenDPI)) " cC5A45C", LauncherThemeFont())
         panel := card.Add("Custom", "ClassStatic x0 y0 w" cw " h" ch, IsSet(message) ? message : InterfaceLoadingText)
         ButtonFaces[panel.Hwnd] := {Control: panel, Label: panel, Gui: card, Window: card.Hwnd, IsLabel: true,
             IsLoading: true, Progress: 0, State: "normal", Action: 0}

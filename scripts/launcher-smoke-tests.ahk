@@ -6574,11 +6574,19 @@ CheckNativeMacroRowActionLayout()
     fixtureGui := 0
     try
     {
-        for mode in ["Normal", "Large", "Extra Large"]
+        for size in [[340, 320], [680, 640], [1020, 960]]
         {
-            AccessibilityTextSize := mode
+            normal := NativeLoadingCardScale(size[1], size[2])
+            enlarged := NativeLoadingCardScale(size[1], size[2], true)
+            if normal != size[1] / 960 || enlarged <= normal || enlarged * 320 > size[1] || enlarged * 68 > size[2]
+                return false
+        }
+        for variant in [["Normal", false], ["Large", false], ["Extra Large", false],
+            ["Normal", true], ["Large", true], ["Extra Large", true]]
+        {
+            AccessibilityTextSize := variant[1], centerSingle := variant[2]
             fixtureGui := Gui("-DPIScale")
-            field := {Id: "items", Label: "Items", RowStyle: true, Slots: 3, Columns: 1,
+            field := {Id: "items", Label: "Items", RowStyle: true, Slots: 3, Columns: 1, FooterCenterSingle: centerSingle,
                 RowActions: 3, RowActionSample: "Remove", HeadingSample: "Items",
                 HelpSample: "Choose a row.", DetailSample: "", SlotSample: "Example",
                 SideSample: "<", FooterSample: "Create", PaginationBelow: true, PageSample: "Page 1 / 20"}
@@ -6596,7 +6604,7 @@ CheckNativeMacroRowActionLayout()
                         action := SubStr(id, 1, 6) = "action"
                         states[id] := {Caption: action ? "Remove" : "Example", Detail: "",
                             Selected: id = "slot" selectedRow, Enabled: true,
-                            Visible: !action || selectedRow != 0}
+                            Visible: (!action || selectedRow != 0) && (!centerSingle || id != "footer2")}
                     }
                     picker.State := {Heading: "Items", Help: "Choose a row.", Detail: "",
                         Buttons: states, ActionRow: selectedRow, PageCaption: "Page 2 / 3"}
@@ -6623,6 +6631,12 @@ CheckNativeMacroRowActionLayout()
                         return false
                     first := picker.Buttons["slot1"]
                     first.GetPos(&fx, &fy, &fw, &fh)
+                    if centerSingle
+                    {
+                        picker.Buttons["footer1"].GetPos(&footerX, , &footerW)
+                        if Abs(2 * footerX + footerW - (2 * fx + fw)) > 3 || picker.Buttons["footer2"].Visible
+                            return false
+                    }
                     previousRight := fx
                     Loop 3
                     {
@@ -7683,11 +7697,15 @@ CheckNativeListV2SharedSizing()
             || Abs(scaled.InputWidth - metrics.InputWidth) > 2 || Abs(scaled.InputHeight - metrics.InputHeight) > 1
             return false
         ScaleOwnedMenuContent(owner, 1.0)
-        for width in [944, 604]
+        for variant in [[944, false], [604, false], [944, true], [604, true]]
         {
+            width := variant[1], centered := variant[2]
             fixture := NativeListV2Fixture(), view := ListV2ParseView(fixture.Source, 7, 2, true)
-            fixture.Spec.Content := {Actions: [["add", "Insert"], ["duplicate", "Copy"]], Footer: [["apply", "Keep"], ["cancel", "Back"]],
-                FocusCaption: "Selected group", BusyCloseCaption: "Dismiss", CancelCaption: "Back", ActionAlignment: "left",
+            addCaption := centered ? "Insert selected item" : "Insert"
+            duplicateCaption := centered ? "Copy highlighted item" : "Copy"
+            fixture.Spec.Content := {Actions: [["add", addCaption], ["duplicate", duplicateCaption]], Footer: [["apply", "Keep"], ["cancel", "Back"]],
+                FocusCaption: "Selected group", BusyCloseCaption: "Dismiss", CancelCaption: "Back", ActionAlignment: centered ? "center" : "left",
+                ContentAlignment: centered ? "center" : "left",
                 FooterAlignment: "center", WideWidth: 1000, NarrowWidth: 660, ColumnThreshold: 800, WideRows: 7, NarrowRows: 4}
             fixture.Spec.Description := "Example overview supplied by the extension."
             fixture.Spec.ShortcutDescription := "Example key instructions supplied by the extension."
@@ -7696,7 +7714,9 @@ CheckNativeListV2SharedSizing()
             fixture.Spec.BoundField.Description := "Controls how often the repeating list runs."
             popup := Gui("-DPIScale", "Shared control sizing fixture")
             editor := NativeListV2Content(popup, parent, fixture.Spec, view, width)
-            if editor.Buttons.Count != 4 || editor.Buttons["add"].Text != "Insert" || editor.Buttons["duplicate"].Text != "Copy"
+            if !centered && (editor.Buttons["add"].Text != "Insert" || editor.Buttons["duplicate"].Text != "Copy")
+                return false
+            if editor.Buttons.Count != 4 || editor.Buttons["add"].Text != addCaption || editor.Buttons["duplicate"].Text != duplicateCaption
                 || editor.Buttons["apply"].Text != "Keep" || editor.Buttons["cancel"].Text != "Back"
                 || editor.ListFocus[1].Text != "Selected group" || editor.ListFocus[2].Text != ""
                 return false
@@ -7719,10 +7739,24 @@ CheckNativeListV2SharedSizing()
             }
             editor.Buttons["apply"].GetPos(&ax, &ay, &aw, &ah)
             editor.Buttons["cancel"].GetPos(&cx, &cy, &cw, &ch)
-            editor.Buttons["add"].GetPos(&addX)
+            editor.Buttons["add"].GetPos(&addX, &addY, &addW)
+            editor.Buttons["duplicate"].GetPos(&dupX, &dupY, &dupW)
             if Abs(aw - metrics.ButtonWidth) > 1 || Abs(ah - metrics.ButtonHeight) > 1 || cw != aw || ch != ah
-                || ax <= 28 || cx - ax - aw != 18 || ay != cy || Abs(ax + cx + cw - (56 + width)) > 1 || addX != 28
+                || ax <= 28 || cx - ax - aw != 18 || ay != cy || Abs(ax + cx + cw - (56 + width)) > 1 || (!centered && addX != 28)
                 return false
+            if centered
+            {
+                editor.Choice.GetPos(&choiceX, , &choiceW)
+                if Abs(2 * choiceX + choiceW - (56 + width)) > 1
+                    return false
+                if addY = dupY
+                {
+                    if Abs(addX + dupX + dupW - (56 + width)) > 1 || dupX - addX - addW != 18
+                        return false
+                }
+                else if Abs(2 * addX + addW - (56 + width)) > 1 || Abs(2 * dupX + dupW - (56 + width)) > 1
+                    return false
+            }
             edit := editor.BoundEdit, edit.GetPos(&ex, &ey, &ew, &eh)
             edit.NativeMacroSuffixControl.GetPos(&sx, &sy, &sw, &sh)
             if Abs(ew + sw - metrics.InputWidth) > 2 || Abs(eh - metrics.InputHeight) > 1
@@ -7736,14 +7770,16 @@ CheckNativeListV2SharedSizing()
                 if control.Text = fixture.Spec.BoundField.Label
                 {
                     control.GetPos(&lx, &ly, &lw, &lh)
-                    labelFound := lx = 28 && ((ly + lh <= ey) || (lx + lw < ex && Abs((ly * 2 + lh) - (ey * 2 + eh)) <= 3))
+                    labelFound := (centered ? lx >= 28 : lx = 28) && ((ly + lh <= ey) || (lx + lw < ex && Abs((ly * 2 + lh) - (ey * 2 + eh)) <= 3))
+                    if centered && ly + lh > ey && Abs(lx + ex + ew + sw - (56 + width)) > 1
+                        return false
                     if width = 944 && ly + lh <= ey
                         return false
                 }
                 if StrReplace(control.Text, Chr(10), " ") = fixture.Spec.BoundField.Description
                 {
                     control.GetPos(&tx, &ty)
-                    descriptionFound := tx = 28 && ty >= ey + eh
+                    descriptionFound := tx = (centered ? ex : 28) && ty >= ey + eh
                 }
             }
             if !labelFound || !descriptionFound

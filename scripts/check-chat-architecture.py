@@ -2822,6 +2822,8 @@ expect(
     and 'view.PageCaption != "Page 2 / 3"' in launcher_smoke_tests
     and 'Min(ly, ry, py) <= lastY + lastH' in launcher_smoke_tests
     and 'PositionNativeMacroLowerPagination(picker, selectedRow, scale)' in macro_menu_ui
+    and 'FooterCenterSingle := footerLayout = "center-single"' in macro_menu_ui
+    and 'Abs(2 * footerX + footerW - (2 * fx + fw)) > 3' in launcher_smoke_tests
     and 'reserve := selectedRow ? 0 : Max(0, layout.Height + layout.Gap - 28)' in macro_menu_ui
     and 'target := bottom + Max(1, Round((12 + reserve) * scale))' in macro_menu_ui
     and 'Abs(Min(ly, ry, py) - bottom - expectedGap) > 2 || footerY != fixedFooterY' in launcher_smoke_tests,
@@ -3488,6 +3490,8 @@ expect(
     and 'lowerWidth, sharedMetrics, "center")' in macro_menu_ui
     and 'AddNativeMacroPanelEdit(popup, inputY, metrics.InputHeight, false, inputWidth * 2)' in macro_menu_ui
     and 'CheckNativeListV2SharedSizing()' in launcher_smoke_tests
+    and 'AddNativeBalancedCopy(popup, inputX, y, inputWidth, field.Description, false)' in macro_menu_ui
+    and 'Abs(2 * choiceX + choiceW - (56 + width)) > 1' in launcher_smoke_tests
     and 'CheckNativeListV2TransferData()' in launcher_smoke_tests
     and 'CheckNativeListV2DragTransfer(editor)' in launcher_smoke_tests,
 )
@@ -3687,6 +3691,8 @@ expect(
                  'cover := Gui(', 'face := cover.Add("Custom"',
                  'CreateLoadingCard(cover, sourceX, sourceY, sourceWidth, sourceHeight)')
     and 'X: x, Y: y, Width: width, Height: height, Expanded: expanded' in desktop_capture
+    and 'NativeLoadingCardScale(size[1], size[2], true)' in launcher_smoke_tests
+    and 'cover.NativeMacroLoadingCard := sourceWindow.HasOwnProp("NativeMacroContentHeight") && !expanded' in desktop_capture
     and 'frame.Gui.BackColor := "000000"' not in display_settings
     and 'ExpandCapturedDisplayFrame' not in display_settings
     and 'CheckExtremeDisplayFrameCoverage()' in launcher_smoke_tests

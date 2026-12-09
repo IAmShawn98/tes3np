@@ -2379,6 +2379,9 @@ ReadNativeListContentSpec(path)
     focus := IniRead(path, section, "FocusCaption", "")
     busy := IniRead(path, section, "BusyCloseCaption", "")
     actionAlign := IniRead(path, section, "ActionAlignment", "")
+    contentAlign := IniRead(path, section, "ContentAlignment", "left")
+    if contentAlign != "left" && contentAlign != "center"
+        return 0
     footerAlign := IniRead(path, section, "FooterAlignment", "")
     wide := IniRead(path, section, "WideWidth", "")
     narrow := IniRead(path, section, "NarrowWidth", "")
@@ -2397,7 +2400,7 @@ ReadNativeListContentSpec(path)
         if definition[1] = "cancel"
             cancelCaption := definition[2]
     return {Actions: actions, Footer: footer, FocusCaption: focus, BusyCloseCaption: busy,
-        CancelCaption: cancelCaption, ActionAlignment: actionAlign, FooterAlignment: footerAlign,
+        CancelCaption: cancelCaption, ActionAlignment: actionAlign, FooterAlignment: footerAlign, ContentAlignment: contentAlign,
         WideWidth: wide + 0, NarrowWidth: narrow + 0, ColumnThreshold: threshold + 0,
         WideRows: wideRows + 0, NarrowRows: narrowRows + 0}
 }
@@ -4350,6 +4353,10 @@ ReadNativeMacroGridSpec(path, section, field)
     if (pagination != "side" && pagination != "below") || (pagination = "below" && !field.RowStyle)
         return false
     field.PaginationBelow := pagination = "below"
+    footerLayout := IniRead(path, section, "FooterLayout", "pair")
+    if (footerLayout != "pair" && footerLayout != "center-single") || (footerLayout = "center-single" && !field.RowStyle)
+        return false
+    field.FooterCenterSingle := footerLayout = "center-single"
     field.PageSample := IniRead(path, section, "PageSample", "")
     if !NativeMacroPanelText(field.PageSample, 32) || (field.PaginationBelow && field.PageSample = "")
         return false
@@ -4405,6 +4412,8 @@ ReadNativeMacroGridView(path, field)
         buttons[id] := {Caption: caption, Detail: secondary, Selected: selected + 0,
             Enabled: enabled + 0, Visible: visible + 0}
     }
+    if field.HasOwnProp("FooterCenterSingle") && field.FooterCenterSingle && buttons["footer2"].Visible
+        return 0
     ; An inline action strip must belong to exactly one visible selected row.
     ; Its commands remain extension-defined and use the ordinary event gate.
     actionRow := 0, actionsVisible := false
@@ -4570,7 +4579,9 @@ AddNativeMacroEventGrid(panel, field, &y, contentWidth := 624)
     }
     else
     {
-        MoveStyledButton(first, 28, y, footerWidth, footerHeight)
+        firstX := field.HasOwnProp("FooterCenterSingle") && field.FooterCenterSingle
+            ? 28 + (contentWidth - footerWidth) // 2 : 28
+        MoveStyledButton(first, firstX, y, footerWidth, footerHeight)
         MoveStyledButton(second, footerX, y, footerWidth, footerHeight)
     }
     for id, button in buttons
@@ -6918,6 +6929,12 @@ NativeListV2ParentMetrics(parent)
     return metrics
 }
 
+NativeListV2CenterLowerContent(spec)
+{
+    return spec.HasOwnProp("Content") && spec.Content.HasOwnProp("ContentAlignment")
+        && spec.Content.ContentAlignment = "center"
+}
+
 NativeListV2BoundField(editor, parent, field, y, width, metrics)
 {
     popup := editor.Gui
@@ -6931,21 +6948,30 @@ NativeListV2BoundField(editor, parent, field, y, width, metrics)
     labelWidth := Max(metrics.InputWidth - 12, labelExtent.Width + 12)
     inputWidth := Min(width, metrics.InputWidth)
     gap := 12
+    centered := NativeListV2CenterLowerContent(editor.Spec)
     stacked := labelWidth + gap + inputWidth > width
     if stacked && labelExtent.Width + 12 + gap + inputWidth <= width
     {
         labelWidth := labelExtent.Width + 12
         stacked := false
     }
+    labelX := 28
     if stacked
     {
         label.Text := NativeBalancedCopy(label, field.Label, Max(1, width - 8))
         labelH := Max(labelExtent.Height + 6, MeasureAccessibleWrappedText(label, label.Text, width) + 6)
+        if centered
+            label.Opt("+Center")
         label.Move(28, y, width, labelH)
-        inputX := 28, inputY := y + labelH + 4
+        inputX := centered ? 28 + (width - inputWidth) // 2 : 28
+        inputY := y + labelH + 4
     }
     else
-        inputX := 28 + labelWidth + gap, inputY := y
+    {
+        if centered
+            labelX += (width - labelWidth - gap - inputWidth) // 2
+        inputX := labelX + labelWidth + gap, inputY := y
+    }
     editor.BoundEdit := AddNativeMacroPanelEdit(popup, inputY, metrics.InputHeight, false, inputWidth * 2)
     editor.BoundEdit.Move(inputX, inputY, inputWidth)
     editor.BoundEdit.Value := parent.Edits[field.Id].Value
@@ -6959,13 +6985,16 @@ NativeListV2BoundField(editor, parent, field, y, width, metrics)
         ; the suffix's measured height, without expanding either control.
         editor.BoundEdit.GetPos(, , , &editHeight)
         labelH := labelExtent.Height + 4
-        label.Move(28, inputY + Max(0, (editHeight - labelH) // 2), labelWidth, labelH)
+        label.Move(labelX, inputY + Max(0, (editHeight - labelH) // 2), labelWidth, labelH)
     }
     y := inputY + height + 8
     if field.HasOwnProp("Description") && field.Description != ""
     {
         SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
-        y := AddNativeBalancedCopy(popup, 28, y, stacked ? width : Min(width, inputX + inputWidth - 28), field.Description, false)
+        if centered
+            y := AddNativeBalancedCopy(popup, inputX, y, inputWidth, field.Description, false)
+        else
+            y := AddNativeBalancedCopy(popup, 28, y, stacked ? width : Min(width, inputX + inputWidth - 28), field.Description, false)
     }
     return y + 8
 }
@@ -7047,7 +7076,8 @@ NativeListV2Content(popup, parent, spec, view, width)
                     choiceWidth := Min(width, Max(sharedMetrics.InputWidth, sharedMetrics.ButtonWidth))
                     for caption in labels
                         choiceWidth := Max(choiceWidth, Min(width, MeasureAccessibleSingleLineText(editor.Choice, caption).Width + 48))
-                    editor.Choice.Move(, , choiceWidth)
+                    choiceX := NativeListV2CenterLowerContent(spec) ? 28 + (width - choiceWidth) // 2 : 28
+                    editor.Choice.Move(choiceX, , choiceWidth)
                 }
                 editor.ChoiceHeight := Max(modern ? sharedMetrics.InputHeight - 4 : 23,
                     MeasureAccessibleSingleLineText(editor.Choice, "Ag").Height + 8)
