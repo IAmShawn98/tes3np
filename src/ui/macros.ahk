@@ -2382,6 +2382,9 @@ ReadNativeListContentSpec(path)
     contentAlign := IniRead(path, section, "ContentAlignment", "left")
     if contentAlign != "left" && contentAlign != "center"
         return 0
+    controlsHeading := IniRead(path, section, "ControlsHeading", "")
+    if !NativeMacroPanelText(controlsHeading, 48) || (controlsHeading != "" && contentAlign != "center")
+        return 0
     footerAlign := IniRead(path, section, "FooterAlignment", "")
     wide := IniRead(path, section, "WideWidth", "")
     narrow := IniRead(path, section, "NarrowWidth", "")
@@ -2400,7 +2403,7 @@ ReadNativeListContentSpec(path)
         if definition[1] = "cancel"
             cancelCaption := definition[2]
     return {Actions: actions, Footer: footer, FocusCaption: focus, BusyCloseCaption: busy,
-        CancelCaption: cancelCaption, ActionAlignment: actionAlign, FooterAlignment: footerAlign, ContentAlignment: contentAlign,
+        CancelCaption: cancelCaption, ActionAlignment: actionAlign, FooterAlignment: footerAlign, ContentAlignment: contentAlign, ControlsHeading: controlsHeading,
         WideWidth: wide + 0, NarrowWidth: narrow + 0, ColumnThreshold: threshold + 0,
         WideRows: wideRows + 0, NarrowRows: narrowRows + 0}
 }
@@ -4357,6 +4360,10 @@ ReadNativeMacroGridSpec(path, section, field)
     if (footerLayout != "pair" && footerLayout != "center-single") || (footerLayout = "center-single" && !field.RowStyle)
         return false
     field.FooterCenterSingle := footerLayout = "center-single"
+    detailGap := IniRead(path, section, "DetailGap", "0")
+    if !RegExMatch(detailGap, "^([0-9]|1[0-9]|2[0-4])$") || (detailGap != "0" && !field.RowStyle)
+        return false
+    field.DetailGap := detailGap + 0
     field.PageSample := IniRead(path, section, "PageSample", "")
     if !NativeMacroPanelText(field.PageSample, 32) || (field.PaginationBelow && field.PageSample = "")
         return false
@@ -4470,14 +4477,31 @@ AddNativeMacroEventGrid(panel, field, &y, contentWidth := 624)
     SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
     help := AddGoldPromptText(panel, "x28 y" y " w" contentWidth " Background171008 +Wrap", "", true)
     PrepareNativeGoldCaption(help)
-    sample := field.HelpSample
-    if field.DetailSample != ""
-        sample .= Chr(10) field.DetailSample
-    height := Max(MeasureAccessibleWrappedText(help, sample, contentWidth),
-        MeasureAccessibleWrappedText(help, "Ag" Chr(10) "Ag", contentWidth))
-    help.Move(, , , height + 6)
-    ; Keep the six-unit text padding and five-unit clear gap.
-    y += height + 11
+    detail := 0
+    if field.HasOwnProp("DetailGap") && field.DetailGap
+    {
+        height := Max(MeasureAccessibleWrappedText(help, field.HelpSample, contentWidth),
+            MeasureAccessibleWrappedText(help, "Ag", contentWidth)) + 6
+        help.Move(, , , height)
+        y += height + field.DetailGap
+        detail := AddGoldPromptText(panel, "x28 y" y " w" contentWidth " Background171008 +Wrap", "", true)
+        PrepareNativeGoldCaption(detail)
+        height := Max(MeasureAccessibleWrappedText(detail, field.DetailSample, contentWidth),
+            MeasureAccessibleWrappedText(detail, "Ag", contentWidth)) + 6
+        detail.Move(, , , height)
+        y += height + 5
+    }
+    else
+    {
+        sample := field.HelpSample
+        if field.DetailSample != ""
+            sample .= Chr(10) field.DetailSample
+        height := Max(MeasureAccessibleWrappedText(help, sample, contentWidth),
+            MeasureAccessibleWrappedText(help, "Ag" Chr(10) "Ag", contentWidth))
+        help.Move(, , , height + 6)
+        ; Keep the six-unit text padding and five-unit clear gap.
+        y += height + 11
+    }
     buttons := Map(), minSize := 48
     rowStyle := field.HasOwnProp("RowStyle") && field.RowStyle
     Loop field.Slots
@@ -4592,7 +4616,7 @@ AddNativeMacroEventGrid(panel, field, &y, contentWidth := 624)
     }
     y += (stack ? 2 * footerHeight + 6 : footerHeight) + 26
     return {Field: field, Edit: edit, Buttons: buttons, Heading: heading, Help: help,
-        State: 0, RowActions: rowActions, ActionRow: -1, PageLabel: pageLabel}
+        State: 0, RowActions: rowActions, ActionRow: -1, PageLabel: pageLabel, DetailLabel: detail}
 }
 
 PositionNativeMacroRowActions(picker, selectedRow)
@@ -4682,7 +4706,12 @@ RefreshNativeMacroEventGrid(picker, enabled)
     if picker.Heading.Text != state.Heading
         SetNativeGoldCaption(picker.Heading, state.Heading)
     copy := state.Help
-    if state.Detail != ""
+    if picker.HasOwnProp("DetailLabel") && IsObject(picker.DetailLabel)
+    {
+        if picker.DetailLabel.Text != state.Detail
+            SetNativeGoldCaption(picker.DetailLabel, state.Detail)
+    }
+    else if state.Detail != ""
         copy .= Chr(10) state.Detail
     if picker.Help.Text != copy
         SetNativeGoldCaption(picker.Help, copy)
@@ -6272,6 +6301,8 @@ NativeListV2SetItemHeights(editor)
         DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x01A0, "Ptr", 0, "Ptr", rowHeight)
     DllCall("SendMessageW", "Ptr", editor.Choice.Hwnd, "UInt", 0x0153, "Ptr", 0, "Ptr", choiceHeight)
     DllCall("SendMessageW", "Ptr", editor.Choice.Hwnd, "UInt", 0x0153, "Ptr", -1, "Ptr", choiceHeight)
+    if editor.HasOwnProp("ChoiceDropWidth")
+        DllCall("SendMessageW", "Ptr", editor.Choice.Hwnd, "UInt", 0x0160, "Ptr", Max(1, Round(editor.ChoiceDropWidth * scale)), "Ptr", 0)
     if editor.HasOwnProp("ScrollBars")
         for bar in editor.ScrollBars
             NativeListScrollSync(bar)
@@ -6321,6 +6352,13 @@ AddNativeBalancedCopy(popup, x, y, width, copy, centered := true)
 NativeListV2FocusLabels(editor)
 {
     caption := editor.Spec.HasOwnProp("Content") ? editor.Spec.Content.FocusCaption : "Focused List"
+    if editor.HasOwnProp("FocusSummary")
+    {
+        copy := caption ": " editor.Spec.Names[editor.Index]
+        if editor.FocusSummary.Text != copy
+            SetNativeGoldCaption(editor.FocusSummary, copy)
+        return
+    }
     for index, label in editor.ListFocus
         label.Text := editor.ListFocus.Length > 1 && editor.Index = index ? caption : ""
 }
@@ -6816,12 +6854,16 @@ NativeListV2BuildLists(editor, y, width)
     rowH := editor.RowHeight * plan.VisibleRows + 4
     SetAccessibleTextFont(popup, "s10 Norm cC5A45C", LauncherThemeFont())
     focusCaption := spec.HasOwnProp("Content") ? spec.Content.FocusCaption : "Focused List"
-    focusH := 24
-    for rows in editor.ListRows
+    framed := editor.HasOwnProp("FramedControls") && editor.FramedControls
+    focusH := framed ? 0 : 24
+    if !framed
     {
-        focus := AddGoldPromptText(popup, "x28 y" y " w" plan.Width " BackgroundTrans +Wrap", focusCaption, true)
-        focusH := Max(focusH, MeasureAccessibleWrappedText(focus, focusCaption, plan.Width) + 6)
-        editor.ListFocus.Push(focus)
+        for rows in editor.ListRows
+        {
+            focus := AddGoldPromptText(popup, "x28 y" y " w" plan.Width " BackgroundTrans +Wrap", focusCaption, true)
+            focusH := Max(focusH, MeasureAccessibleWrappedText(focus, focusCaption, plan.Width) + 6)
+            editor.ListFocus.Push(focus)
+        }
     }
     blockH := headingH + 4 + descriptionSpace + rowH + 4 + focusH + 10
     for index, rows in editor.ListRows
@@ -6835,9 +6877,21 @@ NativeListV2BuildLists(editor, y, width)
         rowTop := top + headingH + 4 + descriptionSpace
         rows.Move(x, rowTop, plan.Width, rowH)
         editor.ScrollBars.Push(NativeListScrollCreate(editor, rows, x + plan.Width - 20, rowTop, rowH))
-        editor.ListFocus[index].Move(x, rowTop + rowH + 4, plan.Width, focusH)
+        if !framed
+            editor.ListFocus[index].Move(x, rowTop + rowH + 4, plan.Width, focusH)
     }
     y += Ceil(spec.Names.Length / plan.Columns) * blockH
+    if framed
+    {
+        SetAccessibleTextFont(popup, "s11 Bold cC5A45C", LauncherThemeFont())
+        editor.FocusSummary := AddGoldPromptText(popup, "x28 y" y " w" width " Background171008 +Wrap", "", true)
+        PrepareNativeGoldCaption(editor.FocusSummary)
+        summaryH := 26
+        for name in spec.Names
+            summaryH := Max(summaryH, MeasureAccessibleWrappedText(editor.FocusSummary, focusCaption ": " name, width) + 6)
+        editor.FocusSummary.Move(, , , summaryH)
+        y += summaryH + 8
+    }
     editor.Rows := editor.ListRows[1]
     NativeListV2FocusLabels(editor)
     return y
@@ -6929,6 +6983,133 @@ NativeListV2ParentMetrics(parent)
     return metrics
 }
 
+; Optional framed composition: native controls retain their normal command
+; bindings and keyboard behavior. Only contiguous choice/actions/field
+; blocks participate, leaving other package-defined compositions unchanged.
+NativeListV2UseControlsFrame(spec, composition)
+{
+    if !spec.HasOwnProp("Content") || !spec.Content.HasOwnProp("ControlsHeading")
+        || spec.Content.ControlsHeading = "" || !spec.HasOwnProp("BoundField")
+        || spec.Names.Length != 2 || spec.Content.Actions.Length != 2
+        return false
+    order := composition.ListOrder
+    Loop Max(0, order.Length - 2)
+        if order[A_Index] = "choice" && order[A_Index + 1] = "actions" && order[A_Index + 2] = "field"
+            return true
+    return false
+}
+
+NativeListV2GoldLine(popup, x, y, width, height)
+{
+    if width > 0 && height > 0
+        popup.Add("Text", "x" x " y" y " w" width " h" height " BackgroundC5A45C", "")
+}
+
+NativeListV2ChamferFrame(popup, x, y, width, height, gapLeft := 0, gapRight := 0)
+{
+    cut := 8, rim := 2, right := x + width, bottom := y + height
+    if gapRight > gapLeft
+    {
+        NativeListV2GoldLine(popup, x + cut, y, gapLeft - x - cut, rim)
+        NativeListV2GoldLine(popup, gapRight, y, right - cut - gapRight, rim)
+    }
+    else
+        NativeListV2GoldLine(popup, x + cut, y, width - 2 * cut, rim)
+    NativeListV2GoldLine(popup, x + cut, bottom - rim, width - 2 * cut, rim)
+    NativeListV2GoldLine(popup, x, y + cut, rim, height - 2 * cut)
+    NativeListV2GoldLine(popup, right - rim, y + cut, rim, height - 2 * cut)
+    Loop 4
+    {
+        d := (A_Index - 1) * rim
+        NativeListV2GoldLine(popup, x + cut - rim - d, y + d, rim, rim)
+        NativeListV2GoldLine(popup, right - cut + d, y + d, rim, rim)
+        NativeListV2GoldLine(popup, x + cut - rim - d, bottom - rim - d, rim, rim)
+        NativeListV2GoldLine(popup, right - cut + d, bottom - rim - d, rim, rim)
+    }
+}
+
+NativeListV2OpenControlsFrame(editor, y, width)
+{
+    popup := editor.Gui
+    SetAccessibleTextFont(popup, "s13 Bold cC5A45C", LauncherThemeFont())
+    heading := AddGoldPromptText(popup, "x28 y" y " w" width " Background171008 +Wrap", editor.Spec.Content.ControlsHeading, true)
+    headingW := Min(width - 32, Max(160, MeasureAccessibleSingleLineText(heading, heading.Text).Width + 48))
+    headingH := Max(36, MeasureAccessibleWrappedText(heading, heading.Text, headingW - 16) + 12)
+    headingX := 28 + (width - headingW) // 2
+    heading.Move(headingX + 8, y + 6, headingW - 16, headingH - 12)
+    editor.ControlFrame := {X: 28, Y: y + headingH // 2, Width: width,
+        HeadingX: headingX, HeadingY: y, HeadingW: headingW, HeadingH: headingH, Heading: heading}
+    return y + headingH + 16
+}
+
+; Measure each caption separately, then use the full inner row. The
+; dropdown keeps its expanded width for longer option captions.
+NativeListV2ControlsRowPlan(width, choice, first, second)
+{
+    gap := 18, inner := width - 32, available := inner - 2 * gap
+    choiceMin := Min(choice, 220)
+    if available < choiceMin + first + second
+        return 0
+    choiceW := Min(Max(choiceMin, Floor(available * 0.35)), available - first - second)
+    firstW := Min(Max(first, Floor(available * 0.27)), available - choiceW - second)
+    return {X: 44, Choice: choiceW, First: firstW, Second: available - choiceW - firstW, Gap: gap}
+}
+
+NativeListV2FramedActions(editor, y, width, metrics)
+{
+    popup := editor.Gui, definitions := editor.Spec.Content.Actions
+    nextY := AddNativeMacroListButtons(popup, editor, definitions, y, width - 32, metrics, "center")
+    first := editor.Buttons[definitions[1][1]], second := editor.Buttons[definitions[2][1]]
+    editor.Choice.GetPos(, &choiceY, &choiceW, &choiceH)
+    first.GetPos(&firstX), second.GetPos(&secondX)
+    minFirst := MeasureAccessibleSingleLineText(first, first.Text).Width + 20
+    minSecond := MeasureAccessibleSingleLineText(second, second.Text).Width + 20
+    plan := NativeListV2ControlsRowPlan(width, choiceW, minFirst, minSecond)
+    editor.ChoiceDropWidth := choiceW
+    if IsObject(plan)
+    {
+        height := Max(choiceH, metrics.ButtonHeight,
+            MeasureAccessibleSingleLineText(first, first.Text).Height + 12,
+            MeasureAccessibleSingleLineText(second, second.Text).Height + 12)
+        editor.Choice.Move(plan.X, choiceY + (height - choiceH) // 2, plan.Choice)
+        MoveStyledButton(first, plan.X + plan.Choice + plan.Gap, choiceY, plan.First, height)
+        MoveStyledButton(second, plan.X + plan.Choice + plan.Gap + plan.First + plan.Gap, choiceY, plan.Second, height)
+        editor.ControlsInline := true
+        return choiceY + height + 8
+    }
+    ; At narrow widths the measured centered buttons may occupy two rows.
+    ; Preserve the same visual frame and do not clip longer accessibility text.
+    first.GetPos(, &fy, &fw, &fh), second.GetPos(, &sy, &sw, &sh)
+    MoveStyledButton(first, firstX + 16, fy, fw, fh)
+    MoveStyledButton(second, secondX + 16, sy, sw, sh)
+    choiceW := Min(choiceW, width - 32)
+    editor.Choice.Move(28 + (width - choiceW) // 2, choiceY, choiceW)
+    editor.ControlsInline := false
+    return nextY
+}
+
+NativeListV2ControlsDivider(editor, y, width)
+{
+    popup := editor.Gui, center := 28 + width // 2, diamond := 15
+    SetAccessibleTextFont(popup, "s11 Norm cC5A45C", LauncherThemeFont())
+    ornament := AddGoldPromptText(popup, "x" (center - diamond) " y" y " w" (2 * diamond) " Background171008", Chr(0x25C6), true)
+    h := Max(24, MeasureAccessibleWrappedText(ornament, ornament.Text, 2 * diamond) + 2)
+    ornament.Move(, , , h)
+    NativeListV2GoldLine(popup, 58, y + h // 2, center - diamond - 58, 2)
+    NativeListV2GoldLine(popup, center + diamond, y + h // 2, 28 + width - 30 - center - diamond, 2)
+    return y + h + 8
+}
+
+NativeListV2CloseControlsFrame(editor, y)
+{
+    frame := editor.ControlFrame, popup := editor.Gui
+    frame.Height := y + 8 - frame.Y
+    NativeListV2ChamferFrame(popup, frame.X, frame.Y, frame.Width, frame.Height,
+        frame.HeadingX, frame.HeadingX + frame.HeadingW)
+    NativeListV2ChamferFrame(popup, frame.HeadingX, frame.HeadingY, frame.HeadingW, frame.HeadingH)
+    return frame.Y + frame.Height + 8
+}
+
 NativeListV2CenterLowerContent(spec)
 {
     return spec.HasOwnProp("Content") && spec.Content.HasOwnProp("ContentAlignment")
@@ -6943,11 +7124,15 @@ NativeListV2BoundField(editor, parent, field, y, width, metrics)
     ; Use the same label/font and themed edit/suffix helpers as the main
     ; panel. The label's width never determines the input's height.
     SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
-    label := AddGoldPromptText(popup, "x28 y" y " w" width " BackgroundTrans +Wrap", field.Label)
+    framed := editor.HasOwnProp("FramedControls") && editor.FramedControls
+    origin := framed ? 44 : 28
+    if framed
+        width -= 32
+    label := AddGoldPromptText(popup, "x" origin " y" y " w" width " BackgroundTrans +Wrap", field.Label)
     labelExtent := MeasureAccessibleSingleLineText(label, field.Label)
-    labelWidth := Max(metrics.InputWidth - 12, labelExtent.Width + 12)
-    inputWidth := Min(width, metrics.InputWidth)
-    gap := 12
+    labelWidth := framed ? labelExtent.Width + 12 : Max(metrics.InputWidth - 12, labelExtent.Width + 12)
+    inputWidth := framed ? Min(width, metrics.InputWidth, Max(180, Round(width * 0.29))) : Min(width, metrics.InputWidth)
+    gap := framed ? 24 : 12
     centered := NativeListV2CenterLowerContent(editor.Spec)
     stacked := labelWidth + gap + inputWidth > width
     if stacked && labelExtent.Width + 12 + gap + inputWidth <= width
@@ -6955,15 +7140,15 @@ NativeListV2BoundField(editor, parent, field, y, width, metrics)
         labelWidth := labelExtent.Width + 12
         stacked := false
     }
-    labelX := 28
+    labelX := origin
     if stacked
     {
         label.Text := NativeBalancedCopy(label, field.Label, Max(1, width - 8))
         labelH := Max(labelExtent.Height + 6, MeasureAccessibleWrappedText(label, label.Text, width) + 6)
         if centered
             label.Opt("+Center")
-        label.Move(28, y, width, labelH)
-        inputX := centered ? 28 + (width - inputWidth) // 2 : 28
+        label.Move(origin, y, width, labelH)
+        inputX := centered ? origin + (width - inputWidth) // 2 : origin
         inputY := y + labelH + 4
     }
     else
@@ -6991,7 +7176,9 @@ NativeListV2BoundField(editor, parent, field, y, width, metrics)
     if field.HasOwnProp("Description") && field.Description != ""
     {
         SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
-        if centered
+        if framed
+            y := AddNativeBalancedCopy(popup, origin, y, width, field.Description, true)
+        else if centered
             y := AddNativeBalancedCopy(popup, inputX, y, inputWidth, field.Description, false)
         else
             y := AddNativeBalancedCopy(popup, 28, y, stacked ? width : Min(width, inputX + inputWidth - 28), field.Description, false)
@@ -7016,6 +7203,7 @@ NativeListV2Content(popup, parent, spec, view, width)
     y := 18
     composition := NativeListV2Composition(spec)
     editor.RowActions := composition.RowActions
+    editor.FramedControls := NativeListV2UseControlsFrame(spec, composition)
     modern := spec.Names.Length <= 2
     sharedMetrics := modern ? NativeListV2ParentMetrics(parent) : 0
     lowerWidth := modern ? Min(width, sharedMetrics.ButtonWidth * 2 + 18) : width
@@ -7056,6 +7244,8 @@ NativeListV2Content(popup, parent, spec, view, width)
                     y := AddNativeMacroListButtons(popup, editor, [["up", "Move up"], ["down", "Move down"]], y, width)
                 }
             case "choice":
+                if editor.FramedControls
+                    y := NativeListV2OpenControlsFrame(editor, y, width)
                 ; Size action controls from their owning native panel, not a fixed
                 ; percentage of the wider list window. The interval row measures its
                 ; own label and field separately. Legacy list layouts are unchanged.
@@ -7087,14 +7277,22 @@ NativeListV2Content(popup, parent, spec, view, width)
             case "actions":
                 definitions := modern ? [["add", "Add"], ["duplicate", "Duplicate"]]
                     : [["add", "Add"], ["replace", "Replace"], ["duplicate", "Duplicate"]]
-                if spec.HasOwnProp("Content")
+                if editor.FramedControls
+                    y := NativeListV2FramedActions(editor, y, width, sharedMetrics)
+                else if spec.HasOwnProp("Content")
                     y := AddNativeMacroListButtons(popup, editor, spec.Content.Actions, y, width, sharedMetrics, spec.Content.ActionAlignment)
                 else
                     y := AddNativeMacroListButtons(popup, editor, definitions, y, modern ? width : lowerWidth, sharedMetrics)
                 if !modern
                     y := AddNativeMacroListButtons(popup, editor, [["edit", "Edit selected"], ["remove", "Remove selected"]], y, width)
             case "field":
-                if modern && spec.HasOwnProp("BoundField")
+                if editor.FramedControls
+                {
+                    y := NativeListV2ControlsDivider(editor, y + 4, width)
+                    y := NativeListV2BoundField(editor, parent, spec.BoundField, y, width, sharedMetrics)
+                    y := NativeListV2CloseControlsFrame(editor, y)
+                }
+                else if modern && spec.HasOwnProp("BoundField")
                     y := NativeListV2BoundField(editor, parent, spec.BoundField, y + 6, width, sharedMetrics)
                 else if spec.HasOwnProp("BoundField")
                 {
@@ -7128,14 +7326,20 @@ NativeListV2Content(popup, parent, spec, view, width)
                     lowerWidth := width
                 editor.Feedback := AddGoldPromptText(popup, "x28 y" y " w" lowerWidth " Background171008 +Wrap", "", !modern)
                 PrepareNativeGoldCaption(editor.Feedback)
-                height := MeasureAccessibleSingleLineText(editor.Feedback, "Ag").Height * 2
+                height := MeasureAccessibleSingleLineText(editor.Feedback, "Ag").Height * (editor.FramedControls ? 1 : 2)
                 feedbackKeys := spec.HasOwnProp("Composition") ? ["ListHint", "ListDataLimit", "BoundInvalid", "Applying", "SendFailed", "Waiting", "Pending"] : ["ListHint"]
                 for key in feedbackKeys
                     height := Max(height, MeasureAccessibleWrappedText(editor.Feedback, composition.Copy[key], lowerWidth))
                 height += 6
                 editor.Feedback.Move(, , , height), y += height + 6
             case "footer":
-                if spec.HasOwnProp("Content")
+                if editor.FramedControls
+                {
+                    footerMetrics := {ButtonWidth: Max(sharedMetrics.ButtonWidth, Round(width * 0.25)),
+                        ButtonHeight: sharedMetrics.ButtonHeight}
+                    y := AddNativeMacroListButtons(popup, editor, spec.Content.Footer, y, lowerWidth, footerMetrics, spec.Content.FooterAlignment)
+                }
+                else if spec.HasOwnProp("Content")
                     y := AddNativeMacroListButtons(popup, editor, spec.Content.Footer, y, lowerWidth, sharedMetrics, spec.Content.FooterAlignment)
                 else
                     y := AddNativeMacroListButtons(popup, editor, [["apply", "Apply"], ["cancel", "Cancel"]], y, lowerWidth, sharedMetrics, "center")

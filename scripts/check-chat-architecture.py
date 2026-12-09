@@ -2823,6 +2823,8 @@ expect(
     and 'Min(ly, ry, py) <= lastY + lastH' in launcher_smoke_tests
     and 'PositionNativeMacroLowerPagination(picker, selectedRow, scale)' in macro_menu_ui
     and 'FooterCenterSingle := footerLayout = "center-single"' in macro_menu_ui
+    and 'field.DetailGap := detailGap + 0' in macro_menu_ui
+    and 'SetNativeGoldCaption(picker.DetailLabel, state.Detail)' in macro_menu_ui
     and 'Abs(2 * footerX + footerW - (2 * fx + fw)) > 3' in launcher_smoke_tests
     and 'reserve := selectedRow ? 0 : Max(0, layout.Height + layout.Gap - 28)' in macro_menu_ui
     and 'target := bottom + Max(1, Round((12 + reserve) * scale))' in macro_menu_ui
@@ -3491,6 +3493,13 @@ expect(
     and 'AddNativeMacroPanelEdit(popup, inputY, metrics.InputHeight, false, inputWidth * 2)' in macro_menu_ui
     and 'CheckNativeListV2SharedSizing()' in launcher_smoke_tests
     and 'AddNativeBalancedCopy(popup, inputX, y, inputWidth, field.Description, false)' in macro_menu_ui
+    and 'NativeListV2ControlsRowPlan(width, choiceW, minFirst, minSecond)' in macro_menu_ui
+    and 'NativeListV2ControlsRowPlan(604, 350, 230, 300)' in launcher_smoke_tests
+    and 'Content.ControlsHeading != "Item Controls"' in launcher_smoke_tests
+    and 'NativeListV2CloseControlsFrame(editor, y)' in macro_menu_ui
+    and 'copy := caption ": " editor.Spec.Names[editor.Index]' in macro_menu_ui
+    and 'AddNativeBalancedCopy(popup, origin, y, width, field.Description, true)' in macro_menu_ui
+    and 'editor.FocusSummary.Text != "Selected group: " fixture.Spec.Names[2]' in launcher_smoke_tests
     and 'Abs(2 * choiceX + choiceW - (56 + width)) > 1' in launcher_smoke_tests
     and 'CheckNativeListV2TransferData()' in launcher_smoke_tests
     and 'CheckNativeListV2DragTransfer(editor)' in launcher_smoke_tests,

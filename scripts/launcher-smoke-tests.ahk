@@ -6539,6 +6539,12 @@ CheckNativeMacroRowActionProtocol()
         IniWrite("below", path, "Field", "Pagination")
         if !ReadNativeMacroGridSpec(path, "Field", field)
             return false
+        IniWrite("25", path, "Field", "DetailGap")
+        if ReadNativeMacroGridSpec(path, "Field", field)
+            return false
+        IniWrite("12", path, "Field", "DetailGap")
+        if !ReadNativeMacroGridSpec(path, "Field", field) || field.DetailGap != 12
+            return false
         IniWrite(1, viewPath, root ".slot1", "Selected")
         if IsObject(ReadNativeMacroGridView(viewPath, field))
             return false
@@ -6588,7 +6594,8 @@ CheckNativeMacroRowActionLayout()
             fixtureGui := Gui("-DPIScale")
             field := {Id: "items", Label: "Items", RowStyle: true, Slots: 3, Columns: 1, FooterCenterSingle: centerSingle,
                 RowActions: 3, RowActionSample: "Remove", HeadingSample: "Items",
-                HelpSample: "Choose a row.", DetailSample: "", SlotSample: "Example",
+                HelpSample: "Choose a row.", DetailSample: centerSingle ? "Selected: Example" : "",
+                DetailGap: centerSingle ? 12 : 0, SlotSample: "Example",
                 SideSample: "<", FooterSample: "Create", PaginationBelow: true, PageSample: "Page 1 / 20"}
             y := 20
             picker := AddNativeMacroEventGrid(fixtureGui, field, &y)
@@ -6606,7 +6613,7 @@ CheckNativeMacroRowActionLayout()
                             Selected: id = "slot" selectedRow, Enabled: true,
                             Visible: (!action || selectedRow != 0) && (!centerSingle || id != "footer2")}
                     }
-                    picker.State := {Heading: "Items", Help: "Choose a row.", Detail: "",
+                    picker.State := {Heading: "Items", Help: "Choose a row.", Detail: centerSingle ? "Selected: Example" : "",
                         Buttons: states, ActionRow: selectedRow, PageCaption: "Page 2 / 3"}
                     RefreshNativeMacroEventGrid(picker, true)
                     picker.PageLabel.GetPos(&px, &py, &pw, &ph)
@@ -6635,6 +6642,11 @@ CheckNativeMacroRowActionLayout()
                     {
                         picker.Buttons["footer1"].GetPos(&footerX, , &footerW)
                         if Abs(2 * footerX + footerW - (2 * fx + fw)) > 3 || picker.Buttons["footer2"].Visible
+                            return false
+                        picker.Help.GetPos(, &helpY, , &helpH)
+                        picker.DetailLabel.GetPos(, &detailY, , &detailH)
+                        if picker.Help.Text != "Choose a row." || picker.DetailLabel.Text != "Selected: Example"
+                            || Abs(detailY - helpY - helpH - Round(12 * scale)) > 2 || detailY + detailH >= fy
                             return false
                     }
                     previousRight := fx
@@ -7669,6 +7681,11 @@ CheckNativeListV2SharedSizing()
     popup := 0, editor := 0
     try
     {
+        rowPlan := NativeListV2ControlsRowPlan(944, 350, 230, 300)
+        if !IsObject(rowPlan) || rowPlan.First < 230 || rowPlan.Second < 300
+            || rowPlan.Choice + rowPlan.First + rowPlan.Second + 2 * rowPlan.Gap != 944 - 32
+            || IsObject(NativeListV2ControlsRowPlan(604, 350, 230, 300))
+            return false
         ownerSpec := {WindowWidth: 680, ButtonWidth: 250, ButtonHeight: 44, ButtonLayout: "center",
             LegacyActions: false, Actions: [{Id: "save", Caption: "Save Trainer", Action: "save"},
                 {Id: "back", Caption: "Cancel", Action: "close"}],
@@ -7697,15 +7714,16 @@ CheckNativeListV2SharedSizing()
             || Abs(scaled.InputWidth - metrics.InputWidth) > 2 || Abs(scaled.InputHeight - metrics.InputHeight) > 1
             return false
         ScaleOwnedMenuContent(owner, 1.0)
-        for variant in [[944, false], [604, false], [944, true], [604, true]]
+        for variant in [[944, false, false], [604, false, false], [944, true, false], [604, true, false],
+            [944, true, true], [604, true, true]]
         {
-            width := variant[1], centered := variant[2]
+            width := variant[1], centered := variant[2], framed := variant[3]
             fixture := NativeListV2Fixture(), view := ListV2ParseView(fixture.Source, 7, 2, true)
             addCaption := centered ? "Insert selected item" : "Insert"
             duplicateCaption := centered ? "Copy highlighted item" : "Copy"
             fixture.Spec.Content := {Actions: [["add", addCaption], ["duplicate", duplicateCaption]], Footer: [["apply", "Keep"], ["cancel", "Back"]],
                 FocusCaption: "Selected group", BusyCloseCaption: "Dismiss", CancelCaption: "Back", ActionAlignment: centered ? "center" : "left",
-                ContentAlignment: centered ? "center" : "left",
+                ContentAlignment: centered ? "center" : "left", ControlsHeading: framed ? "Item Controls" : "",
                 FooterAlignment: "center", WideWidth: 1000, NarrowWidth: 660, ColumnThreshold: 800, WideRows: 7, NarrowRows: 4}
             fixture.Spec.Description := "Example overview supplied by the extension."
             fixture.Spec.ShortcutDescription := "Example key instructions supplied by the extension."
@@ -7718,7 +7736,22 @@ CheckNativeListV2SharedSizing()
                 return false
             if editor.Buttons.Count != 4 || editor.Buttons["add"].Text != addCaption || editor.Buttons["duplicate"].Text != duplicateCaption
                 || editor.Buttons["apply"].Text != "Keep" || editor.Buttons["cancel"].Text != "Back"
-                || editor.ListFocus[1].Text != "Selected group" || editor.ListFocus[2].Text != ""
+                return false
+            if framed
+            {
+                if !editor.FramedControls || !editor.HasOwnProp("FocusSummary")
+                    || editor.FocusSummary.Text != "Selected group: " fixture.Spec.Names[1] || editor.ListFocus.Length
+                    return false
+                editor.Index := 2
+                NativeListV2FocusLabels(editor)
+                if editor.FocusSummary.Text != "Selected group: " fixture.Spec.Names[2]
+                    return false
+                editor.Index := 1
+                NativeListV2FocusLabels(editor)
+                if editor.FocusSummary.Text != "Selected group: " fixture.Spec.Names[1]
+                    return false
+            }
+            else if editor.ListFocus[1].Text != "Selected group" || editor.ListFocus[2].Text != ""
                 return false
             for index, control in editor.ListDescriptionControls
             {
@@ -7741,10 +7774,30 @@ CheckNativeListV2SharedSizing()
             editor.Buttons["cancel"].GetPos(&cx, &cy, &cw, &ch)
             editor.Buttons["add"].GetPos(&addX, &addY, &addW)
             editor.Buttons["duplicate"].GetPos(&dupX, &dupY, &dupW)
-            if Abs(aw - metrics.ButtonWidth) > 1 || Abs(ah - metrics.ButtonHeight) > 1 || cw != aw || ch != ah
+            expectedWidth := framed ? Max(metrics.ButtonWidth, Round(width * 0.25)) : metrics.ButtonWidth
+            if Abs(aw - expectedWidth) > 1 || Abs(ah - metrics.ButtonHeight) > 1 || cw != aw || ch != ah
                 || ax <= 28 || cx - ax - aw != 18 || ay != cy || Abs(ax + cx + cw - (56 + width)) > 1 || (!centered && addX != 28)
                 return false
-            if centered
+            if framed
+            {
+                frame := editor.ControlFrame
+                editor.Choice.GetPos(&choiceX, &choiceY, &choiceW, &choiceH)
+                editor.FocusSummary.GetPos(, &focusY, , &focusH)
+                if focusY + focusH > frame.HeadingY || frame.Heading.Text != "Item Controls"
+                    || choiceY <= frame.Y || ay <= frame.Y + frame.Height
+                    || Min(choiceX, addX, dupX) < frame.X + 16
+                    || Max(choiceX + choiceW, addX + addW, dupX + dupW) > frame.X + frame.Width - 16
+                    return false
+                if editor.ControlsInline
+                {
+                    if choiceX + choiceW + 18 != addX || addX + addW + 18 != dupX
+                        || addY != dupY || Abs(choiceX + dupX + dupW - (56 + width)) > 1
+                        return false
+                }
+                else if Abs(2 * choiceX + choiceW - (56 + width)) > 1 || choiceY + choiceH > addY
+                    return false
+            }
+            else if centered
             {
                 editor.Choice.GetPos(&choiceX, , &choiceW)
                 if Abs(2 * choiceX + choiceW - (56 + width)) > 1
@@ -7759,19 +7812,28 @@ CheckNativeListV2SharedSizing()
             }
             edit := editor.BoundEdit, edit.GetPos(&ex, &ey, &ew, &eh)
             edit.NativeMacroSuffixControl.GetPos(&sx, &sy, &sw, &sh)
-            if Abs(ew + sw - metrics.InputWidth) > 2 || Abs(eh - metrics.InputHeight) > 1
-                || eh != sh || ey != sy || sx != ex + ew || edit.Value != "6"
+            expectedInput := framed ? Min(width - 32, metrics.InputWidth, Max(180, Round((width - 32) * 0.29))) : metrics.InputWidth
+            suffixStacked := sy > ey
+            if suffixStacked
+            {
+                if !framed || sx != ex || sw != ew || sy != ey + eh || Abs(ew - expectedInput) > 2
+                    return false
+            }
+            else if Abs(ew + sw - expectedInput) > 2 || Abs(eh - metrics.InputHeight) > 1
+                || eh != sh || ey != sy || sx != ex + ew
+                return false
+            if edit.Value != "6"
                 return false
             labelFound := false, descriptionFound := false
             for control in popup
             {
                 if control.Type != "Text"
                     continue
-                if control.Text = fixture.Spec.BoundField.Label
+                if StrReplace(control.Text, Chr(10), " ") = fixture.Spec.BoundField.Label
                 {
                     control.GetPos(&lx, &ly, &lw, &lh)
                     labelFound := (centered ? lx >= 28 : lx = 28) && ((ly + lh <= ey) || (lx + lw < ex && Abs((ly * 2 + lh) - (ey * 2 + eh)) <= 3))
-                    if centered && ly + lh > ey && Abs(lx + ex + ew + sw - (56 + width)) > 1
+                    if centered && ly + lh > ey && Abs(lx + ex + (suffixStacked ? ew : ew + sw) - (56 + width)) > 1
                         return false
                     if width = 944 && ly + lh <= ey
                         return false
@@ -7779,7 +7841,13 @@ CheckNativeListV2SharedSizing()
                 if StrReplace(control.Text, Chr(10), " ") = fixture.Spec.BoundField.Description
                 {
                     control.GetPos(&tx, &ty)
-                    descriptionFound := tx = (centered ? ex : 28) && ty >= ey + eh
+                    descriptionFound := tx = (framed ? 44 : centered ? ex : 28) && ty >= Max(ey + eh, sy + sh)
+                    if framed
+                    {
+                        control.GetPos(, , &tw, &th)
+                        if Abs(2 * tx + tw - (56 + width)) > 1 || ty + th >= editor.ControlFrame.Y + editor.ControlFrame.Height
+                            return false
+                    }
                 }
             }
             if !labelFound || !descriptionFound
@@ -8093,6 +8161,15 @@ CheckNativeMacroPanelLayouts()
             || spec.Layouts["detail"].ListEditor.Content.WideRows != 7
             || NativeMacroListLaunchArguments(spec) != expected
             return false
+        IniWrite("Item Controls", altPath, "ListEditor", "ControlsHeading")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniWrite("center", altPath, "ListEditor", "ContentAlignment")
+        spec := ReadNativeMacroPanelSpec(folder)
+        if !IsObject(spec) || spec.Layouts["detail"].ListEditor.Content.ControlsHeading != "Item Controls"
+            return false
+        IniDelete(altPath, "ListEditor", "ControlsHeading")
+        IniDelete(altPath, "ListEditor", "ContentAlignment")
         for invalid in ["add,add", "execute", "add,unknown"]
         {
             IniWrite(invalid, altPath, "ListEditor", "ActionButtons")
