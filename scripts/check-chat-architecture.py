@@ -3398,8 +3398,10 @@ expect(
     and 'IniRead(path, "ListEditor", "ShortcutDescription", "")' in macro_menu_ui
     and 'IniRead(path, "ListEditor", "List" A_Index "Description", "")' in macro_menu_ui
     and 'spec.ListDescriptions[index]' in macro_menu_ui
-    and 'AddNativeBalancedCopy(popup, 28, y, width, spec.Description, false)' in macro_menu_ui
-    and 'AddNativeBalancedCopy(popup, 28, y, width, spec.ShortcutDescription, false)' in macro_menu_ui
+    and 'AddNativeBalancedCopy(popup, 28, y, width, spec.Description, editor.FramedControls)' in macro_menu_ui
+    and 'AddNativeBalancedCopy(popup, 28, y, width, spec.ShortcutDescription, editor.FramedControls)' in macro_menu_ui
+    and 'IniRead(path, "ListEditor", "ShortcutDescription2", "")' in macro_menu_ui
+    and 'AddNativeBalancedCopy(popup, 28, y, width, spec.ShortcutDescription2, editor.FramedControls)' in macro_menu_ui
     and 'Actions are customizable automation blocks' not in macro_menu_ui
     and 'Press F8 to toggle the repeating actions' not in macro_menu_ui
     and 'Example overview supplied by the extension.' in launcher_smoke_tests
@@ -3487,6 +3489,8 @@ expect(
     and 'UpdateNotesMouseWheel(bar.Lane.Hwnd, bar.Page, bar.Refresh' in macro_menu_ui
     and (chat_root / 'scrollbar-texture.b64').read_text(encoding='utf-8-sig').strip() in macro_menu_ui
     and 'CheckNativeListV2GoldScrollbar(editor)' in launcher_smoke_tests
+    and '+0x100 +0x04000000 Hidden Background000000' in macro_menu_ui
+    and 'bar.Track.Hwnd, "Int", -16, "UInt") & 0x04000000' in launcher_smoke_tests
     and 'NativeListV2ParentMetrics(parent)' in macro_menu_ui
     and 'NativeListV2BoundField(editor, parent, spec.BoundField, y + 6, width, sharedMetrics)' in macro_menu_ui
     and 'lowerWidth, sharedMetrics, "center")' in macro_menu_ui
@@ -3497,9 +3501,9 @@ expect(
     and 'NativeListV2ControlsRowPlan(604, 350, 230, 300)' in launcher_smoke_tests
     and 'Content.ControlsHeading != "Item Controls"' in launcher_smoke_tests
     and 'NativeListV2CloseControlsFrame(editor, y)' in macro_menu_ui
-    and 'copy := caption ": " editor.Spec.Names[editor.Index]' in macro_menu_ui
+    and 'copy := editor.ListFocus.Length > 1 && editor.Index = index ? caption : ""' in macro_menu_ui
     and 'AddNativeBalancedCopy(popup, origin, y, width, field.Description, true)' in macro_menu_ui
-    and 'editor.FocusSummary.Text != "Selected group: " fixture.Spec.Names[2]' in launcher_smoke_tests
+    and 'editor.ListFocus[1].Text != "" || editor.ListFocus[2].Text != "Selected group"' in launcher_smoke_tests
     and 'Abs(2 * choiceX + choiceW - (56 + width)) > 1' in launcher_smoke_tests
     and 'CheckNativeListV2TransferData()' in launcher_smoke_tests
     and 'CheckNativeListV2DragTransfer(editor)' in launcher_smoke_tests,

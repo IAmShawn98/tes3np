@@ -2312,9 +2312,11 @@ ReadNativeMacroListEditorSpec(path, actions)
     names := [], descriptions := []
     description := IniRead(path, "ListEditor", "Description", "")
     shortcutDescription := IniRead(path, "ListEditor", "ShortcutDescription", "")
+    shortcutDescription2 := IniRead(path, "ListEditor", "ShortcutDescription2", "")
     modernCopy := protocol = "2" && count + 0 <= 2
     if !NativeMacroPanelText(description, 512) || !NativeMacroPanelText(shortcutDescription, 256)
-        || (!modernCopy && (description != "" || shortcutDescription != ""))
+        || !NativeMacroPanelText(shortcutDescription2, 256) || (shortcutDescription2 != "" && shortcutDescription = "")
+        || (!modernCopy && (description != "" || shortcutDescription != "" || shortcutDescription2 != ""))
         return 0
     Loop count + 0
     {
@@ -2335,7 +2337,8 @@ ReadNativeMacroListEditorSpec(path, actions)
         || !RegExMatch(choiceDefaults, "^[01]$") || (choiceDefaults = "1" && protocol != "2")
         return 0
     spec := {Enabled: true, Version: protocol + 0, Button: button, Title: title, Names: names,
-        Description: description, ShortcutDescription: shortcutDescription, ListDescriptions: descriptions,
+        Description: description, ShortcutDescription: shortcutDescription, ShortcutDescription2: shortcutDescription2,
+        ListDescriptions: descriptions,
         NumericProperties: numeric = "1", RouteTiming: routeTiming = "1",
         RouteSubset: routeSubset = "1", ChoiceDefaults: choiceDefaults = "1"}
     uiVersion := IniRead(path, "ListEditor", "ContentVersion", "")
@@ -6352,15 +6355,17 @@ AddNativeBalancedCopy(popup, x, y, width, copy, centered := true)
 NativeListV2FocusLabels(editor)
 {
     caption := editor.Spec.HasOwnProp("Content") ? editor.Spec.Content.FocusCaption : "Focused List"
-    if editor.HasOwnProp("FocusSummary")
-    {
-        copy := caption ": " editor.Spec.Names[editor.Index]
-        if editor.FocusSummary.Text != copy
-            SetNativeGoldCaption(editor.FocusSummary, copy)
-        return
-    }
     for index, label in editor.ListFocus
-        label.Text := editor.ListFocus.Length > 1 && editor.Index = index ? caption : ""
+    {
+        copy := editor.ListFocus.Length > 1 && editor.Index = index ? caption : ""
+        if label.Text != copy
+        {
+            if editor.HasOwnProp("FramedControls") && editor.FramedControls
+                SetNativeGoldCaption(label, copy)
+            else
+                label.Text := copy
+        }
+    }
 }
 
 NativeListV2DrawCarets(dc, left, top, right, bottom, foreground)
@@ -6600,7 +6605,7 @@ NativeListScrollCreate(editor, rows, x, y, height)
     lane := popup.Add("Text", "x" x " y" y " w20 h" height " Hidden", "")
     parts := []
     Loop 4
-        parts.Push(popup.Add("Text", "x" x " y" y " w20 h20 +0x100 Hidden Background000000", ""))
+        parts.Push(popup.Add("Text", "x" x " y" y " w20 h20 +0x100 +0x04000000 Hidden Background000000", ""))
     bar := {Editor: editor, Rows: rows, Lane: lane, Up: parts[1], Track: parts[2], Down: parts[3], Thumb: parts[4],
         Page: {Closed: false, Offset: 1, MaxOffset: 1, VisibleRows: 1, Total: 0},
         Drag: {Active: false, StartY: 0, StartOffset: 1, Timer: 0, PanelHwnd: popup.Hwnd}, Syncing: false}
@@ -6673,11 +6678,14 @@ NativeListScrollSync(bar)
         MoveMacroTextIfChanged(bar.Track, x, y + cap, w, trackH)
         MoveMacroTextIfChanged(bar.Down, x, y + h - cap, w, cap)
         MoveMacroTextIfChanged(bar.Thumb, x + Round(w * 5 / 20), thumbY, Max(1, Round(w * 10 / 20)), thumbH)
-        DllCall("user32\SetWindowPos", "Ptr", bar.Thumb.Hwnd, "Ptr", 0, "Int", 0, "Int", 0,
-            "Int", 0, "Int", 0, "UInt", 0x13) ; TOP, NOSIZE|NOMOVE|NOACTIVATE
         for part in ["Up", "Track", "Down", "Thumb"]
             if !bar.%part%.Visible
                 bar.%part%.Visible := true
+        ; Raise the thumb after revealing the sibling controls. WS_CLIPSIBLINGS
+        ; prevents later track paints from covering the thumb's client pixels.
+        if DllCall("user32\GetWindow", "Ptr", bar.Thumb.Hwnd, "UInt", 3, "Ptr")
+            DllCall("user32\SetWindowPos", "Ptr", bar.Thumb.Hwnd, "Ptr", 0, "Int", 0, "Int", 0,
+                "Int", 0, "Int", 0, "UInt", 0x13) ; TOP, NOSIZE|NOMOVE|NOACTIVATE
     }
     finally
         bar.Syncing := false
@@ -6855,15 +6863,15 @@ NativeListV2BuildLists(editor, y, width)
     SetAccessibleTextFont(popup, "s10 Norm cC5A45C", LauncherThemeFont())
     focusCaption := spec.HasOwnProp("Content") ? spec.Content.FocusCaption : "Focused List"
     framed := editor.HasOwnProp("FramedControls") && editor.FramedControls
-    focusH := framed ? 0 : 24
-    if !framed
+    focusH := 24
+    for rows in editor.ListRows
     {
-        for rows in editor.ListRows
-        {
-            focus := AddGoldPromptText(popup, "x28 y" y " w" plan.Width " BackgroundTrans +Wrap", focusCaption, true)
-            focusH := Max(focusH, MeasureAccessibleWrappedText(focus, focusCaption, plan.Width) + 6)
-            editor.ListFocus.Push(focus)
-        }
+        focus := AddGoldPromptText(popup, "x28 y" y " w" plan.Width
+            (framed ? " Background171008 +Wrap" : " BackgroundTrans +Wrap"), focusCaption, true)
+        if framed
+            PrepareNativeGoldCaption(focus)
+        focusH := Max(focusH, MeasureAccessibleWrappedText(focus, focusCaption, plan.Width) + 6)
+        editor.ListFocus.Push(focus)
     }
     blockH := headingH + 4 + descriptionSpace + rowH + 4 + focusH + 10
     for index, rows in editor.ListRows
@@ -6877,21 +6885,9 @@ NativeListV2BuildLists(editor, y, width)
         rowTop := top + headingH + 4 + descriptionSpace
         rows.Move(x, rowTop, plan.Width, rowH)
         editor.ScrollBars.Push(NativeListScrollCreate(editor, rows, x + plan.Width - 20, rowTop, rowH))
-        if !framed
-            editor.ListFocus[index].Move(x, rowTop + rowH + 4, plan.Width, focusH)
+        editor.ListFocus[index].Move(x, rowTop + rowH + 4, plan.Width, focusH)
     }
     y += Ceil(spec.Names.Length / plan.Columns) * blockH
-    if framed
-    {
-        SetAccessibleTextFont(popup, "s11 Bold cC5A45C", LauncherThemeFont())
-        editor.FocusSummary := AddGoldPromptText(popup, "x28 y" y " w" width " Background171008 +Wrap", "", true)
-        PrepareNativeGoldCaption(editor.FocusSummary)
-        summaryH := 26
-        for name in spec.Names
-            summaryH := Max(summaryH, MeasureAccessibleWrappedText(editor.FocusSummary, focusCaption ": " name, width) + 6)
-        editor.FocusSummary.Move(, , , summaryH)
-        y += summaryH + 8
-    }
     editor.Rows := editor.ListRows[1]
     NativeListV2FocusLabels(editor)
     return y
@@ -7051,7 +7047,10 @@ NativeListV2ControlsRowPlan(width, choice, first, second)
     if available < choiceMin + first + second
         return 0
     choiceW := Min(Max(choiceMin, Floor(available * 0.35)), available - first - second)
-    firstW := Min(Max(first, Floor(available * 0.27)), available - choiceW - second)
+    ; Divide the remaining button lane proportionally to measured captions.
+    ; A shorter second caption no longer receives the largest button.
+    buttonSpace := available - choiceW
+    firstW := Min(Max(first, Round(buttonSpace * first / Max(1, first + second))), buttonSpace - second)
     return {X: 44, Choice: choiceW, First: firstW, Second: available - choiceW - firstW, Gap: gap}
 }
 
@@ -7090,8 +7089,8 @@ NativeListV2FramedActions(editor, y, width, metrics)
 
 NativeListV2ControlsDivider(editor, y, width)
 {
-    popup := editor.Gui, center := 28 + width // 2, diamond := 15
-    SetAccessibleTextFont(popup, "s11 Norm cC5A45C", LauncherThemeFont())
+    popup := editor.Gui, center := 28 + width // 2, diamond := 18
+    SetAccessibleTextFont(popup, "s13 Norm cC5A45C", LauncherThemeFont())
     ornament := AddGoldPromptText(popup, "x" (center - diamond) " y" y " w" (2 * diamond) " Background171008", Chr(0x25C6), true)
     h := Max(24, MeasureAccessibleWrappedText(ornament, ornament.Text, 2 * diamond) + 2)
     ornament.Move(, , , h)
@@ -7219,13 +7218,19 @@ NativeListV2Content(popup, parent, spec, view, width)
                 help := modern ? (spec.Names.Length = 2 ? "Drag actions to reorder them or move them between lists." : "Drag actions to reorder them.")
                     : "Drag to reorder. Edit or remove individual rows; Apply stages the changes."
                 if modern && spec.HasOwnProp("Description") && spec.Description != ""
-                    y := AddNativeBalancedCopy(popup, 28, y, width, spec.Description, false) + 6
+                    y := AddNativeBalancedCopy(popup, 28, y, width, spec.Description, editor.FramedControls)
+                        + (editor.FramedControls ? 14 : 6)
                 else if !spec.HasOwnProp("Content")
                     y := AddNativeBalancedCopy(popup, 28, y, width, help) + 6
             case "shortcuts":
                 SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
                 if modern && spec.HasOwnProp("ShortcutDescription") && spec.ShortcutDescription != ""
-                    y := AddNativeBalancedCopy(popup, 28, y, width, spec.ShortcutDescription, false) + 6
+                {
+                    y := AddNativeBalancedCopy(popup, 28, y, width, spec.ShortcutDescription, editor.FramedControls)
+                    if spec.HasOwnProp("ShortcutDescription2") && spec.ShortcutDescription2 != ""
+                        y := AddNativeBalancedCopy(popup, 28, y, width, spec.ShortcutDescription2, editor.FramedControls)
+                    y += 6
+                }
             case "lists":
                 if modern
                     y := NativeListV2BuildLists(editor, y, width)

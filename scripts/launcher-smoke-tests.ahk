@@ -7587,6 +7587,11 @@ CheckNativeListV2GoldScrollbar(editor)
             NativeListV2SetItemHeights(editor)
             if DllCall("user32\GetWindowLongW", "Ptr", bar.Rows.Hwnd, "Int", -16, "UInt") & 0x200000
                 return false
+            ; Require the visible thumb to be above its overlapping track,
+            ; and the track to exclude sibling pixels during repaint.
+            if !(DllCall("user32\GetWindowLongW", "Ptr", bar.Track.Hwnd, "Int", -16, "UInt") & 0x04000000)
+                || DllCall("user32\GetWindow", "Ptr", bar.Thumb.Hwnd, "UInt", 3, "Ptr")
+                return false
             bar.Rows.GetPos(&rx, &ry, &rw, &rh)
             bar.Lane.GetPos(&lx, &ly, &lw, &lh)
             bar.Up.GetPos(&ux, &uy, &uw, &uh)
@@ -7727,7 +7732,9 @@ CheckNativeListV2SharedSizing()
                 FooterAlignment: "center", WideWidth: 1000, NarrowWidth: 660, ColumnThreshold: 800, WideRows: 7, NarrowRows: 4}
             fixture.Spec.Description := "Example overview supplied by the extension."
             fixture.Spec.ShortcutDescription := "Example key instructions supplied by the extension."
-            fixture.Spec.ListDescriptions := ["First list description.", "A longer second list description supplied by the extension to test measured wrapping."]
+            fixture.Spec.ShortcutDescription2 := framed ? "Second shortcut instruction." : ""
+            fixture.Spec.ListDescriptions := framed ? ["", ""]
+                : ["First list description.", "A longer second list description supplied by the extension to test measured wrapping."]
             fixture.Spec.BoundField := ownerSpec.Fields[2]
             fixture.Spec.BoundField.Description := "Controls how often the repeating list runs."
             popup := Gui("-DPIScale", "Shared control sizing fixture")
@@ -7739,22 +7746,32 @@ CheckNativeListV2SharedSizing()
                 return false
             if framed
             {
-                if !editor.FramedControls || !editor.HasOwnProp("FocusSummary")
-                    || editor.FocusSummary.Text != "Selected group: " fixture.Spec.Names[1] || editor.ListFocus.Length
+                if !editor.FramedControls || editor.HasOwnProp("FocusSummary") || editor.ListFocus.Length != 2
+                    || editor.ListFocus[1].Text != "Selected group" || editor.ListFocus[2].Text != ""
                     return false
                 editor.Index := 2
                 NativeListV2FocusLabels(editor)
-                if editor.FocusSummary.Text != "Selected group: " fixture.Spec.Names[2]
+                if editor.ListFocus[1].Text != "" || editor.ListFocus[2].Text != "Selected group"
                     return false
                 editor.Index := 1
                 NativeListV2FocusLabels(editor)
-                if editor.FocusSummary.Text != "Selected group: " fixture.Spec.Names[1]
+                if editor.ListFocus[1].Text != "Selected group" || editor.ListFocus[2].Text != ""
                     return false
             }
             else if editor.ListFocus[1].Text != "Selected group" || editor.ListFocus[2].Text != ""
                 return false
             for index, control in editor.ListDescriptionControls
             {
+                if framed
+                {
+                    if IsObject(control)
+                        return false
+                    editor.ListHeadings[index].GetPos(, &hy, , &hh)
+                    editor.ListRows[index].GetPos(, &ry)
+                    if ry != hy + hh + 4
+                        return false
+                    continue
+                }
                 if !IsObject(control) || StrReplace(control.Text, Chr(10), " ") != fixture.Spec.ListDescriptions[index]
                     return false
                 control.GetPos(&dx, &dy, &dw, &dh)
@@ -7782,8 +7799,16 @@ CheckNativeListV2SharedSizing()
             {
                 frame := editor.ControlFrame
                 editor.Choice.GetPos(&choiceX, &choiceY, &choiceW, &choiceH)
-                editor.FocusSummary.GetPos(, &focusY, , &focusH)
-                if focusY + focusH > frame.HeadingY || frame.Heading.Text != "Item Controls"
+                for index, focus in editor.ListFocus
+                {
+                    focus.GetPos(&focusX, &focusY, &focusW, &focusH)
+                    editor.ListRows[index].GetPos(&rowX, &rowY, &rowW, &rowH)
+                    editor.ListHeadings[index].GetPos(, , &headingW)
+                    if focusX != rowX || focusW != headingW || focusY != rowY + rowH + 4
+                        || focusY + focusH > frame.HeadingY
+                        return false
+                }
+                if frame.Heading.Text != "Item Controls"
                     || choiceY <= frame.Y || ay <= frame.Y + frame.Height
                     || Min(choiceX, addX, dupX) < frame.X + 16
                     || Max(choiceX + choiceW, addX + addW, dupX + dupW) > frame.X + frame.Width - 16
@@ -8133,10 +8158,12 @@ CheckNativeMacroPanelLayouts()
             return false
         IniWrite("Example overview", altPath, "ListEditor", "Description")
         IniWrite("Example shortcut help", altPath, "ListEditor", "ShortcutDescription")
+        IniWrite("Second shortcut help", altPath, "ListEditor", "ShortcutDescription2")
         IniWrite("Example list help", altPath, "ListEditor", "List1Description")
         spec := ReadNativeMacroPanelSpec(folder)
         if !IsObject(spec) || spec.Layouts["detail"].ListEditor.Description != "Example overview"
             || spec.Layouts["detail"].ListEditor.ShortcutDescription != "Example shortcut help"
+            || spec.Layouts["detail"].ListEditor.ShortcutDescription2 != "Second shortcut help"
             || spec.Layouts["detail"].ListEditor.ListDescriptions[1] != "Example list help"
             || NativeMacroListLaunchArguments(spec) != expected
             return false
@@ -8147,8 +8174,11 @@ CheckNativeMacroPanelLayouts()
         if IsObject(ReadNativeMacroPanelSpec(folder))
             return false
         IniDelete(altPath, "ListEditor", "Description")
-        IniDelete(altPath, "ListEditor", "ShortcutDescription")
         IniDelete(altPath, "ListEditor", "List1Description")
+        IniDelete(altPath, "ListEditor", "ShortcutDescription")
+        if IsObject(ReadNativeMacroPanelSpec(folder))
+            return false
+        IniDelete(altPath, "ListEditor", "ShortcutDescription2")
         contentFields := Map("ContentVersion", "1", "ActionButtons", "add,duplicate", "FooterButtons", "apply,cancel",
             "Caption_add", "Insert", "Caption_duplicate", "Copy", "Caption_apply", "Keep", "Caption_cancel", "Back",
             "FocusCaption", "Selected group", "BusyCloseCaption", "Dismiss", "ActionAlignment", "left", "FooterAlignment", "center",
