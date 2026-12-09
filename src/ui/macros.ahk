@@ -6218,7 +6218,7 @@ NativeListV2AttachControls(editor)
     {
         editor.ScrollTexture := NativeListScrollLoadTexture()
         for index, bar in editor.ScrollBars
-            for part in ["Up", "Track", "Thumb", "Down"]
+            for part in ["Up", "Track", "Down"]
                 entries.Push([bar.%part%.Hwnd, "gold-" part, index])
     }
     editor.SubclassCallback := CallbackCreate(NativeListV2SubclassProc, , 6)
@@ -6604,8 +6604,11 @@ NativeListScrollCreate(editor, rows, x, y, height)
     ; scaler; actual visible parts occupy the same lane only on overflow.
     lane := popup.Add("Text", "x" x " y" y " w20 h" height " Hidden", "")
     parts := []
-    Loop 4
-        parts.Push(popup.Add("Text", "x" x " y" y " w20 h20 +0x100 +0x04000000 Hidden Background000000", ""))
+    Loop 3
+        parts.Push(popup.Add("Text", "x" x " y" y " w20 h20 +0x100 Hidden Background000000", ""))
+    ; The thumb is geometry only. The track owns its pixels and input.
+    ; Retain a hidden HWND for the shared screen-coordinate drag helper.
+    parts.Push(popup.Add("Text", "x" x " y" y " w20 h20 Hidden", ""))
     bar := {Editor: editor, Rows: rows, Lane: lane, Up: parts[1], Track: parts[2], Down: parts[3], Thumb: parts[4],
         Page: {Closed: false, Offset: 1, MaxOffset: 1, VisibleRows: 1, Total: 0},
         Drag: {Active: false, StartY: 0, StartOffset: 1, Timer: 0, PanelHwnd: popup.Hwnd}, Syncing: false}
@@ -6661,7 +6664,7 @@ NativeListScrollSync(bar)
         visible := page.MaxOffset > 1
         if !visible
         {
-            for part in ["Up", "Track", "Down", "Thumb"]
+            for part in ["Up", "Track", "Down"]
                 if bar.%part%.Visible
                     bar.%part%.Visible := false
             MoveMacroTextIfChanged(rows, rx, ry, x - rx + w, rh)
@@ -6678,14 +6681,12 @@ NativeListScrollSync(bar)
         MoveMacroTextIfChanged(bar.Track, x, y + cap, w, trackH)
         MoveMacroTextIfChanged(bar.Down, x, y + h - cap, w, cap)
         MoveMacroTextIfChanged(bar.Thumb, x + Round(w * 5 / 20), thumbY, Max(1, Round(w * 10 / 20)), thumbH)
-        for part in ["Up", "Track", "Down", "Thumb"]
+        for part in ["Up", "Track", "Down"]
             if !bar.%part%.Visible
                 bar.%part%.Visible := true
-        ; Raise the thumb after revealing the sibling controls. WS_CLIPSIBLINGS
-        ; prevents later track paints from covering the thumb's client pixels.
-        if DllCall("user32\GetWindow", "Ptr", bar.Thumb.Hwnd, "UInt", 3, "Ptr")
-            DllCall("user32\SetWindowPos", "Ptr", bar.Thumb.Hwnd, "Ptr", 0, "Int", 0, "Int", 0,
-                "Int", 0, "Int", 0, "UInt", 0x13) ; TOP, NOSIZE|NOMOVE|NOACTIVATE
+        ; A single buffered track paint includes the thumb. Do not expose
+        ; an overlapping sibling window or change the prompt's z-order.
+        DllCall("user32\InvalidateRect", "Ptr", bar.Track.Hwnd, "Ptr", 0, "Int", 0)
     }
     finally
         bar.Syncing := false
@@ -6783,14 +6784,18 @@ NativeListScrollPaint(bar, part, handle, target)
             NativeGoldScrollFill(dc, edge + 1, 1, w - edge - 1, h - 1, 0x070A0C)
             NativeGoldScrollFill(dc, inner, 2, w - inner, h - 2, 0x192A35)
             NativeGoldScrollFill(dc, inner + 1, 3, w - inner - 1, h - 3, 0x070A0C)
-        }
-        else
-        {
-            NativeGoldScrollFill(dc, 0, 0, w, h, 0x6FA6BC)
-            NativeGoldScrollFill(dc, 0, 0, w, 1, 0x97CBDF)
-            NativeGoldScrollFill(dc, 0, 0, 1, h, 0x97CBDF)
-            NativeGoldScrollFill(dc, w - 1, 1, w, h, 0x284557)
-            NativeGoldScrollFill(dc, 1, h - 1, w, h, 0x284557)
+            bar.Track.GetPos(&tx, &ty)
+            bar.Thumb.GetPos(&mx, &my, &mw, &mh)
+            left := Max(0, mx - tx), top := Max(0, my - ty)
+            right := Min(w, mx - tx + mw), bottom := Min(h, my - ty + mh)
+            if right > left && bottom > top
+            {
+                NativeGoldScrollFill(dc, left, top, right, bottom, 0x6FA6BC)
+                NativeGoldScrollFill(dc, left, top, right, top + 1, 0x97CBDF)
+                NativeGoldScrollFill(dc, left, top, left + 1, bottom, 0x97CBDF)
+                NativeGoldScrollFill(dc, right - 1, top + 1, right, bottom, 0x284557)
+                NativeGoldScrollFill(dc, left + 1, bottom - 1, right, bottom, 0x284557)
+            }
         }
         DllCall("gdi32\BitBlt", "Ptr", target, "Int", 0, "Int", 0, "Int", w, "Int", h,
             "Ptr", dc, "Int", 0, "Int", 0, "UInt", 0x00CC0020)

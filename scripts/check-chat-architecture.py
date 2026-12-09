@@ -3489,8 +3489,10 @@ expect(
     and 'UpdateNotesMouseWheel(bar.Lane.Hwnd, bar.Page, bar.Refresh' in macro_menu_ui
     and (chat_root / 'scrollbar-texture.b64').read_text(encoding='utf-8-sig').strip() in macro_menu_ui
     and 'CheckNativeListV2GoldScrollbar(editor)' in launcher_smoke_tests
-    and '+0x100 +0x04000000 Hidden Background000000' in macro_menu_ui
-    and 'bar.Track.Hwnd, "Int", -16, "UInt") & 0x04000000' in launcher_smoke_tests
+    and '+0x100 Hidden Background000000' in macro_menu_ui
+    and '+0x100 +0x04000000 Hidden Background000000' not in macro_menu_ui
+    and 'NativeGoldScrollFill(dc, left, top, right, bottom, 0x6FA6BC)' in macro_menu_ui
+    and 'NativeListScrollVisibleProbe(bar)' in launcher_smoke_tests
     and 'NativeListV2ParentMetrics(parent)' in macro_menu_ui
     and 'NativeListV2BoundField(editor, parent, spec.BoundField, y + 6, width, sharedMetrics)' in macro_menu_ui
     and 'lowerWidth, sharedMetrics, "center")' in macro_menu_ui

@@ -7579,7 +7579,8 @@ CheckNativeListV2GoldScrollbar(editor)
         NativeListV2RefreshRows(editor, 1)
         if bar.Page.MaxOffset <= 1 || other.Page.MaxOffset != 1
             return false
-        if !bar.Up.Visible || !bar.Track.Visible || !bar.Thumb.Visible || !bar.Down.Visible || other.Thumb.Visible
+        if !bar.Up.Visible || !bar.Track.Visible || !bar.Down.Visible || bar.Thumb.Visible
+            || other.Up.Visible || other.Track.Visible || other.Down.Visible || other.Thumb.Visible
             return false
         for scale in [1.0, 0.75, 0.5, 1.0]
         {
@@ -7587,10 +7588,10 @@ CheckNativeListV2GoldScrollbar(editor)
             NativeListV2SetItemHeights(editor)
             if DllCall("user32\GetWindowLongW", "Ptr", bar.Rows.Hwnd, "Int", -16, "UInt") & 0x200000
                 return false
-            ; Require the visible thumb to be above its overlapping track,
-            ; and the track to exclude sibling pixels during repaint.
-            if !(DllCall("user32\GetWindowLongW", "Ptr", bar.Track.Hwnd, "Int", -16, "UInt") & 0x04000000)
-                || DllCall("user32\GetWindow", "Ptr", bar.Thumb.Hwnd, "UInt", 3, "Ptr")
+            ; The visible track paints its own thumb. The hit-test HWND
+            ; must stay hidden and must never overlap the rendered track.
+            if bar.Thumb.Visible || !bar.Track.Visible
+                || (DllCall("user32\GetWindowLongW", "Ptr", bar.Track.Hwnd, "Int", -16, "UInt") & 0x04000000)
                 return false
             bar.Rows.GetPos(&rx, &ry, &rw, &rh)
             bar.Lane.GetPos(&lx, &ly, &lw, &lh)
@@ -7621,11 +7622,13 @@ CheckNativeListV2GoldScrollbar(editor)
             return false
         ; Hover must not reveal a system scrollbar: the control is a sibling,
         ; and the same buffered client painter is used for all states.
-        for control in [bar.Up, bar.Track, bar.Thumb, bar.Down]
+        for control in [bar.Up, bar.Track, bar.Down]
             DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x0200, "Ptr", 0, "Ptr", 0)
         if DllCall("user32\GetWindowLongW", "Ptr", bar.Rows.Hwnd, "Int", -16, "UInt") & 0x200000
             return false
-        if !NativeListScrollPixelProbe(bar.Thumb, 0x6FA6BC)
+        bar.Track.GetPos(&tx, &ty)
+        bar.Thumb.GetPos(&mx, &my, &mw, &mh)
+        if NativeListScrollPixelColor(bar.Track, mx - tx + mw // 2, my - ty + mh // 2) != 0x6FA6BC
             return false
         return true
     }
@@ -7640,31 +7643,31 @@ CheckNativeListV2GoldScrollbar(editor)
     }
 }
 
-NativeListScrollPixelProbe(control, expected)
+NativeListScrollPixelColor(control, x, y)
 {
     bounds := Buffer(16, 0)
     if !DllCall("user32\GetClientRect", "Ptr", control.Hwnd, "Ptr", bounds)
-        return false
+        return 0xFFFFFFFF
     w := NumGet(bounds, 8, "Int"), h := NumGet(bounds, 12, "Int")
     if w < 4 || h < 4
-        return false
+        return 0xFFFFFFFF
     target := DllCall("user32\GetDC", "Ptr", control.Hwnd, "Ptr")
     if !target
-        return false
+        return 0xFFFFFFFF
     dc := 0, bitmap := 0, oldBitmap := 0
     try
     {
         dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", target, "Ptr")
         if !dc
-            return false
+            return 0xFFFFFFFF
         bitmap := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", target, "Int", w, "Int", h, "Ptr")
         if !bitmap
-            return false
+            return 0xFFFFFFFF
         oldBitmap := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
         if !oldBitmap || oldBitmap = -1
-            return false
+            return 0xFFFFFFFF
         DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x0318, "Ptr", dc, "Ptr", 4)
-        return DllCall("gdi32\GetPixel", "Ptr", dc, "Int", w // 2, "Int", h // 2, "UInt") = expected
+        return DllCall("gdi32\GetPixel", "Ptr", dc, "Int", x, "Int", y, "UInt")
     }
     finally
     {
@@ -7676,6 +7679,56 @@ NativeListScrollPixelProbe(control, expected)
             DllCall("gdi32\DeleteDC", "Ptr", dc)
         DllCall("user32\ReleaseDC", "Ptr", control.Hwnd, "Ptr", target)
     }
+}
+
+; Compare real desktop pixels with the cap artwork and a known thumb color.
+; A WM_PRINTCLIENT-only test cannot detect a background covering the controls.
+NativeListScrollVisibleProbe(bar)
+{
+    if bar.Thumb.Visible || !bar.Up.Visible || !bar.Track.Visible || !bar.Down.Visible
+        return false
+    bar.Track.GetPos(&tx, &ty, &tw, &th)
+    bar.Thumb.GetPos(&mx, &my, &mw, &mh)
+    samples := []
+    for control in [bar.Up, bar.Down]
+    {
+        control.GetPos(, , &cw, &ch)
+        x := cw // 2, y := ch // 2
+        expected := NativeListScrollPixelColor(control, x, y)
+        if expected = 0xFFFFFFFF || expected = 0x081017
+            return false
+        samples.Push({Control: control, X: x, Y: y, Color: expected})
+    }
+    samples.Push({Control: bar.Track, X: mx - tx + mw // 2, Y: my - ty + mh // 2, Color: 0x6FA6BC})
+    samples.Push({Control: bar.Track, X: Max(1, Round(tw * 2 / 20)), Y: th // 2, Color: 0x366580})
+    for sample in samples
+    {
+        point := Buffer(8, 0)
+        NumPut("Int", sample.X, "Int", sample.Y, point)
+        if !DllCall("user32\ClientToScreen", "Ptr", sample.Control.Hwnd, "Ptr", point)
+            return false
+        sample.ScreenX := NumGet(point, 0, "Int"), sample.ScreenY := NumGet(point, 4, "Int")
+    }
+    ; Only the desktop fixture waits for composition; production painting
+    ; remains synchronous and contains no artificial delays.
+    Loop 40
+    {
+        screen := DllCall("user32\GetDC", "Ptr", 0, "Ptr")
+        if !screen
+            return false
+        matches := true
+        try
+        {
+            for sample in samples
+                if DllCall("gdi32\GetPixel", "Ptr", screen, "Int", sample.ScreenX, "Int", sample.ScreenY, "UInt") != sample.Color
+                    matches := false
+        }
+        finally DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", screen)
+        if matches
+            return true
+        Sleep(25)
+    }
+    return false
 }
 
 ; Use the actual parent controls and field helpers rather than hardcoded
@@ -8005,7 +8058,27 @@ CheckNativeListV2ModalClose(owner, spec, view)
         DllCall("EnableWindow", "Ptr", owner.Hwnd, "Int", 0)
         popup.NativePromptHeight := editor.Height
         popup.NativePromptBackground.Move(, , , editor.Height - 4)
-        ShowGoldNativePrompt(popup)
+        ; Use the real gold prompt backdrop, not only an isolated memory DC.
+        ; Overflow both lists without mutating the caller's view data.
+        editor.Lists := [editor.Lists[1].Clone(), editor.Lists[2].Clone()]
+        for index, items in editor.Lists
+            Loop 18
+                items.Push({Id: index * 100 + A_Index, Kind: "fixed", Name: "", Value: "", Numeric: ""})
+        scale := Min(GetOwnedMenuScale(), GetOwnedMenuFitScale(popup.NativePromptBackdrop,
+            popup.NativePromptWidth, popup.NativePromptHeight))
+        ScaleOwnedMenuContent(popup, scale)
+        NativeListV2SetItemHeights(editor)
+        NativeListV2RefreshAll(editor)
+        ShowGoldNativePrompt(popup, scale)
+        for bar in editor.ScrollBars
+        {
+            if bar.Page.MaxOffset <= 1 || !NativeListScrollVisibleProbe(bar)
+                throw Error("Gold prompt scrollbar is not visible on the desktop.")
+            bar.Page.Offset := bar.Page.MaxOffset
+            NativeListScrollApply(bar)
+            if !NativeListScrollVisibleProbe(bar)
+                throw Error("Gold prompt scrollbar did not repaint at the final offset.")
+        }
         popupHwnd := popup.Hwnd, backdropHwnd := popup.NativePromptBackdrop.Hwnd
         CloseNativeMacroListEditor(parent)
         return !IsObject(parent.ListEditor)
