@@ -209,8 +209,7 @@ StartOfficialCatalogWorker(mode, entry := 0, item := 0)
     {
         helper := A_ScriptDir "\scripts\extension-catalog.ps1"
         powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
-        command := '"' powershell '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' helper
-            '" -Mode ' mode ' -Destination "' folder '"'
+        command := '"' powershell '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' helper '" -Mode ' mode ' -Destination "' folder '"'
         if IsObject(entry)
             command .= ' -Id "' entry.Id '" -Version "' entry.Version '" -Sha256 "' entry.Sha256 '"'
         Run(command, , "Hide", &pid)
