@@ -21,6 +21,7 @@ StartLauncher()
     ; Restore any saved client override before the launch controls are available.
     RecoverCustomClientOverrides()
     RecoverExpansionImports()
+    RecoverOfficialExtensionUpdates()
 
     BuildLauncherWindow()
     RegisterLauncherEventHandlers()

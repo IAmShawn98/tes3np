@@ -1033,13 +1033,15 @@ ShowResetAppDataActions(*)
 
 CanResetLauncherAppData(showMessage := true)
 {
-    global ExpansionRecoveryPending, MacroImport
+    global ExpansionRecoveryPending, MacroImport, OfficialExtensionCatalog
     if PatchInProgress()
         message := "Finish the current Expansion Pack operation before resetting launcher data."
     else if ExpansionRecoveryPending
         message := "An interrupted Expansion Pack import still needs its backups. Close any TES3MP/OpenMW clients and restart TES3NP to retry recovery before resetting launcher data."
-    else if IsObject(MacroImport)
-        message := "Finish the current macro import before resetting launcher data."
+    else if IsObject(MacroImport) || IsObject(OfficialExtensionCatalog.Job)
+        message := "Finish the current extension operation before resetting launcher data."
+    else if OfficialExtensionCatalog.RecoveryPending
+        message := "An interrupted extension update still needs its backup. Restart TES3NP to retry recovery before resetting launcher data."
     else
         return true
     if showMessage

@@ -82,6 +82,7 @@ BuildMacroBookPanel()
         "x525 y224 w355 h30 Hidden BackgroundTrans c241408", "")
     MacroBookControls.Push(CharacterPage.MacroPreviousPage, CharacterPage.MacroPageLabel,
         CharacterPage.MacroNextPage, MacroImportButton, CharacterPage.MacroUpdateButton, MacroStatus)
+    BuildOfficialCatalogControls(CharacterPage)
     LoadMacroPackages()
     ShowMacroBookPanel()
 }
@@ -94,6 +95,7 @@ ShowMacroBookPanel()
         return
     MacroNameEdit.EditingItem := 0
     MacroNameEdit.ErrorText := ""
+    ResetOfficialCatalogTab(CharacterPage)
     for control in MacroBookControls
         if control != MacroList && control != CharacterPage.MacroUpdateButton
             control.Visible := true
@@ -105,7 +107,8 @@ ShowMacroBookPanel()
 
 HideMacroBookPanel()
 {
-    global MacroBookControls, MacroNameEdit
+    global MacroBookControls, MacroNameEdit, CharacterPage
+    HideOfficialCatalogControls(CharacterPage)
     if IsObject(MacroNameEdit)
     {
         MacroNameEdit.EditingItem := 0
@@ -123,6 +126,8 @@ MacroProcessRunning(item)
 
 MacroItemDisplayState(item)
 {
+    if OfficialExtensionRecoveryBlocked(item.Folder)
+        return {Text: "Update recovery needed", Error: true}
     if item.Kind = "App" && !ValidMacroApplication(item)
         return {Text: "Application missing", Error: true}
     if item.Kind != "App" && !ValidMacroEntry(item.Folder, item.Entry)
@@ -222,7 +227,7 @@ GetMacroUploadMetrics()
         }
     }
     hasUpdate := IsObject(CharacterPage) && CharacterPage.HasOwnProp("MacroUpdateButton")
-        && HasMacroSourceChanges()
+        && (HasMacroSourceChanges() || HasOfficialExtensionUpdates())
     updateWidth := 150, updateHeight := 29, stackUpdate := false
     if hasUpdate
     {
@@ -276,6 +281,9 @@ ReflowPopulatedMacroBook()
     copyHeight := Max(BookS(48), MeasureAccessibleWrappedText(
         explanation, explanation.Text, Max(1, BookS(355) - BookS(4))) + BookS(4))
     offset := Max(0, copyY + Ceil(copyHeight / scale) + 10 - 140)
+    tabBottom := PositionOfficialCatalogTabs(CharacterPage, copyY, copyHeight)
+    if tabBottom
+        offset := Max(offset, tabBottom - 140)
     statusH := 17, nameH := 22, actionH := 24, saveW := 49, pencilW := 21
     deleteW := 26, runW := 111, stopW := 112, folderW := 112, maxNameW := 104
     statusLaneW := 64, errorLaneW := 128
@@ -447,6 +455,9 @@ ReflowEmptyMacroBook()
     copyHeightLogical := Ceil(copyHeight / scale)
     emptyHeightLogical := Ceil(emptyHeight / scale)
     noticeY := Max(150, copyY + copyHeightLogical + 15)
+    tabBottom := PositionOfficialCatalogTabs(CharacterPage, copyY, copyHeight)
+    if tabBottom
+        noticeY := Max(noticeY, tabBottom)
     uploadY := Max(188, noticeY + emptyHeightLogical + 10)
     ; Reserve room for existing upload-progress copy below Upload, even
     ; when this particular refresh has no visible error.
@@ -478,6 +489,11 @@ RefreshMacroBookRows()
     ; continues. Its geometry must not be replaced by a hidden macro stack.
     if !shown
         return
+    if CharacterPage.HasOwnProp("ExtensionBrowseActive") && CharacterPage.ExtensionBrowseActive
+    {
+        RefreshOfficialCatalogView()
+        return
+    }
     selectedIndex := MacroList.GetNext()
     busy := IsObject(MacroImport)
     populatedOffset := count ? ReflowPopulatedMacroBook() : 0
@@ -526,9 +542,12 @@ RefreshMacroBookRows()
         runCaption := IsObject(panelLink) ? "Open" : "Run"
         if itemRow.Run.Text != runCaption
             SetPaintedLabelText(itemRow.Run, runCaption)
-        canRun := !missing && (!running || IsObject(panelLink)) && !busy
+        recoveryBlocked := OfficialExtensionRecoveryBlocked(item.Folder)
+        canRun := !missing && (!running || IsObject(panelLink)) && !busy && !recoveryBlocked
         canStop := !!running
-        canRemove := !running && !busy
+        canRemove := !running && !busy && !recoveryBlocked
+        if itemRow.Rename.Enabled != (!busy && !recoveryBlocked)
+            itemRow.Rename.Enabled := !busy && !recoveryBlocked
         canFolder := !busy && MacroOpenFolderPath(item, MacroRoot) != ""
         if itemRow.Run.Enabled != canRun
             itemRow.Run.Enabled := canRun
@@ -668,12 +687,16 @@ RefreshMacroNameRow(row, name, editing)
 
 EditMacroBookRow(position, *)
 {
-    global MacroPage, MacroScrollOffset, MacroItems, MacroNameEdit
+    global MacroPage, MacroScrollOffset, MacroItems, MacroNameEdit, MacroImport
+    if IsObject(MacroImport)
+        return
     plan := GetMacroPagePlan(MacroItems.Length, GetMacroVisibleSlots(), MacroScrollOffset)
     if position < 1 || position > plan.Count
         return
     index := plan.Offset + position
     item := MacroItems[index]
+    if OfficialExtensionRecoveryBlocked(item.Folder)
+        return
     if IsObject(MacroNameEdit.EditingItem) && MacroNameEdit.EditingItem = item
     {
         SaveMacroName()
@@ -892,6 +915,7 @@ ChangeMacroBookPage(delta, *)
 
 CloseMacroPage(*)
 {
+    CloseOfficialCatalog()
     SetTimer(RefreshMacroProcesses, 0)
 }
 
@@ -901,6 +925,7 @@ LoadMacroPackages()
     global MacroRoot, MacroItems, MacroList, MacroScrollOffset
     MacroScrollOffset := 0
     DirCreate(MacroRoot)
+    RecoverOfficialExtensionUpdates()
     ; Transfer process handles when the character book is rebuilt.
     tracked := Map()
     tracked.CaseSense := "Off"
@@ -929,6 +954,7 @@ LoadMacroPackages()
         handle := tracked.Has(folder) ? tracked.Delete(folder) : 0
         item := {Folder: folder, Entry: entry, Name: name, Description: description,
             Kind: kind, Target: target, ProcessHandle: handle}
+        item.Official := ReadOfficialPackageIdentity(folder)
         MacroItems.Push(item)
         RefreshMacroSourceChange(item, true)
         MacroList.Add(, name, kind = "App" && !ValidMacroApplication(item) ? "Missing"
@@ -1101,7 +1127,8 @@ UpdateInstalledMacros(*)
     {
         if !item.HasOwnProp("SourceChanged") || !item.SourceChanged
             continue
-        if MacroProcessRunning(item)
+        if MacroProcessRunning(item) || OfficialExtensionRecoveryBlocked(item.Folder)
+            || (item.HasOwnProp("Launching") && item.Launching)
             || (IsObject(MacroNameEdit.EditingItem) && MacroNameEdit.EditingItem = item)
         {
             blocked += 1
@@ -1143,6 +1170,7 @@ UpdateInstalledMacros(*)
     RefreshMacroButtons()
     if blocked
         MsgBox("Updated " updated " extension(s). " blocked " could not be updated. Stop running extensions, finish renaming, or correct invalid package files and try again.", "Update Extensions")
+    QueueOfficialExtensionUpdates()
 }
 
 RefreshMacroButtons(*)
@@ -1265,12 +1293,15 @@ CheckMacroImport()
             detail := FileExist(pending.Folder "\.import-error") ? SubStr(FileRead(pending.Folder "\.import-error", "UTF-8"), 1, 200) : "ZIP extraction helper did not complete. Check that scripts/import-macro.ps1 is present and PowerShell can run."
             throw Error(detail)
         }
-        FinishMacroImport(pending)
+        if pending.HasOwnProp("OfficialEntry")
+            FinishOfficialPackageImport(pending)
+        else
+            FinishMacroImport(pending)
     }
     catch Error as err
     {
         if workerClosed
-            DeleteLauncherStagingTree(pending.Folder)
+            CleanupMacroImportStage(pending)
         detail := SanitizeDiagnosticText(err.Message)
         if detail = ""
             detail := "The extension ZIP could not be imported."
@@ -1282,6 +1313,7 @@ CheckMacroImport()
         MacroImport := 0
         MacroImportButton.Enabled := true
         RefreshMacroButtons()
+        ContinueOfficialExtensionUpdates()
     }
 }
 
@@ -1334,6 +1366,7 @@ AddImportedMacro(folder, name, description, entry, kind := "Macro", target := ""
             row := MacroList.Add(, name, "Ready", kind = "App" ? "App" : "Macro")
             item := {Folder: folder, Entry: entry, Name: name, Description: description,
                 Kind: kind, Target: target, ProcessHandle: 0}
+            item.Official := ReadOfficialPackageIdentity(folder)
             MacroItems.Push(item)
             RefreshMacroSourceChange(item, true)
             MacroList.Modify(row, "Select Focus")
@@ -1434,6 +1467,8 @@ RunSelectedMacro(*)
     if !row || row > MacroItems.Length || IsObject(MacroImport)
         return
     macro := MacroItems[row]
+    if OfficialExtensionRecoveryBlocked(macro.Folder)
+        return
     if MacroProcessRunning(macro)
     {
         link := NativeMacroPanelLink(macro)
@@ -1456,8 +1491,11 @@ RunSelectedMacro(*)
     }
     if MsgBox("Run " macro.Name "? This tool executes code on your computer. Only run files you trust.", "Run Extension", 0x124) != "Yes"
         return
+    if IsObject(MacroImport) || OfficialExtensionRecoveryBlocked(macro.Folder)
+        return
     sessionAware := false
     launching := true
+    macro.Launching := true
     try
     {
         if macro.Kind = "App"
@@ -1533,7 +1571,11 @@ RunSelectedMacro(*)
             : "Could not run this tool. Check its installation.",
             "Run Extension", "Icon!")
     }
-    finally launching := false
+    finally
+    {
+        macro.Launching := false
+        launching := false
+    }
 }
 
 
@@ -1577,14 +1619,19 @@ RefreshMacroProcesses()
 
 RemoveSelectedMacro(*)
 {
-    global MacroPage, MacroItems, MacroList, MacroScrollOffset, MacroNameEdit
+    global MacroPage, MacroItems, MacroList, MacroScrollOffset, MacroNameEdit, MacroImport
+    if IsObject(MacroImport)
+        return
     row := MacroList.GetNext()
     if !row || row > MacroItems.Length
         return
     macro := MacroItems[row]
-    if MacroProcessRunning(macro)
+    if MacroProcessRunning(macro) || OfficialExtensionRecoveryBlocked(macro.Folder)
+        || (macro.HasOwnProp("Launching") && macro.Launching)
         return
     if MsgBox("Remove " macro.Name " from Extensions? This deletes its installed package, but does not uninstall linked applications.", "Remove Extension", 0x124) != "Yes"
+        return
+    if IsObject(MacroImport) || MacroProcessRunning(macro) || OfficialExtensionRecoveryBlocked(macro.Folder)
         return
     try
         DirDelete(macro.Folder, true)
@@ -1613,6 +1660,7 @@ RemoveSelectedMacro(*)
 CleanupMacros()
 {
     global MacroImport, MacroItems
+    CleanupOfficialCatalog()
     SetTimer(CheckMacroImport, 0)
     SetTimer(RefreshMacroProcesses, 0)
     CloseNativeMacroPanel()
@@ -1620,7 +1668,7 @@ CleanupMacros()
     {
         try
             if StopMacroImportWorker(MacroImport)
-                DeleteLauncherStagingTree(MacroImport.Folder)
+                CleanupMacroImportStage(MacroImport)
         MacroImport := 0
     }
     ; Macro scripts remain launcher-owned; linked apps should remain running

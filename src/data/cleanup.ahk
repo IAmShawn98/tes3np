@@ -2,7 +2,7 @@
 
 CleanupStaleLauncherData()
 {
-    global AppDataDirectory, BundledResourceRoot, MacroRoot, MacroImport, PatchJob
+    global AppDataDirectory, BundledResourceRoot, MacroRoot, MacroImport, PatchJob, OfficialExtensionCatalog
     global LauncherDataResetting, Client, DataFile
     global ExpansionAutoDownloadActive, ExpansionAutoInstallLocked, MorrowindPromptGui
     global ExpansionRecoveryRunning, ExpansionRecoveryPending
@@ -85,6 +85,8 @@ CleanupStaleLauncherData()
         {
             if !IsMacroImportFolderName(A_LoopFileName)
                 || (IsObject(MacroImport) && MacroImport.Folder = A_LoopFileFullPath)
+                || (IsObject(OfficialExtensionCatalog.Job) && OfficialExtensionCatalog.Job.Folder = A_LoopFileFullPath)
+                || FileExist(A_LoopFileFullPath "\.tes3np-update-journal.ini")
                 continue
             if IsOldLauncherFile(A_LoopFileFullPath, 1)
                 DeleteLauncherStagingTree(A_LoopFileFullPath)

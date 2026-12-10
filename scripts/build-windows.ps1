@@ -201,6 +201,9 @@ try {
     Step 'Testing installed-only Expansion Pack toggle in a disposable game directory'
     & (Join-Path $PSScriptRoot 'test-expansion-toggle.ps1')
     if ($LASTEXITCODE -ne 0) { throw 'Installed Expansion Pack toggle fixture failed. Previous build artifacts were not removed.' }
+    Step 'Testing official extension catalog, package integrity and manual import ownership'
+    & (Join-Path $PSScriptRoot 'test-extension-catalog.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'Extension catalog fixture failed. Previous build artifacts were not removed.' }
     Step 'Checking native Windows Expansion Pack picker COM interfaces (no dialog shown)'
     $powershell51 = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
     & $powershell51 -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'select-expansion-package.ps1') -SmokeTest
@@ -470,6 +473,7 @@ try {
     # #Warn issues such as an undeclared AHK built-in can fail Ahk2Exe
     # without a useful error line in its compiler transcript.
     $launcherCheckNames = @{
+        240 = 'Official extension catalog and transaction'
         241 = 'Macro panel text validation'
         242 = 'Native macro panel protocol'
         243 = 'Native macro status and feedback spacing'
@@ -696,6 +700,14 @@ RunLauncherChecks(A_Args)
         }
     }
     Step 'Verified both extracted Expansion Pack helpers and source SHA-256 hashes'
+    foreach ($helperName in @('import-macro.ps1', 'extension-catalog.ps1')) {
+        $sourceHelper = Join-Path $projectRoot ('scripts\' + $helperName)
+        $extractedHelper = Join-Path $resourceRoot ('scripts\' + $helperName)
+        if (!(Test-Path -LiteralPath $extractedHelper -PathType Leaf) -or (GetTes3npSha256 $extractedHelper) -ine (GetTes3npSha256 $sourceHelper)) {
+            throw "Bundled extension helper missing or different: $helperName"
+        }
+    }
+    Step 'Verified extracted extension helpers and source SHA-256 hashes'
     # Check the optional race icons that the launcher actually uses.
     $speciesFolder = Join-Path $projectRoot 'assets\icons\species'
     if (Test-Path -LiteralPath $speciesFolder -PathType Container) {

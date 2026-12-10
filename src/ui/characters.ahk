@@ -333,6 +333,7 @@ OpenCharacterPage(*)
             ReleaseNativePresentation(CharacterPage.BookBackdrop, backdropStage)
         }
         RefreshMacroProcesses()
+        OpenOfficialCatalog()
         if MacroItems.Length
             SetTimer(RefreshMacroProcesses, 1000)
         return
@@ -459,6 +460,7 @@ OpenCharacterPage(*)
             SetPageCompositorCloak(CharacterPage, false)
         ReleaseNativePresentation(CharacterPage.BookBackdrop, backdropStage)
     }
+    OpenOfficialCatalog()
     if MacroItems.Length
         SetTimer(RefreshMacroProcesses, 1000)
 }

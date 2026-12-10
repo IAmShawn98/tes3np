@@ -1,0 +1,983 @@
+; Official packages use the same Book and import lifecycle as local uploads.
+global OfficialExtensionCatalog := {Entries: [], Loaded: false, Error: "", Job: 0,
+    LastAttempt: 0, Open: false, Queue: [], RecoveryPending: false, BlockedFolders: Map()}
+
+OfficialVersionValid(value)
+{
+    return RegExMatch(value, "\A(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}\z")
+}
+
+OfficialVersionNewer(current, offered)
+{
+    if !OfficialVersionValid(current) || !OfficialVersionValid(offered)
+        return false
+    a := StrSplit(current, "."), b := StrSplit(offered, ".")
+    Loop 3
+        if Integer(a[A_Index]) != Integer(b[A_Index])
+            return Integer(b[A_Index]) > Integer(a[A_Index])
+    return false
+}
+
+OfficialExtensionCompatible(entry)
+{
+    global AppConfig
+    try
+    {
+        current := ParseTes3npVersion(AppConfig.Version)
+        required := ParseTes3npVersion(entry.MinimumLauncher)
+        for index, number in current.Feature
+            if number != required.Feature[index]
+                return number > required.Feature[index]
+        channels := Map("alpha", 1, "beta", 2, "live", 3)
+        if current.Channel != required.Channel
+            return channels[current.Channel] > channels[required.Channel]
+        return current.Hotfix >= required.Hotfix
+    }
+    catch
+        return false
+}
+
+OfficialExtensionIdValid(value)
+{
+    return RegExMatch(value, "\A[a-z][a-z0-9-]{0,47}\z")
+}
+
+OfficialExtensionFileValid(value)
+{
+    return RegExMatch(value, "\A[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\z")
+        && SubStr(value, -1) != "."
+        && !RegExMatch(value, "i)\A(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)")
+        && !RegExMatch(value, "i)\A(settings\.ini|trainers\.ini|trainers-v1\.txt)\z")
+}
+
+ReadOfficialFileInventory(path, prefix, count)
+{
+    if !RegExMatch(count, "\A[1-9][0-9]{0,2}\z") || Integer(count) > 500
+        throw Error("Invalid extension file inventory.")
+    files := [], seen := Map(), total := 0
+    seen.CaseSense := "Off"
+    Loop Integer(count)
+    {
+        section := prefix A_Index
+        leaf := IniRead(path, section, "path", "")
+        bytes := IniRead(path, section, "bytes", "")
+        sha := IniRead(path, section, "sha256", "")
+        if !OfficialExtensionFileValid(leaf) || seen.Has(leaf)
+            || !RegExMatch(bytes, "\A(0|[1-9][0-9]{0,7})\z") || Integer(bytes) > 26214400
+            || !RegExMatch(sha, "\A[0-9a-f]{64}\z")
+            throw Error("Invalid extension file metadata.")
+        total += Integer(bytes)
+        if total > 52428800
+            throw Error("Extension file inventory is too large.")
+        seen[leaf] := true
+        files.Push({Path: leaf, Bytes: Integer(bytes), Sha256: sha})
+    }
+    if !seen.Has("macro.ini")
+        throw Error("Missing extension manifest.")
+    return files
+}
+
+ReadOfficialExtensionIndex(path)
+{
+    if !FileExist(path) || InStr(FileExist(path), "L") || FileGetSize(path) > 4194304
+        throw Error("Missing catalog.")
+    count := IniRead(path, "Catalog", "Count", "")
+    if !RegExMatch(count, "\A(0|[1-9][0-9]{0,2})\z") || Integer(count) > 200
+        throw Error("Invalid catalog count.")
+    entries := [], seen := Map()
+    Loop Integer(count)
+    {
+        section := "Extension" A_Index
+        id := IniRead(path, section, "id", "")
+        version := IniRead(path, section, "version", "")
+        name := IniRead(path, section, "name", "")
+        description := IniRead(path, section, "description", "")
+        minimum := IniRead(path, section, "minimumLauncher", "")
+        sha := IniRead(path, section, "sha256", "")
+        bytes := IniRead(path, section, "bytes", "")
+        relative := IniRead(path, section, "path", "")
+        if !OfficialExtensionIdValid(id) || seen.Has(id) || !OfficialVersionValid(version)
+            || !NativeMacroPanelText(name, 100) || name = ""
+            || !NativeMacroPanelText(description, 280) || description = ""
+            || IniRead(path, section, "type", "") != "Macro"
+            || IniRead(path, section, "protocol", "") != "1"
+            || !RegExMatch(sha, "\A[0-9a-f]{64}\z")
+            || !RegExMatch(bytes, "\A[1-9][0-9]{0,7}\z") || Integer(bytes) > 26214400
+            || relative != "packages/" id "/" version "/" id ".zip"
+            throw Error("Invalid catalog entry.")
+        ParseTes3npVersion(minimum)
+        files := ReadOfficialFileInventory(path, section "File", IniRead(path, section, "FileCount", ""))
+        entries.Push({Id: id, Name: name, Description: description, Version: version,
+            MinimumLauncher: minimum, Sha256: sha, Bytes: Integer(bytes), Files: files})
+        seen[id] := true
+    }
+    return entries
+}
+
+ReadOfficialPackageIdentity(folder)
+{
+    metadata := folder "\.tes3np-package.ini"
+    try
+    {
+        if !IsPlainLauncherFolder(folder) || !FileExist(metadata)
+            || InStr(FileExist(metadata), "L") || FileGetSize(metadata) > 262144
+            return 0
+        if IniRead(metadata, "Official", "Origin", "") != "CatalogV1"
+            || IniRead(metadata, "Macro", "Kind", "Macro") != "Macro"
+            return 0
+        id := IniRead(metadata, "Official", "Id", "")
+        version := IniRead(metadata, "Official", "Version", "")
+        sha := IniRead(metadata, "Official", "Sha256", "")
+        if !OfficialExtensionIdValid(id) || !OfficialVersionValid(version)
+            || !RegExMatch(sha, "\A[0-9a-f]{64}\z")
+            return 0
+        files := ReadOfficialFileInventory(metadata, "OfficialFile", IniRead(metadata, "Official", "FileCount", ""))
+        return {Id: id, Version: version, Sha256: sha, Files: files}
+    }
+    catch
+        return 0
+}
+
+OfficialPackageMatches(folder, identity)
+{
+    if !IsObject(identity) || !IsPlainLauncherFolder(folder)
+        return false
+    try
+    {
+        for file in identity.Files
+        {
+            path := folder "\" file.Path
+            attributes := FileExist(path)
+            if attributes = "" || InStr(attributes, "L") || InStr(attributes, "D")
+                || FileGetSize(path) != file.Bytes || SHA256File(path) != file.Sha256
+                return false
+        }
+        return true
+    }
+    catch
+        return false
+}
+
+FindOfficialExtension(id)
+{
+    global MacroItems
+    found := 0
+    for item in MacroItems
+        if item.HasOwnProp("Official") && IsObject(item.Official) && item.Official.Id = id
+        {
+            if IsObject(found)
+                return -1 ; ambiguous registration is never updated or installed again
+            found := item
+        }
+    return found
+}
+
+FindOfficialCatalogEntry(id)
+{
+    global OfficialExtensionCatalog
+    for entry in OfficialExtensionCatalog.Entries
+        if entry.Id = id
+            return entry
+    return 0
+}
+
+HasOfficialExtensionUpdates()
+{
+    global OfficialExtensionCatalog, MacroItems
+    if !OfficialExtensionCatalog.Loaded || OfficialExtensionCatalog.RecoveryPending
+        return false
+    for item in MacroItems
+        if item.HasOwnProp("Official") && IsObject(item.Official)
+        {
+            entry := FindOfficialCatalogEntry(item.Official.Id)
+            if IsObject(entry) && OfficialExtensionCompatible(entry)
+                && OfficialVersionNewer(item.Official.Version, entry.Version)
+                && IsObject(FindOfficialExtension(entry.Id))
+                return true
+        }
+    return false
+}
+
+StartOfficialCatalogWorker(mode, entry := 0, item := 0)
+{
+    global MacroRoot
+    if !IsPlainLauncherFolder(MacroRoot)
+        throw Error("Extension folder unavailable.")
+    folder := MacroRoot "\import-" FormatTime(, "yyyyMMddHHmmss") "-" NewLauncherFileId()
+    DirCreate(folder)
+    try
+    {
+        helper := A_ScriptDir "\scripts\extension-catalog.ps1"
+        powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
+        command := '"' powershell '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' helper
+            '" -Mode ' mode ' -Destination "' folder '"'
+        if IsObject(entry)
+            command .= ' -Id "' entry.Id '" -Version "' entry.Version '" -Sha256 "' entry.Sha256 '"'
+        Run(command, , "Hide", &pid)
+        handle := DllCall("OpenProcess", "UInt", 0x100001, "Int", 0, "UInt", pid, "Ptr")
+        return {PID: pid, ProcessHandle: handle, Folder: folder, Started: A_TickCount,
+            OfficialEntry: entry, OfficialTarget: item}
+    }
+    catch
+    {
+        DeleteLauncherStagingTree(folder)
+        throw
+    }
+}
+
+OpenOfficialCatalog()
+{
+    global OfficialExtensionCatalog
+    ; All existing native regression switches stay offline.
+    if A_Args.Length && RegExMatch(A_Args[1], "^--check")
+        return
+    OfficialExtensionCatalog.Open := true
+    RequestOfficialCatalogRefresh()
+    SetTimer(RequestOfficialCatalogRefresh, 60000)
+}
+
+CloseOfficialCatalog()
+{
+    global OfficialExtensionCatalog
+    OfficialExtensionCatalog.Open := false
+    SetTimer(RequestOfficialCatalogRefresh, 0)
+}
+
+RequestOfficialCatalogRefresh(force := false)
+{
+    global OfficialExtensionCatalog
+    state := OfficialExtensionCatalog
+    if !state.Open || IsObject(state.Job)
+        return
+    if !force && state.LastAttempt && A_TickCount - state.LastAttempt < (state.Loaded ? 300000 : 60000)
+        return
+    state.LastAttempt := A_TickCount
+    state.Error := ""
+    try
+    {
+        state.Job := StartOfficialCatalogWorker("Catalog")
+        SetTimer(CheckOfficialCatalogWorker, 200)
+    }
+    catch
+        state.Error := "Could not load official extensions."
+    RefreshMacroButtons()
+}
+
+CheckOfficialCatalogWorker()
+{
+    global OfficialExtensionCatalog
+    state := OfficialExtensionCatalog
+    if !IsObject(state.Job)
+        return
+    pending := state.Job
+    running := pending.ProcessHandle ? MacroProcessRunning(pending) : ProcessExist(pending.PID)
+    if running && A_TickCount - pending.Started < 120000
+        return
+    SetTimer(CheckOfficialCatalogWorker, 0)
+    closed := false
+    try
+    {
+        closed := StopMacroImportWorker(pending)
+        if running || !closed || !FileExist(pending.Folder "\.import-success")
+            || FileExist(pending.Folder "\.import-error")
+            throw Error("Catalog unavailable.")
+        state.Entries := ReadOfficialExtensionIndex(pending.Folder "\catalog.ini")
+        state.Loaded := true
+        state.Error := ""
+    }
+    catch
+        state.Error := state.Loaded ? "Catalog refresh failed; showing the last loaded catalog."
+            : "Could not load official extensions. Please try again later."
+    finally
+    {
+        if closed
+            DeleteLauncherStagingTree(pending.Folder)
+        state.Job := 0
+        if state.Open
+            RefreshMacroButtons()
+    }
+}
+
+CleanupOfficialCatalog()
+{
+    global OfficialExtensionCatalog
+    CloseOfficialCatalog()
+    SetTimer(CheckOfficialCatalogWorker, 0)
+    if IsObject(OfficialExtensionCatalog.Job)
+    {
+        pending := OfficialExtensionCatalog.Job
+        try
+            if StopMacroImportWorker(pending)
+                DeleteLauncherStagingTree(pending.Folder)
+        OfficialExtensionCatalog.Job := 0
+    }
+    OfficialExtensionCatalog.Queue := []
+}
+
+BuildOfficialCatalogControls(page)
+{
+    global LauncherMorrowindFont
+    page.ExtensionBrowseActive := false
+    page.ExtensionTabs := [
+        AddStyledButton(page, 525, 144, 175, 29, "Installed Extensions", SwitchOfficialCatalogTab.Bind(false)),
+        AddStyledButton(page, 705, 144, 175, 29, "Browse Extensions", SwitchOfficialCatalogTab.Bind(true))]
+    SetAccessibleTextFont(page, "s11 Norm c382314", LauncherMorrowindFont)
+    search := AddThemedEdit(page, "x525 y185 w355 h28 Limit100 -Multi")
+    search.OnEvent("Change", OfficialCatalogSearchChanged)
+    DllCall("SendMessageW", "Ptr", search.Hwnd, "UInt", 0x1501, "Ptr", 1, "WStr", "Search extensions...")
+    SetAccessibleTextFont(page, "s17 Norm c241408", LauncherMorrowindFont)
+    name := page.Add("Text", "x525 y225 w355 h30 BackgroundTrans +Wrap", "")
+    SetAccessibleTextFont(page, "s11 Norm c241408", LauncherMorrowindFont)
+    description := page.Add("Text", "x525 y260 w355 h65 BackgroundTrans +Wrap", "")
+    install := AddStyledButton(page, 525, 337, 130, 29, "Install", InstallSelectedOfficialExtension)
+    previous := AddStyledButton(page, 525, 400, 105, 30, "Previous", ChangeOfficialCatalogPage.Bind(-1))
+    next := AddStyledButton(page, 775, 400, 105, 30, "Next", ChangeOfficialCatalogPage.Bind(1))
+    SetAccessibleTextFont(page, "s12 Norm c241408", LauncherMorrowindFont)
+    caption := page.Add("Text", "x632 y400 w141 h30 Center BackgroundTrans", "")
+    SetAccessibleTextFont(page, "s9 Norm c241408", LauncherMorrowindFont)
+    feedback := page.Add("Text", "x525 y443 w355 h38 BackgroundTrans +Wrap", "")
+    page.CatalogView := {Search: search, Name: name, Description: description, Install: install,
+        Previous: previous, Next: next, Page: caption, Feedback: feedback, Offset: 0, Selected: 0}
+    page.CatalogControls := [search, name, description, install, previous, next, caption, feedback]
+    for control in page.CatalogControls
+        control.Visible := false
+}
+
+SetOfficialCatalogTabs(page, browse)
+{
+    global ButtonFaces
+    if !page.HasOwnProp("ExtensionTabs")
+        return
+    for index, button in page.ExtensionTabs
+    {
+        checked := index = (browse ? 2 : 1)
+        face := ButtonFaces[button.Hwnd]
+        if !face.HasOwnProp("MacroSelected") || face.MacroSelected != checked
+        {
+            face.MacroSelected := checked
+            DllCall("InvalidateRect", "Ptr", button.Hwnd, "Ptr", 0, "Int", 0)
+        }
+        button.Visible := true
+    }
+}
+
+HideOfficialCatalogControls(page)
+{
+    if !IsObject(page) || !page.HasOwnProp("ExtensionTabs")
+        return
+    for control in page.ExtensionTabs
+        control.Visible := false
+    for control in page.CatalogControls
+        control.Visible := false
+}
+
+ResetOfficialCatalogTab(page)
+{
+    if !page.HasOwnProp("ExtensionTabs")
+        return
+    page.ExtensionBrowseActive := false
+    page.CatalogView.Offset := 0
+    for control in page.CatalogControls
+        control.Visible := false
+    SetOfficialCatalogTabs(page, false)
+}
+
+PositionOfficialCatalogTabs(page, copyY, copyHeight)
+{
+    if !page.HasOwnProp("ExtensionTabs")
+        return 0
+    y := copyY + Ceil(copyHeight / GetCharacterBookScale()) + 10
+    first := BookActionMetrics(page.ExtensionTabs[1], "Installed Extensions", 175, 29)
+    second := BookActionMetrics(page.ExtensionTabs[2], "Browse Extensions", 175, 29)
+    if first.Width + second.Width + 5 <= 355
+    {
+        height := Max(first.Height, second.Height)
+        MoveMeasuredBookAction(page.ExtensionTabs[1], 525, y, 175, height)
+        MoveMeasuredBookAction(page.ExtensionTabs[2], 705, y, 175, height)
+        return y + height + 12
+    }
+    ; The approved normal view is side-by-side. Preserve legibility at
+    ; unusually large text sizes rather than clipping either caption.
+    MoveMeasuredBookAction(page.ExtensionTabs[1], 525, y, 355, first.Height)
+    y += first.Height + 5
+    MoveMeasuredBookAction(page.ExtensionTabs[2], 525, y, 355, second.Height)
+    return y + second.Height + 12
+}
+
+SwitchOfficialCatalogTab(browse, *)
+{
+    global CharacterPage, MacroBookControls, MacroList, MacroNameEdit, OfficialExtensionCatalog
+    if !IsObject(CharacterPage) || !CharacterPage.HasOwnProp("ExtensionTabs")
+        || CharacterPage.ExtensionBrowseActive = browse
+        return
+    if IsObject(MacroNameEdit.EditingItem)
+        return
+    BeginInterfaceUpdate(CharacterPage)
+    try
+    {
+        CharacterPage.ExtensionBrowseActive := browse
+        SetOfficialCatalogTabs(CharacterPage, browse)
+        if browse
+        {
+            for index, control in MacroBookControls
+                if index > 2
+                    control.Visible := false
+            MacroNameEdit.Visible := false
+            CharacterPage.CatalogView.Offset := 0
+            RefreshOfficialCatalogView()
+        }
+        else
+        {
+            for control in CharacterPage.CatalogControls
+                control.Visible := false
+            for index, control in MacroBookControls
+                if control != MacroList && control != CharacterPage.MacroUpdateButton
+                    control.Visible := true
+            MacroList.Visible := false
+            RefreshMacroButtons()
+        }
+    }
+    finally EndInterfaceUpdate()
+    if browse
+        RequestOfficialCatalogRefresh(!OfficialExtensionCatalog.Loaded && !IsObject(OfficialExtensionCatalog.Job))
+}
+
+OfficialCatalogSearchChanged(*)
+{
+    global CharacterPage
+    if IsObject(CharacterPage) && CharacterPage.HasOwnProp("CatalogView")
+    {
+        CharacterPage.CatalogView.Offset := 0
+        RefreshOfficialCatalogView()
+    }
+}
+
+FilterOfficialCatalog(entries, query)
+{
+    matches := [], words := StrSplit(Trim(RegExReplace(StrLower(query), "\s+", " ")), " ")
+    for entry in entries
+    {
+        haystack := StrLower(entry.Name " " entry.Description " macro " entry.Id)
+        matched := true
+        for word in words
+            if word != "" && !InStr(haystack, word)
+            {
+                matched := false
+                break
+            }
+        if matched
+            matches.Push(entry)
+    }
+    return matches
+}
+
+ChangeOfficialCatalogPage(delta, *)
+{
+    global CharacterPage
+    if !IsObject(CharacterPage) || !CharacterPage.HasOwnProp("CatalogView")
+        return
+    CharacterPage.CatalogView.Offset := Max(0, CharacterPage.CatalogView.Offset + delta)
+    RefreshOfficialCatalogView()
+}
+
+RefreshOfficialCatalogView()
+{
+    global CharacterPage, MacroBookControls, OfficialExtensionCatalog, MacroImport, LaunchSettingsHeading
+    if !IsObject(CharacterPage) || !CharacterPage.HasOwnProp("CatalogView")
+        || !CharacterPage.ExtensionBrowseActive || LaunchSettingsHeading.Visible
+        return
+    page := CharacterPage, view := page.CatalogView, state := OfficialExtensionCatalog
+    explanation := MacroBookControls[2]
+    copyY := BookHeadingCopyY(MacroBookControls[1], 525, 355, 32, 87)
+    scale := GetCharacterBookScale()
+    copyHeight := Max(BookS(48), MeasureAccessibleWrappedText(explanation, explanation.Text, BookS(351)) + BookS(4))
+    MoveMacroTextIfChanged(explanation, BookS(525), BookS(copyY), BookS(355), copyHeight)
+    y := PositionOfficialCatalogTabs(page, copyY, copyHeight)
+    searchExtent := MeasureAccessibleSingleLineText(view.Search, "Search extensions...")
+    searchH := Max(28, Ceil((searchExtent.Height + BookS(8)) / scale))
+    MoveMacroTextIfChanged(view.Search, BookS(525), BookS(y), BookS(355), BookS(searchH))
+    y += searchH + 15
+    results := FilterOfficialCatalog(state.Entries, view.Search.Value)
+    view.Offset := Min(view.Offset, Max(0, results.Length - 1))
+    entry := results.Length ? results[view.Offset + 1] : 0
+    view.Selected := entry
+    if IsObject(entry)
+    {
+        if view.Name.Text != entry.Name
+            view.Name.Text := entry.Name
+        if view.Description.Text != entry.Description
+            view.Description.Text := entry.Description
+        nameH := Max(30, Ceil((MeasureAccessibleWrappedText(view.Name, entry.Name, BookS(351)) + BookS(4)) / scale))
+        copyH := Max(20, Ceil((MeasureAccessibleWrappedText(view.Description, entry.Description, BookS(351)) + BookS(4)) / scale))
+        MoveMacroTextIfChanged(view.Name, BookS(525), BookS(y), BookS(355), BookS(nameH))
+        y += nameH + 3
+        MoveMacroTextIfChanged(view.Description, BookS(525), BookS(y), BookS(355), BookS(copyH))
+        y += copyH + 10
+        installed := FindOfficialExtension(entry.Id)
+        caption := installed ? "Installed" : OfficialExtensionCompatible(entry) ? "Install" : "Incompatible"
+        if view.Install.Text != caption
+            SetPaintedLabelText(view.Install, caption)
+        metric := BookActionMetrics(view.Install, caption, 130, 29)
+        MoveMeasuredBookAction(view.Install, 525, y, Min(355, metric.Width), metric.Height)
+        view.Install.Enabled := !installed && OfficialExtensionCompatible(entry)
+            && !IsObject(MacroImport) && !state.RecoveryPending
+        y += metric.Height + 10
+    }
+    nav := results.Length > 1
+    if nav
+    {
+        metric := BookActionMetrics(view.Previous, "Previous", 105, 30)
+        height := Max(metric.Height, BookActionMetrics(view.Next, "Next", 105, 30).Height)
+        MoveMeasuredBookAction(view.Previous, 525, y, 105, height)
+        MoveMeasuredBookAction(view.Next, 775, y, 105, height)
+        MoveMacroTextIfChanged(view.Page, BookS(632), BookS(y), BookS(141), BookS(height))
+        pageText := "Page " (view.Offset + 1) " of " results.Length
+        if view.Page.Text != pageText
+            view.Page.Text := pageText
+        view.Previous.Enabled := view.Offset > 0
+        view.Next.Enabled := view.Offset + 1 < results.Length
+        y += height + 8
+    }
+    message := IsObject(MacroImport) && MacroImport.HasOwnProp("OfficialEntry") ? "Downloading and checking extension package..."
+        : state.Error != "" ? state.Error
+        : !state.Loaded ? "Loading official extensions..."
+        : !results.Length ? "No extensions found." : ""
+    if state.RecoveryPending
+        message := "An interrupted extension update requires recovery before another installation."
+    if view.Feedback.Text != message
+        view.Feedback.Text := message
+    feedbackH := Max(30, Ceil((MeasureAccessibleWrappedText(view.Feedback, message, BookS(351)) + BookS(4)) / scale))
+    MoveMacroTextIfChanged(view.Feedback, BookS(525), BookS(y), BookS(355), BookS(feedbackH))
+    ; Do not expose clipped controls when the measured layout cannot fit.
+    if !SetCharacterBookLayoutExtra("Macros", Max(0, y + feedbackH - 490))
+    {
+        for control in page.CatalogControls
+            control.Visible := false
+        view.Selected := 0
+        view.Feedback.Text := "The extension list does not fit at this interface size."
+        bottom := PositionOfficialCatalogTabs(page, copyY, copyHeight)
+        MoveMacroTextIfChanged(view.Feedback, BookS(525), BookS(bottom), BookS(355),
+            Max(BookS(30), MeasureAccessibleWrappedText(view.Feedback, view.Feedback.Text, BookS(351)) + BookS(4)))
+        view.Feedback.Visible := true
+        return
+    }
+    view.Search.Visible := true
+    for control in [view.Name, view.Description, view.Install]
+        control.Visible := IsObject(entry)
+    for control in [view.Previous, view.Next, view.Page]
+        control.Visible := nav
+    view.Feedback.Visible := message != ""
+}
+
+InstallSelectedOfficialExtension(*)
+{
+    global CharacterPage
+    if !IsObject(CharacterPage) || !CharacterPage.HasOwnProp("CatalogView")
+        return
+    entry := CharacterPage.CatalogView.Selected
+    if IsObject(entry)
+        StartOfficialPackageImport(entry)
+}
+
+StartOfficialPackageImport(entry, target := 0)
+{
+    global MacroImport, MacroStatus, MacroImportButton, OfficialExtensionCatalog, MacroNameEdit
+    if IsObject(MacroImport) || OfficialExtensionCatalog.RecoveryPending || !OfficialExtensionCompatible(entry)
+        return false
+    found := FindOfficialExtension(entry.Id)
+    if IsObject(target)
+    {
+        if !IsObject(found) || found != target || MacroProcessRunning(target)
+            || (target.HasOwnProp("Launching") && target.Launching)
+            || IsObject(MacroNameEdit.EditingItem)
+            || !OfficialVersionNewer(target.Official.Version, entry.Version)
+            || !OfficialPackageMatches(target.Folder, target.Official)
+            return false
+    }
+    else if found
+        return false
+    try
+    {
+        MacroImport := StartOfficialCatalogWorker("Download", entry, target)
+        SetTimer(CheckMacroImport, 200)
+        MacroImportButton.Enabled := false
+        MacroStatus.Text := "Downloading and checking extension package..."
+        RefreshMacroButtons()
+        return true
+    }
+    catch
+    {
+        MacroStatus.Text := "Import failed: Could not start extension download."
+        RefreshMacroButtons()
+        return false
+    }
+}
+
+QueueOfficialExtensionUpdates()
+{
+    global MacroItems, OfficialExtensionCatalog
+    state := OfficialExtensionCatalog
+    state.Queue := []
+    if state.RecoveryPending || !state.Loaded
+        return
+    for item in MacroItems
+        if item.HasOwnProp("Official") && IsObject(item.Official)
+        {
+            entry := FindOfficialCatalogEntry(item.Official.Id)
+            if IsObject(entry) && OfficialExtensionCompatible(entry)
+                && OfficialVersionNewer(item.Official.Version, entry.Version)
+                state.Queue.Push({Entry: entry, Target: item})
+        }
+    ContinueOfficialExtensionUpdates()
+}
+
+ContinueOfficialExtensionUpdates()
+{
+    global OfficialExtensionCatalog, MacroImport
+    state := OfficialExtensionCatalog
+    blocked := 0
+    while !IsObject(MacroImport) && state.Queue.Length
+    {
+        job := state.Queue.RemoveAt(1)
+        if StartOfficialPackageImport(job.Entry, job.Target)
+            break
+        blocked += 1
+    }
+    if blocked
+        MsgBox(blocked " official extension update(s) could not start. Stop running extensions and keep their original package files unchanged before updating.", "Update Extensions")
+}
+
+WriteOfficialPackageRegistration(folder, entry, name, script)
+{
+    path := folder "\.tes3np-package.ini"
+    IniWrite(Chr(34) name Chr(34), path, "Macro", "Name")
+    IniWrite(entry.Description, path, "Macro", "Description")
+    IniWrite(script, path, "Macro", "Entry")
+    IniWrite("Macro", path, "Macro", "Kind")
+    IniWrite("CatalogV1", path, "Official", "Origin")
+    IniWrite(entry.Id, path, "Official", "Id")
+    IniWrite(entry.Version, path, "Official", "Version")
+    IniWrite(entry.Sha256, path, "Official", "Sha256")
+    IniWrite(entry.Files.Length, path, "Official", "FileCount")
+    for index, file in entry.Files
+    {
+        section := "OfficialFile" index
+        IniWrite(file.Path, path, section, "path")
+        IniWrite(file.Bytes, path, section, "bytes")
+        IniWrite(file.Sha256, path, section, "sha256")
+    }
+    identity := ReadOfficialPackageIdentity(folder)
+    snapshot := MacroSourceSnapshot(folder)
+    if !IsObject(identity) || identity.Id != entry.Id || identity.Version != entry.Version
+        || identity.Sha256 != entry.Sha256 || !OfficialPackageMatches(folder, identity)
+        || !IsObject(snapshot) || !SaveMacroSourceSnapshot(folder, snapshot)
+        throw Error("Could not register verified extension.")
+}
+
+; Copy only non-distributed files. Never overwrite extras that collide with
+; the new package, and never follow a reparse point. Original stays intact
+; until the replacement directory has been fully prepared and verified.
+CopyOfficialExtensionExtras(source, destination, oldFiles, &visited, &bytes, depth := 0)
+{
+    if depth > 16 || !IsPlainLauncherFolder(source) || !IsPlainLauncherFolder(destination)
+        throw Error("Unsupported extension data layout.")
+    Loop Files source "\*", "FD"
+    {
+        leaf := A_LoopFileName
+        visited += 1
+        if visited > 4000 || InStr(A_LoopFileAttrib, "L")
+            throw Error("Unsupported extension data layout.")
+        if !depth && (oldFiles.Has(leaf) || RegExMatch(leaf, "i)\A\.tes3np-(package\.ini|source-state\.(txt|tmp))\z"))
+            continue
+        from := A_LoopFileFullPath, to := destination "\" leaf
+        if FileExist(to) || DirExist(to)
+            throw Error("Extension update would overwrite a locally managed file.")
+        if InStr(A_LoopFileAttrib, "D")
+        {
+            DirCreate(to)
+            CopyOfficialExtensionExtras(from, to, oldFiles, &visited, &bytes, depth + 1)
+        }
+        else
+        {
+            bytes += A_LoopFileSize
+            if bytes > 52428800
+                throw Error("Extension local data exceeds the safe update limit.")
+            digest := SHA256File(from)
+            FileCopy(from, to)
+            if !RegExMatch(digest, "\A[0-9a-f]{64}\z") || SHA256File(to) != digest
+                || SHA256File(from) != digest
+                throw Error("Extension data changed during update.")
+        }
+    }
+}
+
+OfficialExtensionExtrasSnapshot(folder, identity)
+{
+    known := Map(), known.CaseSense := "Off"
+    for file in identity.Files
+        known[file.Path] := true
+    records := "", visited := 0, bytes := 0
+    CollectOfficialExtensionExtras(folder, "", known, &records, &visited, &bytes)
+    return Sort(records, "C")
+}
+
+CollectOfficialExtensionExtras(folder, relative, known, &records, &visited, &bytes, depth := 0)
+{
+    if depth > 16 || !IsPlainLauncherFolder(folder)
+        throw Error("Unsupported extension data layout.")
+    Loop Files folder "\*", "FD"
+    {
+        visited += 1
+        if visited > 4000 || InStr(A_LoopFileAttrib, "L")
+            throw Error("Unsupported extension data layout.")
+        leaf := A_LoopFileName
+        if !depth && (known.Has(leaf) || RegExMatch(leaf, "i)\A\.tes3np-(package\.ini|source-state\.(txt|tmp))\z"))
+            continue
+        name := relative = "" ? leaf : relative "\" leaf
+        if InStr(A_LoopFileAttrib, "D")
+        {
+            records .= "D|" name Chr(10)
+            CollectOfficialExtensionExtras(A_LoopFileFullPath, name, known, &records, &visited, &bytes, depth + 1)
+        }
+        else
+        {
+            bytes += A_LoopFileSize
+            if bytes > 52428800
+                throw Error("Extension local data exceeds the safe update limit.")
+            hash := SHA256File(A_LoopFileFullPath)
+            if !RegExMatch(hash, "\A[0-9a-f]{64}\z")
+                throw Error("Could not verify extension data.")
+            records .= "F|" name "|" A_LoopFileSize "|" hash Chr(10)
+        }
+    }
+}
+
+OfficialUpdateTargetLeaf(folder)
+{
+    global MacroRoot
+    SplitPath(folder, &leaf, &parent)
+    if StrLower(parent) != StrLower(MacroRoot)
+        || !RegExMatch(leaf, "\Apackage-\d{14}-(\d+|[0-9a-f]{32})\z")
+        return ""
+    return leaf
+}
+
+; A prepared journal protects the old folder from generic staging cleanup.
+; On interruption, a verified new target is complete; if no target exists,
+; restore the original folder. Never delete an ambiguous target or backup.
+RecoverOfficialExtensionStage(stage)
+{
+    global MacroRoot
+    journal := stage "\.tes3np-update-journal.ini"
+    if !FileExist(journal)
+    {
+        DeleteLauncherStagingTree(stage)
+        return true
+    }
+    try
+    {
+        if !IsPlainLauncherFolder(stage) || InStr(FileExist(journal), "L") || FileGetSize(journal) > 8192
+            return false
+        leaf := IniRead(journal, "Update", "Target", "")
+        id := IniRead(journal, "Update", "Id", "")
+        oldVersion := IniRead(journal, "Update", "OldVersion", "")
+        newVersion := IniRead(journal, "Update", "NewVersion", "")
+        newSha := IniRead(journal, "Update", "NewSha", "")
+        if !OfficialExtensionIdValid(id) || !OfficialVersionValid(oldVersion)
+            || !OfficialVersionNewer(oldVersion, newVersion)
+            || !RegExMatch(newSha, "\A[0-9a-f]{64}\z")
+            || !RegExMatch(leaf, "\Apackage-\d{14}-(\d+|[0-9a-f]{32})\z")
+            return false
+        target := MacroRoot "\" leaf, backup := stage "\backup"
+        committed := IniRead(journal, "Update", "Committed", "") = "1"
+        old := ReadOfficialPackageIdentity(backup)
+        if DirExist(backup) && (!IsPlainLauncherFolder(backup)
+            || (!committed && (!IsObject(old) || old.Id != id || old.Version != oldVersion
+            || !OfficialPackageMatches(backup, old))))
+            return false
+        if !FileExist(target) && !DirExist(target)
+        {
+            if committed || !IsObject(old)
+                return false
+            DirMove(backup, target)
+        }
+        else
+        {
+            active := ReadOfficialPackageIdentity(target)
+            if !IsObject(active) || active.Id != id || !OfficialPackageMatches(target, active)
+                return false
+            if DirExist(backup)
+            {
+                if active.Version != newVersion || active.Sha256 != newSha
+                    return false
+                if !committed
+                {
+                    if OfficialExtensionExtrasSnapshot(backup, old) != OfficialExtensionExtrasSnapshot(target, active)
+                        return false
+                    ; Persist completion before deleting any old data, so an
+                    ; interrupted backup cleanup can finish without old hashes.
+                    IniWrite("1", journal, "Update", "Committed")
+                    if IniRead(journal, "Update", "Committed", "") != "1"
+                        return false
+                }
+            }
+            else if active.Version != oldVersion && (active.Version != newVersion || active.Sha256 != newSha)
+                return false
+        }
+        ; Remove backup only after verifying the live target or restoring it.
+        ; If cleanup is incomplete, keep the journal for the next recovery.
+        if DirExist(backup)
+            DeleteLauncherStagingTree(backup)
+        if DirExist(backup)
+            return false
+        DeleteLauncherStagingTree(stage)
+        return !DirExist(stage)
+    }
+    catch
+        return false
+}
+
+RecoverOfficialExtensionUpdates()
+{
+    global MacroRoot, OfficialExtensionCatalog, MacroImport
+    state := OfficialExtensionCatalog
+    state.RecoveryPending := false
+    state.BlockedFolders := Map()
+    state.BlockedFolders.CaseSense := "Off"
+    if !IsPlainLauncherFolder(MacroRoot)
+        return
+    Loop Files MacroRoot "\import-*", "D"
+    {
+        if !IsMacroImportFolderName(A_LoopFileName)
+            || !FileExist(A_LoopFileFullPath "\.tes3np-update-journal.ini")
+            || (IsObject(MacroImport) && MacroImport.Folder = A_LoopFileFullPath)
+            continue
+        if !RecoverOfficialExtensionStage(A_LoopFileFullPath)
+            MarkOfficialRecoveryPending(A_LoopFileFullPath)
+    }
+}
+
+MarkOfficialRecoveryPending(stage)
+{
+    global OfficialExtensionCatalog, MacroRoot
+    OfficialExtensionCatalog.RecoveryPending := true
+    try
+    {
+        journal := stage "\.tes3np-update-journal.ini"
+        if !IsPlainLauncherFolder(stage) || InStr(FileExist(journal), "L")
+            return
+        leaf := IniRead(journal, "Update", "Target", "")
+        if RegExMatch(leaf, "\Apackage-\d{14}-(\d+|[0-9a-f]{32})\z")
+            OfficialExtensionCatalog.BlockedFolders[MacroRoot "\" leaf] := true
+    }
+}
+
+OfficialExtensionRecoveryBlocked(folder)
+{
+    global OfficialExtensionCatalog
+    return OfficialExtensionCatalog.BlockedFolders.Has(folder)
+}
+
+CleanupMacroImportStage(pending)
+{
+    global OfficialExtensionCatalog
+    if FileExist(pending.Folder "\.tes3np-update-journal.ini")
+    {
+        if !RecoverOfficialExtensionStage(pending.Folder)
+            MarkOfficialRecoveryPending(pending.Folder)
+    }
+    else
+        DeleteLauncherStagingTree(pending.Folder)
+}
+
+CommitOfficialExtensionUpdate(pending, entry, script)
+{
+    global MacroList, MacroItems, OfficialExtensionCatalog
+    target := pending.OfficialTarget
+    if !IsObject(target) || MacroProcessRunning(target) || (target.HasOwnProp("Launching") && target.Launching)
+        || FindOfficialExtension(entry.Id) != target
+        || !OfficialVersionNewer(target.Official.Version, entry.Version)
+        || !OfficialPackageMatches(target.Folder, target.Official)
+        throw Error("Installed extension changed or is running.")
+    leaf := OfficialUpdateTargetLeaf(target.Folder)
+    if leaf = ""
+        throw Error("Invalid installed extension folder.")
+    replacement := pending.Folder "\package"
+    oldFiles := Map(), oldFiles.CaseSense := "Off"
+    for file in target.Official.Files
+        oldFiles[file.Path] := true
+    visited := 0, bytes := 0
+    CopyOfficialExtensionExtras(target.Folder, replacement, oldFiles, &visited, &bytes)
+    WriteOfficialPackageRegistration(replacement, entry, target.Name, script)
+    journal := pending.Folder "\.tes3np-update-journal.ini"
+    previousCritical := Critical("On")
+    try
+    {
+        if MacroProcessRunning(target) || (target.HasOwnProp("Launching") && target.Launching)
+            || !OfficialPackageMatches(target.Folder, target.Official)
+            || OfficialExtensionExtrasSnapshot(target.Folder, target.Official) != OfficialExtensionExtrasSnapshot(replacement, entry)
+            throw Error("Installed extension changed before update.")
+        IniWrite(leaf, journal, "Update", "Target")
+        IniWrite(entry.Id, journal, "Update", "Id")
+        IniWrite(target.Official.Version, journal, "Update", "OldVersion")
+        IniWrite(entry.Version, journal, "Update", "NewVersion")
+        IniWrite(entry.Sha256, journal, "Update", "NewSha")
+        if IniRead(journal, "Update", "NewSha", "") != entry.Sha256
+            throw Error("Could not prepare update recovery.")
+        DirMove(target.Folder, pending.Folder "\backup")
+        DirMove(replacement, target.Folder)
+        if !RecoverOfficialExtensionStage(pending.Folder)
+        {
+            MarkOfficialRecoveryPending(pending.Folder)
+            throw Error("Extension update needs recovery; backup retained.")
+        }
+        active := ReadOfficialPackageIdentity(target.Folder)
+        if !IsObject(active) || active.Id != entry.Id || active.Version != entry.Version || active.Sha256 != entry.Sha256
+            throw Error("Updated extension registration is unavailable.")
+        target.Official := active
+        target.Entry := script, target.Description := entry.Description, target.SourceChanged := false
+        target.LastError := ""
+        for row, item in MacroItems
+            if item = target
+                MacroList.Modify(row, , item.Name, "Ready", MacroTypeLabel(item))
+    }
+    catch
+    {
+        if FileExist(journal) && !RecoverOfficialExtensionStage(pending.Folder)
+            MarkOfficialRecoveryPending(pending.Folder)
+        throw
+    }
+    finally Critical(previousCritical)
+}
+
+FinishOfficialPackageImport(pending)
+{
+    global MacroRoot
+    entries := ReadOfficialExtensionIndex(pending.Folder "\catalog.ini")
+    expected := pending.OfficialEntry
+    if entries.Length != 1
+        throw Error("Invalid downloaded extension metadata.")
+    entry := entries[1]
+    package := pending.Folder "\package"
+    if entry.Id != expected.Id || entry.Version != expected.Version || entry.Sha256 != expected.Sha256
+        || !OfficialExtensionCompatible(entry) || !OfficialPackageMatches(package, entry)
+        throw Error("Downloaded extension failed verification.")
+    manifest := package "\macro.ini"
+    script := IniRead(manifest, "Macro", "Entry", "")
+    if !ValidMacroEntry(package, script) || IniRead(manifest, "Macro", "Name", "") != entry.Name
+        || IniRead(manifest, "Macro", "Description", "") != entry.Description
+        || (IniRead(manifest, "Macro", "PanelProtocol", "") = "1" && !IsObject(ReadNativeMacroPanelSpec(package)))
+        throw Error("Invalid official extension manifest.")
+    if IsObject(pending.OfficialTarget)
+    {
+        CommitOfficialExtensionUpdate(pending, entry, script)
+        return
+    }
+    if FindOfficialExtension(entry.Id)
+        throw Error("Official extension is already installed.")
+    WriteOfficialPackageRegistration(package, entry, entry.Name, script)
+    destination := MacroRoot "\package-" FormatTime(, "yyyyMMddHHmmss") "-" NewLauncherFileId()
+    DirMove(package, destination)
+    DeleteLauncherStagingTree(pending.Folder)
+    AddImportedMacro(destination, entry.Name, entry.Description, script)
+}

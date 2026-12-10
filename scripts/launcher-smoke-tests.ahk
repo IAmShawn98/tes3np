@@ -647,6 +647,8 @@ CheckExpansionPackToggleState()
 
 CheckMacroRegressionFixtures()
 {
+    if !CheckOfficialExtensionCatalogContracts()
+        ExitApp(240)
     if !NativeMacroPanelText("Ready", 120)
         || NativeMacroPanelText("bad" Chr(10) "value", 120)
         || NativeMacroPanelText("too long", 4)
@@ -1126,6 +1128,7 @@ CheckOwnedMenuScaling()
         RunMenuSmokeCase("Character Book face reuse", () => CheckCharacterBookFaceReuse())
         RunMenuSmokeCase("Information card fit", () => CheckPlayTogetherInfoCardFit())
         RunMenuSmokeCase("Accessibility and measured layout", () => CheckInterfaceTextAccessibility())
+        RunMenuSmokeCase("Official extension catalog layout", () => CheckOfficialCatalogBookLayout())
         RunMenuSmokeCase("Parchment and feedback pixels", () => CheckLiveControlPresentation())
         RunMenuSmokeCase("Native panel change detection", () => CheckNativePanelPresentationChanges())
         RunMenuSmokeCase("Disposed update callbacks", () => CheckUpdateNoteCallbackLifetime())
@@ -8446,4 +8449,207 @@ CheckNativeMacroPanelLayouts()
         return false
     finally
         try DirDelete(folder, true)
+}
+
+CheckOfficialExtensionCatalogContracts()
+{
+    global MacroItems, MacroRoot, OfficialExtensionCatalog
+    root := A_Temp "\tes3np-extension-catalog-check-" NewLauncherFileId()
+    savedItems := MacroItems, savedRoot := MacroRoot, savedState := OfficialExtensionCatalog
+    try
+    {
+        if !OfficialVersionNewer("1.9.9", "1.10.0") || OfficialVersionNewer("1.0.0", "1.0.0")
+            || OfficialVersionNewer("2.0.0", "1.9.9") || OfficialVersionNewer("1.0.0", "01.0.1")
+            || OfficialExtensionIdValid("../example") || OfficialExtensionFileValid(".tes3np-package.ini")
+            || OfficialExtensionFileValid("settings.ini") || OfficialExtensionFileValid("CON.txt")
+            return false
+        DirCreate(root)
+        MacroRoot := root
+        OfficialExtensionCatalog := {Entries: [], Loaded: true, Error: "", Job: 0,
+            LastAttempt: 0, Open: false, Queue: [], RecoveryPending: false, BlockedFolders: Map()}
+        leaf := "package-20261210000000-" NewLauncherFileId()
+        target := root "\" leaf
+        manual := root "\manual"
+        DirCreate(target), DirCreate(manual)
+        FileAppend("old", target "\example.ahk", "UTF-8-RAW")
+        FileAppend("[Macro]" Chr(10) "Entry=example.ahk", target "\macro.ini", "UTF-8-RAW")
+        FileAppend("saved", target "\settings.ini", "UTF-8-RAW")
+        DirCreate(target "\data")
+        FileAppend("trainer", target "\data\saved.txt", "UTF-8-RAW")
+        files := []
+        for name in ["example.ahk", "macro.ini"]
+            files.Push({Path: name, Bytes: FileGetSize(target "\" name), Sha256: SHA256File(target "\" name)})
+        entry := {Id: "example", Name: "Example Trainer", Description: "Custom training actions.",
+            Version: "1.0.0", MinimumLauncher: "0.1.22-alpha", Sha256: Format("{:064x}", 1), Files: files}
+        newer := entry.Clone(), newer.Version := "1.0.1", newer.Sha256 := Format("{:064x}", 2)
+        IniWrite("Example Trainer", manual "\.tes3np-package.ini", "Macro", "Name")
+        IniWrite("example", manual "\macro.ini", "Official", "Id")
+        if IsObject(ReadOfficialPackageIdentity(manual))
+            return false
+        WriteOfficialPackageRegistration(target, entry, "Renamed Trainer", "example.ahk")
+        identity := ReadOfficialPackageIdentity(target)
+        if !IsObject(identity) || identity.Id != entry.Id || !OfficialPackageMatches(target, identity)
+            || IniRead(target "\.tes3np-package.ini", "Macro", "Name", "") != "Renamed Trainer"
+            return false
+        MacroItems := [{Name: "Example Trainer", Folder: manual, Official: 0},
+            {Name: "Renamed Trainer", Folder: target, Official: identity}]
+        OfficialExtensionCatalog.Entries := [newer]
+        if FindOfficialExtension("example") != MacroItems[2] || !HasOfficialExtensionUpdates()
+            || FilterOfficialCatalog([entry], "trainer custom").Length != 1
+            || FilterOfficialCatalog([entry], "missing").Length
+            return false
+        MacroItems.Push(MacroItems[2].Clone())
+        if FindOfficialExtension("example") != -1 || HasOfficialExtensionUpdates()
+            return false
+        MacroItems.Pop()
+        ; Prepare a complete replacement while the old folder stays intact.
+        stage := root "\import-20261210000000-" NewLauncherFileId()
+        replacement := stage "\package"
+        DirCreate(replacement)
+        FileAppend("new", replacement "\example.ahk", "UTF-8-RAW")
+        FileCopy(target "\macro.ini", replacement "\macro.ini")
+        newer.Files := []
+        for name in ["example.ahk", "macro.ini"]
+            newer.Files.Push({Path: name, Bytes: FileGetSize(replacement "\" name), Sha256: SHA256File(replacement "\" name)})
+        known := Map("example.ahk", true, "macro.ini", true)
+        visited := 0, bytes := 0
+        CopyOfficialExtensionExtras(target, replacement, known, &visited, &bytes)
+        WriteOfficialPackageRegistration(replacement, newer, "Renamed Trainer", "example.ahk")
+        if OfficialExtensionExtrasSnapshot(target, identity) != OfficialExtensionExtrasSnapshot(replacement, newer)
+            || !OfficialPackageMatches(target, identity) || !OfficialPackageMatches(replacement, newer)
+            return false
+        ; Exercise interruption before the new directory has been moved.
+        journal := stage "\.tes3np-update-journal.ini"
+        IniWrite(leaf, journal, "Update", "Target")
+        IniWrite(entry.Id, journal, "Update", "Id")
+        IniWrite(entry.Version, journal, "Update", "OldVersion")
+        IniWrite(newer.Version, journal, "Update", "NewVersion")
+        IniWrite(newer.Sha256, journal, "Update", "NewSha")
+        DirMove(target, stage "\backup")
+        if !RecoverOfficialExtensionStage(stage) || DirExist(stage)
+            || !OfficialPackageMatches(target, identity) || FileRead(target "\settings.ini") != "saved"
+            return false
+        ; Complete swap with unchanged extras, then recover/finish cleanup.
+        stage := root "\import-20261210000001-" NewLauncherFileId()
+        replacement := stage "\package"
+        DirCreate(replacement)
+        FileAppend("new", replacement "\example.ahk", "UTF-8-RAW")
+        FileCopy(target "\macro.ini", replacement "\macro.ini")
+        visited := 0, bytes := 0
+        CopyOfficialExtensionExtras(target, replacement, known, &visited, &bytes)
+        WriteOfficialPackageRegistration(replacement, newer, "Renamed Trainer", "example.ahk")
+        journal := stage "\.tes3np-update-journal.ini"
+        IniWrite(leaf, journal, "Update", "Target")
+        IniWrite(entry.Id, journal, "Update", "Id")
+        IniWrite(entry.Version, journal, "Update", "OldVersion")
+        IniWrite(newer.Version, journal, "Update", "NewVersion")
+        IniWrite(newer.Sha256, journal, "Update", "NewSha")
+        DirMove(target, stage "\backup")
+        DirMove(replacement, target)
+        ; A changed user-data file must retain the old folder for recovery.
+        FileAppend("changed", target "\settings.ini", "UTF-8-RAW")
+        if RecoverOfficialExtensionStage(stage) || !DirExist(stage "\backup")
+            return false
+        FileDelete(target "\settings.ini")
+        FileAppend("saved", target "\settings.ini", "UTF-8-RAW")
+        if !RecoverOfficialExtensionStage(stage) || DirExist(stage)
+            || !OfficialPackageMatches(target, newer) || FileRead(target "\data\saved.txt") != "trainer"
+            return false
+        final := ReadOfficialPackageIdentity(target)
+        return IsObject(final) && final.Version = newer.Version
+            && IniRead(target "\.tes3np-package.ini", "Macro", "Name", "") = "Renamed Trainer"
+    }
+    catch
+        return false
+    finally
+    {
+        MacroItems := savedItems, MacroRoot := savedRoot, OfficialExtensionCatalog := savedState
+        try DirDelete(root, true)
+    }
+}
+
+CheckOfficialCatalogBookLayout()
+{
+    global CharacterPage, MacroBookControls, MacroItems, MacroImport, OfficialExtensionCatalog
+    global LaunchSettingsHeading, AccessibilityTextSize, LauncherMorrowindFont, LauncherGui, Profiles, ButtonPaint
+    savedPage := CharacterPage, savedControls := MacroBookControls, savedItems := MacroItems
+    savedImport := MacroImport, savedState := OfficialExtensionCatalog
+    savedEditor := IsSet(LaunchSettingsHeading) ? LaunchSettingsHeading : 0
+    savedMode := AccessibilityTextSize, savedOwner := LauncherGui, savedProfiles := Profiles
+    InitButtonPainter()
+    savedImage := ButtonPaint.BookExtended
+    ButtonPaint.BookExtended := 0
+    try
+    {
+        for mode in ["Normal", "Large", "Extra Large"]
+        {
+            AccessibilityTextSize := mode
+            owner := CreateAccessibleLayoutGui("-Caption -Border")
+            page := CreateAccessibleLayoutGui("-Caption -Border +Owner" owner.Hwnd)
+            try
+            {
+                LauncherGui := owner, CharacterPage := page, Profiles := []
+                MacroItems := [], MacroImport := 0
+                owner.Show("Hide x0 y0 w480 h360")
+                page.BookExtra := 0, page.BookCharacterExtra := 0, page.BookMacroExtra := 0
+                page.BookFaceArtworkRevision := 0
+                page.BookLayoutFixtureWorkArea := {Width: Round(2400 * A_ScreenDPI / 96), Height: Round(1500 * A_ScreenDPI / 96)}
+                page.BookBackground := page.Add("Picture", "x0 y0 w960 h650", GetBookSmokeArtworkPath())
+                SetAccessibleTextFont(page, "s19 Norm c241408", LauncherMorrowindFont)
+                heading := page.Add("Text", "x525 y45 w355 h32 Center BackgroundTrans", "Extensions")
+                SetAccessibleTextFont(page, "s11 Norm c241408", LauncherMorrowindFont)
+                copy := page.Add("Text", "x525 y87 w355 h48 +Wrap BackgroundTrans",
+                    "Extensions are small programs you can install to the launcher. These can be macros, mods, or launcher add-ons. Browse our list of pre-made extensions or even upload your own.")
+                LaunchSettingsHeading := page.Add("Text", "Hidden", "")
+                MacroBookControls := [heading, copy]
+                page.BookCloseButton := AddStyledButton(page, 795, 575, 90, 30, "Close", (*) => 0)
+                BuildOfficialCatalogControls(page)
+                entry := {Id: "example", Name: "Example Trainer", Description: "Create and run custom training routines with configurable actions, hotkeys, and timing, alongside automatic crash recovery and an in-game activity overlay.",
+                    Version: "1.0.0", MinimumLauncher: "0.1.22-alpha"}
+                OfficialExtensionCatalog := {Entries: [entry], Loaded: true, Error: "", Job: 0,
+                    LastAttempt: 0, Open: false, Queue: [], RecoveryPending: false, BlockedFolders: Map()}
+                page.ExtensionBrowseActive := true
+                SetOfficialCatalogTabs(page, true)
+                for scale in [1.0, 0.5, 1.0]
+                {
+                    ScaleOwnedMenuContent(page, scale)
+                    RefreshOfficialCatalogView()
+                    view := page.CatalogView
+                    copy.GetPos(, &copyY, , &copyH)
+                    page.ExtensionTabs[1].GetPos(, &tabY, , &tabH)
+                    page.ExtensionTabs[2].GetPos(, &secondY, , &secondH)
+                    view.Search.GetPos(, &searchY, , &searchH)
+                    view.Name.GetPos(, &nameY, , &nameH)
+                    view.Description.GetPos(, &descriptionY, &descriptionW, &descriptionH)
+                    view.Install.GetPos(, &installY, , &installH)
+                    page.BookCloseButton.GetPos(, &footerY)
+                    if tabY < copyY + copyH || searchY < Max(tabY + tabH, secondY + secondH)
+                        || nameY < searchY + searchH || descriptionY < nameY + nameH
+                        || installY < descriptionY + descriptionH || installY + installH >= footerY
+                        || descriptionH < MeasureAccessibleWrappedText(view.Description, entry.Description, descriptionW - BookS(4))
+                        || !IsObject(view.Selected) || view.Selected.Id != entry.Id
+                        throw Error("Official extension catalog controls overlapped or clipped.")
+                }
+                page.CatalogView.Search.Value := "missing"
+                OfficialCatalogSearchChanged()
+                if IsObject(page.CatalogView.Selected) || page.CatalogView.Install.Visible
+                    throw Error("Catalog filtering left a stale install target.")
+            }
+            finally
+            {
+                if ButtonPaint.BookExtended
+                    DllCall("gdiplus\GdipDisposeImage", "Ptr", ButtonPaint.BookExtended)
+                ButtonPaint.BookExtended := 0
+                DestroyScaledMenu(page)
+                owner.Destroy()
+            }
+        }
+    }
+    finally
+    {
+        CharacterPage := savedPage, MacroBookControls := savedControls, MacroItems := savedItems
+        MacroImport := savedImport, OfficialExtensionCatalog := savedState, LaunchSettingsHeading := savedEditor
+        AccessibilityTextSize := savedMode, LauncherGui := savedOwner, Profiles := savedProfiles
+        ButtonPaint.BookExtended := savedImage
+    }
 }
