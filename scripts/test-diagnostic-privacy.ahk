@@ -6,6 +6,7 @@ global DataFile := AppDataDirectory "\settings.ini"
 global Profiles := [{Name: "TestWizard", Password: "test-only-secret-123"}]
 global BundledResourceRoot := "", MacroRoot := AppDataDirectory "\macros"
 global MacroImport := 0, PatchJob := 0, LauncherDataResetting := false
+global OfficialExtensionCatalog := {Job: 0}
 global Client := {Enabled: false}, ExpansionAutoDownloadActive := false
 global ExpansionAutoInstallLocked := false, MorrowindPromptGui := 0
 global ExpansionRecoveryRunning := false, ExpansionRecoveryPending := false
