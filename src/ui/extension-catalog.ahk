@@ -321,9 +321,8 @@ BuildOfficialCatalogControls(page)
         AddStyledButton(page, 525, 144, 175, 29, "Installed Extensions", SwitchOfficialCatalogTab.Bind(false)),
         AddStyledButton(page, 705, 144, 175, 29, "Browse Extensions", SwitchOfficialCatalogTab.Bind(true))]
     SetAccessibleTextFont(page, "s11 Norm c382314", LauncherMorrowindFont)
-    searchFrame := page.Add("Picture", "x525 y185 w355 h28 Hidden +0x100 +0x04000000")
-    search := page.Add("Edit", "x562 y190 w312 h18 Hidden Limit100 -Multi BackgroundE2CEA2 c382314 -E0x200 -Border +0x04000000")
-    searchFrame.OnEvent("Click", (*) => search.Focus())
+    search := page.Add("Edit", "x525 y185 w355 h28 Hidden Limit100 -Multi BackgroundE2CEA2 c382314 -E0x200 -Border")
+    PrepareBookSearchEdit(page, search)
     search.OnEvent("Change", OfficialCatalogSearchChanged)
     DllCall("SendMessageW", "Ptr", search.Hwnd, "UInt", 0x1501, "Ptr", 1, "WStr", "Search extensions...")
     SetAccessibleTextFont(page, "s17 Norm c241408", LauncherMorrowindFont)
@@ -337,20 +336,16 @@ BuildOfficialCatalogControls(page)
     caption := page.Add("Text", "x632 y400 w141 h30 Center BackgroundTrans", "")
     SetAccessibleTextFont(page, "s12 Norm c241408", LauncherMorrowindFont)
     feedback := page.Add("Text", "x525 y443 w355 h38 BackgroundTrans +Wrap", "")
-    page.CatalogView := {Search: search, SearchFrame: searchFrame, Name: name, Description: description, Install: install,
+    page.CatalogView := {Search: search, Name: name, Description: description, Install: install,
         Previous: previous, Next: next, Page: caption, Feedback: feedback, Offset: 0, Selected: 0}
-    page.CatalogControls := [searchFrame, search, name, description, install, previous, next, caption, feedback]
+    page.CatalogControls := [search, name, description, install, previous, next, caption, feedback]
     for control in page.CatalogControls
         control.Visible := false
 }
 
-PositionOfficialCatalogSearch(view, y, height, textHeight)
+PositionOfficialCatalogSearch(view, y, height)
 {
-    frameH := BookS(height), editH := Min(frameH - Max(2, BookS(6)), textHeight + Max(2, BookS(3)))
-    editH := Max(1, editH)
-    MoveMacroTextIfChanged(view.SearchFrame, BookS(525), BookS(y), BookS(355), frameH)
-    MoveMacroTextIfChanged(view.Search, BookS(562), BookS(y) + (frameH - editH) // 2,
-        BookS(312), editH)
+    MoveMacroTextIfChanged(view.Search, BookS(525), BookS(y), BookS(355), BookS(height))
 }
 
 SetOfficialCatalogTabs(page, browse)
@@ -505,7 +500,7 @@ RefreshOfficialCatalogView()
     y := PositionOfficialCatalogTabs(page, copyY, copyHeight)
     searchExtent := MeasureAccessibleSingleLineText(view.Search, "Search extensions...")
     searchH := Max(28, Ceil((searchExtent.Height + BookS(8)) / scale))
-    PositionOfficialCatalogSearch(view, y, searchH, searchExtent.Height)
+    PositionOfficialCatalogSearch(view, y, searchH)
     y += searchH + 15
     results := FilterOfficialCatalog(state.Entries, view.Search.Value)
     view.Offset := Min(view.Offset, Max(0, results.Length - 1))
@@ -571,7 +566,11 @@ RefreshOfficialCatalogView()
         view.Feedback.Visible := true
         return
     }
-    ShowBookSearchFrame(page, view)
+    if !view.Search.Visible
+    {
+        view.Search.Visible := true
+        DllCall("RedrawWindow", "Ptr", view.Search.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x501)
+    }
     for control in [view.Name, view.Description, view.Install]
         control.Visible := IsObject(entry)
     for control in [view.Previous, view.Next, view.Page]

@@ -1326,94 +1326,109 @@ PaintNativeGoldCaption(hwnd, targetDC)
     }
 }
 
-; The native Picture owns the finished frame image. The independent native
-; Edit remains responsible for all input, selection and accessibility.
-ShowBookSearchFrame(page, view)
+; Reserve and paint the non-client area of the native single-line Edit.
+; No overlapping child window is needed for the border or search icon.
+PrepareBookSearchEdit(page, edit)
 {
-    frame := view.SearchFrame, edit := view.Search
-    rect := Buffer(16, 0)
-    if !DllCall("GetClientRect", "Ptr", frame.Hwnd, "Ptr", rect)
-        throw Error("Search frame is unavailable.")
-    width := NumGet(rect, 8, "Int"), height := NumGet(rect, 12, "Int")
-    bounds := BookPictureBounds(page, frame.Hwnd)
-    if !IsObject(bounds) || width < 4 || height < 4
-        throw Error("Search frame has invalid geometry.")
-    revision := page.HasOwnProp("BookFaceArtworkRevision") ? page.BookFaceArtworkRevision : 0
-    key := Format("{}|{}|{}|{}|{}|{}|{}", width, height, bounds.X, bounds.Y, bounds.Width, bounds.Height, revision)
-    changed := !view.HasOwnProp("SearchArtworkKey") || view.SearchArtworkKey != key
-    if changed
-    {
-        LoadBookSearchArtwork(page, frame, width, height)
-        view.SearchArtworkKey := key
-    }
-    if changed || !frame.Visible || !edit.Visible
-    {
-        ; Raise both together, with the edit above the native bitmap and
-        ; both above the Book Picture. Never change focus during reflow.
-        for control in [frame, edit]
-            DllCall("SetWindowPos", "Ptr", control.Hwnd, "Ptr", 0, "Int", 0, "Int", 0,
-                "Int", 0, "Int", 0, "UInt", 0x13)
-        frame.Visible := true
-        edit.Visible := true
-        DllCall("RedrawWindow", "Ptr", frame.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x101)
-        DllCall("RedrawWindow", "Ptr", edit.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x101)
-    }
+    global BookSearchEditCallback
+    InitButtonPainter()
+    if !IsSet(BookSearchEditCallback)
+        BookSearchEditCallback := CallbackCreate(BookSearchEditWindowProc, "Fast", 6)
+    if !DllCall("comctl32\SetWindowSubclass", "Ptr", edit.Hwnd, "Ptr", BookSearchEditCallback,
+        "UPtr", 1, "UPtr", page.Hwnd, "Int")
+        throw OSError()
+    ; SWP_FRAMECHANGED asks the native Edit to recalculate its client area.
+    if !DllCall("SetWindowPos", "Ptr", edit.Hwnd, "Ptr", 0, "Int", 0, "Int", 0,
+        "Int", 0, "Int", 0, "UInt", 0x37)
+        throw OSError()
 }
 
-LoadBookSearchArtwork(page, frame, width, height)
+BookSearchEditWindowProc(hwnd, message, wParam, lParam, subclassId, reference)
 {
-    InitButtonPainter()
-    target := DllCall("GetDC", "Ptr", frame.Hwnd, "Ptr")
-    if !target
-        throw Error("Could not allocate search artwork.")
-    dc := 0, bitmap := 0, previous := 0, image := 0
-    temporary := A_Temp "\tes3np-search-" NewLauncherFileId() ".png"
+    global BookSearchEditCallback
+    if message = 0x0082
+        DllCall("comctl32\RemoveWindowSubclass", "Ptr", hwnd, "Ptr", BookSearchEditCallback, "UPtr", 1)
+    if message = 0x0083 && lParam ; WM_NCCALCSIZE
+    {
+        DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", message,
+            "Ptr", wParam, "Ptr", lParam, "Ptr")
+        left := NumGet(lParam, 0, "Int"), top := NumGet(lParam, 4, "Int")
+        right := NumGet(lParam, 8, "Int"), bottom := NumGet(lParam, 12, "Int")
+        scale := (right - left) / 355
+        padding := Max(2, Round(4 * scale))
+        NumPut("Int", Min(right - 1, left + Max(1, Round(37 * scale))), lParam, 0)
+        NumPut("Int", Min(bottom - 1, top + padding), lParam, 4)
+        NumPut("Int", Max(NumGet(lParam, 0, "Int") + 1, right - Max(2, Round(6 * scale))), lParam, 8)
+        NumPut("Int", Max(NumGet(lParam, 4, "Int") + 1, bottom - padding), lParam, 12)
+        return 0
+    }
+    if message = 0x0085 ; WM_NCPAINT
+    {
+        PaintBookSearchEditBorder(hwnd, reference)
+        return 0
+    }
+    if message = 0x00A1 && wParam = 18 ; WM_NCLBUTTONDOWN, HTBORDER
+    {
+        DllCall("SetFocus", "Ptr", hwnd)
+        return 0
+    }
+    result := DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", message,
+        "Ptr", wParam, "Ptr", lParam, "Ptr")
+    if message = 0x0084 && result >= 0 && result != 1
+        return 18
+    if message = 0x000F || message = 0x0086
+        PaintBookSearchEditBorder(hwnd, reference)
+    return result
+}
+
+BookSearchEditGeometry(hwnd)
+{
+    windowRect := Buffer(16, 0), clientRect := Buffer(16, 0), origin := Buffer(8, 0)
+    if !DllCall("GetWindowRect", "Ptr", hwnd, "Ptr", windowRect)
+        || !DllCall("GetClientRect", "Ptr", hwnd, "Ptr", clientRect)
+        || !DllCall("ClientToScreen", "Ptr", hwnd, "Ptr", origin)
+        return 0
+    x := NumGet(windowRect, 0, "Int"), y := NumGet(windowRect, 4, "Int")
+    left := NumGet(origin, 0, "Int") - x, top := NumGet(origin, 4, "Int") - y
+    return {X: x, Y: y, Width: NumGet(windowRect, 8, "Int") - x, Height: NumGet(windowRect, 12, "Int") - y,
+        Left: left, Top: top, Right: left + NumGet(clientRect, 8, "Int"), Bottom: top + NumGet(clientRect, 12, "Int")}
+}
+
+PaintBookSearchEditBorder(hwnd, ownerHwnd)
+{
+    if !DllCall("IsWindowVisible", "Ptr", hwnd)
+        return
+    geometry := BookSearchEditGeometry(hwnd)
+    if !IsObject(geometry) || geometry.Left <= 0 || geometry.Top <= 0
+        return
+    dc := DllCall("GetWindowDC", "Ptr", hwnd, "Ptr")
+    if !dc
+        return
+    saved := DllCall("gdi32\SaveDC", "Ptr", dc, "Int")
     try
     {
-        dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", target, "Ptr")
-        if !dc
-            throw Error("Could not allocate search artwork context.")
-        bitmap := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", target, "Int", width, "Int", height, "Ptr")
-        if !bitmap
-            throw Error("Could not allocate search artwork bitmap.")
-        previous := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
-        if !previous || previous = -1 || !PaintBookSearchFrame(frame.Hwnd, dc, page.Hwnd)
-            throw Error("Could not render search artwork.")
-        DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
-        previous := 0
-        if DllCall("gdiplus\GdipCreateBitmapFromHBITMAP", "Ptr", bitmap, "Ptr", 0, "Ptr*", &image)
-            throw Error("Could not convert search artwork.")
-        encoder := Buffer(16, 0)
-        if DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", encoder)
-            || DllCall("gdiplus\GdipSaveImageToFile", "Ptr", image, "WStr", temporary, "Ptr", encoder)
-            throw Error("Could not encode search artwork.")
-        frame.Value := temporary
-        if !DllCall("SendMessageW", "Ptr", frame.Hwnd, "UInt", 0x0173, "Ptr", 0, "Ptr", 0, "Ptr")
-            throw Error("Native search artwork was not installed.")
+        if !saved
+            return
+        ; Preserve the native Edit's text, selection, cue banner and caret.
+        DllCall("gdi32\ExcludeClipRect", "Ptr", dc, "Int", geometry.Left, "Int", geometry.Top,
+            "Int", geometry.Right, "Int", geometry.Bottom)
+        PaintBookSearchFrame(hwnd, dc, ownerHwnd)
     }
     finally
     {
-        if image
-            DllCall("gdiplus\GdipDisposeImage", "Ptr", image)
-        if previous && previous != -1
-            DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
-        if bitmap
-            DllCall("gdi32\DeleteObject", "Ptr", bitmap)
-        if dc
-            DllCall("gdi32\DeleteDC", "Ptr", dc)
-        DllCall("ReleaseDC", "Ptr", frame.Hwnd, "Ptr", target)
-        if FileExist(temporary)
-            try FileDelete(temporary)
+        if saved
+            DllCall("gdi32\RestoreDC", "Ptr", dc, "Int", saved)
+        DllCall("ReleaseDC", "Ptr", hwnd, "Ptr", dc)
     }
 }
 
 PaintBookSearchFrame(hwnd, target, ownerHwnd)
 {
     global ButtonPaint
-    rect := Buffer(16, 0)
-    if !target || !DllCall("GetClientRect", "Ptr", hwnd, "Ptr", rect)
-        return
-    width := NumGet(rect, 8, "Int"), height := NumGet(rect, 12, "Int")
+    geometry := BookSearchEditGeometry(hwnd)
+    if !target || !IsObject(geometry)
+        return false
+    width := geometry.Width, height := geometry.Height
     if width < 4 || height < 4
         return
     dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", target, "Ptr")
@@ -1430,6 +1445,13 @@ PaintBookSearchFrame(hwnd, target, ownerHwnd)
             return
         page := GuiFromHwnd(ownerHwnd)
         bounds := IsObject(page) ? BookPictureBounds(page, hwnd) : 0
+        if IsObject(bounds)
+        {
+            ; BookPictureBounds maps the client origin. The frame extends
+            ; into the non-client area, so restore its outer origin.
+            bounds.X -= geometry.Left
+            bounds.Y -= geometry.Top
+        }
         copied := CopyNativeBookPictureSlice(bounds, dc, width, height)
         if DllCall("gdiplus\GdipCreateFromHDC", "Ptr", dc, "Ptr*", &graphics)
             return

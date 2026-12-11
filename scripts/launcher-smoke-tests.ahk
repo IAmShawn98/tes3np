@@ -8618,14 +8618,14 @@ CheckOfficialCatalogBookLayout()
                     copy.GetPos(, &copyY, , &copyH)
                     page.ExtensionTabs[1].GetPos(, &tabY, , &tabH)
                     page.ExtensionTabs[2].GetPos(, &secondY, , &secondH)
-                    view.SearchFrame.GetPos(&frameX, &searchY, &frameW, &searchH)
-                    view.Search.GetPos(&editX, &editY, &editW, &editH)
-                    if editX < frameX + BookS(30) || editX + editW >= frameX + frameW
-                        || editY <= searchY || editY + editH >= searchY + searchH
-                        throw Error("Search edit is not inset within its decorative frame.")
-                    CheckBookSearchFramePixels(view.SearchFrame)
+                    view.Search.GetPos(, &searchY, , &searchH)
+                    geometry := BookSearchEditGeometry(view.Search.Hwnd)
+                    if !IsObject(geometry) || geometry.Left < Round(geometry.Width * 30 / 355)
+                        || geometry.Right >= geometry.Width || geometry.Top <= 0 || geometry.Bottom >= geometry.Height
+                        throw Error("Search edit is not inset within its non-client frame.")
+                    CheckBookSearchFramePixels(page, view.Search)
                     if mode = "Normal" && scale = 0.5
-                        CheckBookSearchDesktop(page, view)
+                        CheckBookSearchDesktop(owner, page, view)
                     view.Name.GetPos(, &nameY, , &nameH)
                     view.Description.GetPos(, &descriptionY, &descriptionW, &descriptionH)
                     view.Install.GetPos(, &installY, , &installH)
@@ -8666,12 +8666,9 @@ CheckOfficialCatalogBookLayout()
     }
 }
 
-BookSearchFrameSamples(frame)
+BookSearchFrameSamples(geometry)
 {
-    rect := Buffer(16, 0)
-    if !DllCall("GetClientRect", "Ptr", frame.Hwnd, "Ptr", rect)
-        throw Error("Search frame HWND is unavailable.")
-    width := NumGet(rect, 8, "Int"), height := NumGet(rect, 12, "Int")
+    width := geometry.Width, height := geometry.Height
     scale := width / 355
     return [{X: Round(width / 2), Y: Round(height / 2)}, {X: 0, Y: 0},
         {X: Round(16 * scale), Y: Round(height / 2 - 7.5 * scale)},
@@ -8680,23 +8677,28 @@ BookSearchFrameSamples(frame)
         {X: Round(24 * scale), Y: Round(height / 2 + 6 * scale)}]
 }
 
-CheckBookSearchFramePixels(frame)
+CheckBookSearchFramePixels(page, edit)
 {
-    bitmap := DllCall("SendMessageW", "Ptr", frame.Hwnd, "UInt", 0x0173, "Ptr", 0, "Ptr", 0, "Ptr")
-    dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", 0, "Ptr")
-    previous := 0
-    if !dc || !bitmap
-    {
-        if dc
-            DllCall("gdi32\DeleteDC", "Ptr", dc)
-        throw Error("Native search artwork is missing.")
-    }
-    samples := BookSearchFrameSamples(frame)
+    geometry := BookSearchEditGeometry(edit.Hwnd)
+    if !IsObject(geometry)
+        throw Error("Search edit HWND is unavailable.")
+    target := DllCall("GetDC", "Ptr", edit.Hwnd, "Ptr")
+    if !target
+        throw Error("Search artwork device context is unavailable.")
+    dc := 0, bitmap := 0, previous := 0
+    samples := BookSearchFrameSamples(geometry)
     try
     {
+        dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", target, "Ptr")
+        if !dc
+            throw Error("Search artwork memory context is unavailable.")
+        bitmap := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", target, "Int", geometry.Width,
+            "Int", geometry.Height, "Ptr")
+        if !bitmap
+            throw Error("Search artwork bitmap is unavailable.")
         previous := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
-        if !previous || previous = -1
-            throw Error("Could not read native search artwork.")
+        if !previous || previous = -1 || !PaintBookSearchFrame(edit.Hwnd, dc, page.Hwnd)
+            throw Error("Could not render native search artwork.")
         for sample in samples
         {
             sample.Color := DllCall("gdi32\GetPixel", "Ptr", dc, "Int", sample.X, "Int", sample.Y, "UInt")
@@ -8715,42 +8717,44 @@ CheckBookSearchFramePixels(frame)
     {
         if previous && previous != -1
             DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
-        DllCall("gdi32\DeleteDC", "Ptr", dc)
+        if bitmap
+            DllCall("gdi32\DeleteObject", "Ptr", bitmap)
+        if dc
+            DllCall("gdi32\DeleteDC", "Ptr", dc)
+        DllCall("ReleaseDC", "Ptr", edit.Hwnd, "Ptr", target)
     }
 }
 
-CheckBookSearchDesktop(page, view)
+CheckBookSearchDesktop(owner, page, view)
 {
-    samples := CheckBookSearchFramePixels(view.SearchFrame)
-    ; Only sample exposed portions of the frame, not the native edit or
-    ; its text. A native bitmap alone does not prove desktop visibility.
-    exposed := [samples[3], samples[4], samples[5], samples[6]]
     page.BookBackground.GetPos(, , &w, &h)
     page.Opt("+AlwaysOnTop")
     try
     {
-        PresentPreparedWindow(page, "NA Center w" w " h" h)
-        for sample in exposed
-        {
-            point := Buffer(8, 0)
-            NumPut("Int", sample.X, "Int", sample.Y, point)
-            if !DllCall("ClientToScreen", "Ptr", view.SearchFrame.Hwnd, "Ptr", point)
-                throw Error("Could not locate visible search frame.")
-            sample.ScreenX := NumGet(point, 0, "Int"), sample.ScreenY := NumGet(point, 4, "Int")
-        }
+        ; Match the real owned-window presentation, including a visible owner.
+        PresentPreparedWindow(page, "NA Center w" w " h" h, owner)
+        if !DllCall("IsWindowVisible", "Ptr", view.Search.Hwnd) || ReadNativeCloakState(page.Hwnd) > 0
+            throw Error("Desktop search fixture did not reveal its native window.")
+        geometry := BookSearchEditGeometry(view.Search.Hwnd)
+        samples := CheckBookSearchFramePixels(page, view.Search)
+        exposed := [samples[3], samples[4], samples[5], samples[6]]
+        DllCall("RedrawWindow", "Ptr", view.Search.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x501)
+        details := ""
         Loop 40
         {
             screen := DllCall("GetDC", "Ptr", 0, "Ptr")
             if !screen
                 throw Error("Could not inspect desktop search artwork.")
-            matches := true
+            matches := true, details := ""
             try
             {
                 for sample in exposed
                 {
-                    actual := DllCall("gdi32\GetPixel", "Ptr", screen, "Int", sample.ScreenX, "Int", sample.ScreenY, "UInt")
-                    if actual = 0xFFFFFFFF || actual != sample.Color
+                    actual := DllCall("gdi32\GetPixel", "Ptr", screen, "Int", geometry.X + sample.X,
+                        "Int", geometry.Y + sample.Y, "UInt")
+                    if actual != sample.Color
                         matches := false
+                    details .= Format(" ({},{}) expected {:06X} actual {:06X}", sample.X, sample.Y, sample.Color, actual)
                 }
             }
             finally DllCall("ReleaseDC", "Ptr", 0, "Ptr", screen)
@@ -8758,11 +8762,12 @@ CheckBookSearchDesktop(page, view)
                 return
             Sleep(25)
         }
-        throw Error("Search magnifier and border were not visible on the desktop.")
+        throw Error("Search magnifier and border were not visible on the desktop:" details)
     }
     finally
     {
         page.Hide()
+        owner.Hide()
         page.Opt("-AlwaysOnTop")
     }
 }
