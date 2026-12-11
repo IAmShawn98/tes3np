@@ -647,7 +647,7 @@ CheckExpansionPackToggleState()
 
 CheckMacroRegressionFixtures()
 {
-    if !CheckOfficialExtensionCatalogContracts()
+    if !CheckOfficialExtensionCatalogContracts() || !CheckExtensionEnvironmentFixture()
         ExitApp(240)
     if !NativeMacroPanelText("Ready", 120)
         || NativeMacroPanelText("bad" Chr(10) "value", 120)
@@ -8775,4 +8775,52 @@ CheckBookSearchDesktop(owner, page, view)
 SearchFramePixelBrightness(color)
 {
     return (color & 255) + ((color >> 8) & 255) + ((color >> 16) & 255)
+}
+
+
+CheckExtensionEnvironmentFixture()
+{
+    global MacroRoot
+    original := MacroRoot
+    root := A_Temp "\tes3np-environment-check-" NewLauncherFileId()
+    first := root "\package-20261211000000-" NewLauncherFileId()
+    second := root "\package-20261211000001-" NewLauncherFileId()
+    try
+    {
+        MacroRoot := root
+        DirCreate(first), DirCreate(second)
+        for folder in [first, second]
+            FileAppend("[Macro]" Chr(10) "Name=Fixture", folder "\.tes3np-package.ini", "UTF-8-RAW")
+        firstData := ExtensionDataDirectory(first, true)
+        secondData := ExtensionDataDirectory(second, true)
+        if firstData = secondData || !DirExist(firstData "\logs") || !DirExist(secondData "\temp")
+            return false
+        FileAppend("one", firstData "\settings.ini", "UTF-8-RAW")
+        FileAppend("two", secondData "\settings.ini", "UTF-8-RAW")
+        code := 'global ExampleDataDir := A_AppData "\TES3NP-fixture"' Chr(13) Chr(10)
+        path := second "\sample.ahk"
+        FileAppend(code, path, "UTF-8-RAW")
+        scan := ExtensionScanPaths(second)
+        if scan.Paths.Length != 1 || !scan.Paths[1].Rewrite
+            return false
+        key := scan.Paths[1].Key
+        if !ExtensionPathsOverlap(key, key "\settings.ini") || ExtensionPathsOverlap(key, key "-other")
+            return false
+        FileAppend(code, first "\sample.ahk", "UTF-8-RAW")
+        if !ExtensionRedirectPath(second, scan.Paths[1], "redirect-" NewLauncherFileId())
+            return false
+        if ExtensionScanPaths(second).Paths.Length || !(FileRead(first "\sample.ahk", "UTF-8") == code)
+            return false
+        if !IsObject(MacroSourceSnapshot(first))
+            return false
+        RemoveOwnedExtensionPackage(second)
+        return !DirExist(second) && FileRead(firstData "\settings.ini", "UTF-8") = "one"
+    }
+    catch
+        return false
+    finally
+    {
+        MacroRoot := original
+        try DeleteLauncherStagingTree(root)
+    }
 }

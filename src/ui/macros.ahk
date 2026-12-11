@@ -1024,6 +1024,8 @@ CollectMacroSourceSnapshot(folder, relative, records, &total, &visited, depth)
             return false
         if InStr(A_LoopFileAttrib, "L")
             continue
+        if !depth && A_LoopFileName = ".tes3np-data"
+            continue
         name := relative = "" ? A_LoopFileName : relative "\" A_LoopFileName
         if InStr(A_LoopFileAttrib, "D")
         {
@@ -1143,6 +1145,11 @@ UpdateInstalledMacros(*)
             if IniRead(manifest, "Macro", "PanelProtocol", "") = "1"
                 && !IsObject(ReadNativeMacroPanelSpec(item.Folder))
                 throw Error("Invalid macro panel.")
+            if !CheckExtensionPathReview(item.Folder, item.Name, false, item.Folder)
+            {
+                blocked += 1
+                continue
+            }
             snapshot := MacroSourceSnapshot(item.Folder)
             if !IsObject(snapshot)
                 throw Error("Source check failed.")
@@ -1343,6 +1350,11 @@ FinishMacroImport(pending)
     name := SubStr(Trim(name), 1, 100)
     if name = ""
         name := "Macro"
+    if !CheckExtensionPathReview(pending.Folder, name, true)
+    {
+        DeleteLauncherStagingTree(pending.Folder)
+        return
+    }
     metadata := pending.Folder "\.tes3np-package.ini"
     IniWrite(name, metadata, "Macro", "Name")
     IniWrite(SubStr(description, 1, 500), metadata, "Macro", "Description")
@@ -1533,7 +1545,7 @@ RunSelectedMacro(*)
                     return
             }
             else
-                Run('"' interpreter '" "' entry '"', directory, , &pid)
+                RunExtensionWithData('"' interpreter '" "' entry '"', directory, macro, &pid)
         }
         if macro.ProcessHandle
             DllCall("CloseHandle", "Ptr", macro.ProcessHandle)
@@ -1629,15 +1641,16 @@ RemoveSelectedMacro(*)
     if MacroProcessRunning(macro) || OfficialExtensionRecoveryBlocked(macro.Folder)
         || (macro.HasOwnProp("Launching") && macro.Launching)
         return
-    if MsgBox("Remove " macro.Name " from Extensions? This deletes its installed package, but does not uninstall linked applications.", "Remove Extension", 0x124) != "Yes"
+    if MsgBox(ExtensionRemovalDescription(macro), "Remove Extension", 0x124) != "Yes"
         return
     if IsObject(MacroImport) || MacroProcessRunning(macro) || OfficialExtensionRecoveryBlocked(macro.Folder)
+        || (macro.HasOwnProp("Launching") && macro.Launching)
         return
     try
-        DirDelete(macro.Folder, true)
+        RemoveOwnedExtensionPackage(macro.Folder)
     catch
     {
-        MsgBox("Could not remove this extension package. Check that its files are not in use.", "Remove Extension")
+        MsgBox("Extension removal could not complete. Some files may remain. Stop related processes and retry; linked paths must be removed manually.", "Remove Extension")
         return
     }
     BeginInterfaceUpdate(MacroPage, "Updating extension list...")
@@ -1787,7 +1800,7 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
             ? " --tes3np-maintenance-v1" : ""
         listArg := NativeMacroListLaunchArguments(panelSpec)
         activeRunArg := link.ActiveRunRecovery ? " --tes3np-active-run-v1" : ""
-        Run('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg panelOnlyArg existingArg overlayArg maintenanceArg listArg activeRunArg, directory, , &pid)
+        RunExtensionWithData('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg panelOnlyArg existingArg overlayArg maintenanceArg listArg activeRunArg, directory, item, &pid)
         link.Handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", pid, "Ptr")
         if !link.Handle
             throw Error("Macro session process tracking unavailable")

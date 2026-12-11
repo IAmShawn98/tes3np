@@ -977,6 +977,12 @@ FinishOfficialPackageImport(pending)
         || IniRead(manifest, "Macro", "Description", "") != entry.Description
         || (IniRead(manifest, "Macro", "PanelProtocol", "") = "1" && !IsObject(ReadNativeMacroPanelSpec(package)))
         throw Error("Invalid official extension manifest.")
+    exclude := IsObject(pending.OfficialTarget) ? pending.OfficialTarget.Folder : ""
+    if !CheckExtensionPathReview(package, entry.Name, false, exclude)
+    {
+        DeleteLauncherStagingTree(pending.Folder)
+        return
+    }
     if IsObject(pending.OfficialTarget)
     {
         CommitOfficialExtensionUpdate(pending, entry, script)
