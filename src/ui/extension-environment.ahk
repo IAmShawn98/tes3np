@@ -2,10 +2,7 @@
 
 ExtensionDataDirectory(folder, create := false)
 {
-    global MacroRoot
-    SplitPath(folder, &leaf, &parent)
-    if parent != MacroRoot || !RegExMatch(leaf, "i)\Apackage-\d{14}-(\d+|[0-9a-f]{32})\z")
-        || !IsPlainLauncherFolder(MacroRoot) || !IsPlainLauncherFolder(folder)
+    if !ExtensionOwnedPackage(folder)
         throw Error("Invalid extension installation directory.")
     path := folder "\.tes3np-data"
     if FileExist(path) && !IsPlainLauncherFolder(path)
@@ -66,11 +63,11 @@ ExtensionPathKey(path)
     if !RegExMatch(path, 'i)^(?:[a-z]:\\|\\\\[^\\]+\\[^\\]+(?:\\|$))')
         || RegExMatch(path, '[\x00-\x1f<>|?*"]') || InStr(path, "\\?\") = 1 || InStr(path, "\\.\") = 1
         return ""
-    buffer := Buffer(65536, 0)
-    count := DllCall("GetFullPathNameW", "Str", path, "UInt", 32768, "Ptr", buffer, "Ptr", 0, "UInt")
+    pathBuffer := Buffer(65536, 0)
+    count := DllCall("GetFullPathNameW", "Str", path, "UInt", 32768, "Ptr", pathBuffer, "Ptr", 0, "UInt")
     if !count || count >= 32768
         return ""
-    return StrLower(RTrim(StrGet(buffer, count, "UTF-16"), "\"))
+    return StrLower(RTrim(StrGet(pathBuffer, count, "UTF-16"), "\"))
 }
 
 ExtensionPathsOverlap(a, b)
@@ -80,7 +77,7 @@ ExtensionPathsOverlap(a, b)
 
 ExtensionScanPaths(folder)
 {
-    scan := {Paths: [], Unknown: false, Files: 0, Bytes: 0, Visited: 0}
+    scan := {Paths: [], Hotkeys: [], Unknown: false, Files: 0, Bytes: 0, Visited: 0}
     try ExtensionScanFolder(folder, "", scan, 0)
     catch
         scan.Unknown := true
@@ -141,6 +138,12 @@ ExtensionScanText(source, file, simple, scan)
             continue
         if RegExMatch(trimmed, "i)^#Include") || RegExMatch(trimmed, "i)\b(?:RegWrite|RegDelete)\b")
             scan.Unknown := true
+        if RegExMatch(trimmed, 'i)^([~*$<>^!+#a-z0-9_ &]{1,48})::', &hotkey)
+            ExtensionAddHotkey(scan, hotkey[1])
+        else if RegExMatch(trimmed, 'i)\bHotkey\s*\(\s*"([^"\r\n]{1,48})"', &hotkey)
+            ExtensionAddHotkey(scan, hotkey[1])
+        else if RegExMatch(trimmed, "i)\bHotkey\s*\(")
+            scan.Unknown := true
         if RegExMatch(trimmed, "i)\bEnvGet\s*\(") && !InStr(trimmed, 'EnvGet("TES3NP_EXTENSION_DATA")')
             scan.Unknown := true
         position := 1, found := false
@@ -195,6 +198,20 @@ ExtensionAddPath(scan, record)
     scan.Paths.Push(record)
 }
 
+ExtensionAddHotkey(scan, value)
+{
+    key := StrLower(Trim(value))
+    if key = ""
+        return
+    for old in scan.Hotkeys
+        if old = key
+            return
+    if scan.Hotkeys.Length < 128
+        scan.Hotkeys.Push(key)
+    else
+        scan.Unknown := true
+}
+
 ExtensionReviewPaths(folder, exclude := "")
 {
     global MacroItems
@@ -228,6 +245,19 @@ ExtensionReviewPaths(folder, exclude := "")
     }
     if result.Records.Length > 6
         result.Text .= Chr(10) Chr(10) (result.Records.Length - 6) " additional external path(s)."
+    shownKeys := 0
+    for key in incoming.Hotkeys
+        for other in installed
+            for old in other.Scan.Hotkeys
+                if old = key
+                {
+                    if ++shownKeys <= 4
+                        result.Text .= (result.Text = "" ? "" : Chr(10) Chr(10))
+                            . "Potential hotkey overlap with " SubStr(other.Name, 1, 100) ": " key
+                    break
+                }
+    if shownKeys > 4
+        result.Text .= Chr(10) (shownKeys - 4) " additional hotkey overlap(s)."
     if incoming.Unknown
         result.Text .= (result.Text = "" ? "" : Chr(10) Chr(10))
             . "Some paths or external operations could not be verified."
@@ -317,7 +347,15 @@ CheckExtensionPathReview(folder, name, allowRewrite := false, exclude := "")
                 continue
             if !redirects.Has(record.Key)
                 redirects[record.Key] := "redirect-" NewLauncherFileId()
-            if !ExtensionRedirectPath(folder, record, redirects[record.Key])
+            ; Refresh the lexical review before every staged edit.
+            current := ExtensionScanPaths(folder), found := false
+            for candidate in current.Paths
+                if candidate.Rewrite && candidate.File = record.File && candidate.Line == record.Line && candidate.Key = record.Key
+                {
+                    found := ExtensionRedirectPath(folder, candidate, redirects[record.Key])
+                    break
+                }
+            if !found
                 throw Error("Could not safely redirect the selected path. Original upload unchanged.")
         }
         allowRewrite := false
@@ -331,7 +369,8 @@ ExtensionOwnedPackage(folder)
     SplitPath(folder, &leaf, &parent)
     metadata := folder "\.tes3np-package.ini"
     attrs := FileExist(metadata)
-    return parent = MacroRoot && RegExMatch(leaf, "i)\A(?:package|app)-\d{14}-(?:\d+|[0-9a-f]{32})\z")
+    return parent = MacroRoot && leaf != "" && !IsMacroImportFolderName(leaf)
+        && !RegExMatch(leaf, "i)^(?:\.{1,2}|\.tes3np-.*)$")
         && IsPlainLauncherFolder(MacroRoot) && IsPlainLauncherFolder(folder)
         && attrs != "" && !InStr(attrs, "D") && !InStr(attrs, "L")
 }
@@ -397,9 +436,122 @@ ExtensionRemovalDescription(item)
     message := "Remove " item.Name " permanently?" Chr(10) Chr(10)
         . "This deletes its installed package and all installation-owned settings, saved data, logs and temporary files."
     if item.Kind = "App"
-        return message Chr(10) Chr(10) "Linked applications and their external files are not uninstalled."
-    scan := ExtensionScanPaths(item.Folder)
-    if scan.Paths.Length || scan.Unknown
-        message .= Chr(10) Chr(10) "External or unverified data is not deleted automatically. Shared files may remain."
+        return message Chr(10) Chr(10) "Linked applications and their external files are not uninstalled." Chr(10) Chr(10) "This action cannot be undone."
+    message .= Chr(10) Chr(10) "External or shared files outside this installation are not deleted automatically."
     return message Chr(10) Chr(10) "This action cannot be undone."
+}
+
+
+; Optional first-run import of an explicit, flat AppData file allowlist.
+ExtensionLegacyDataSpec(folder)
+{
+    manifest := folder "\macro.ini"
+    version := IniRead(manifest, "Macro", "DataProtocol", "")
+    if version = ""
+        return 0
+    if version != "1"
+        throw Error("Unsupported extension data protocol.")
+    relative := IniRead(manifest, "Data", "LegacyAppData", "")
+    list := IniRead(manifest, "Data", "LegacyFiles", "")
+    if relative = "" && list = ""
+        return 0
+    if !RegExMatch(relative, "i)\A[a-z0-9_-][a-z0-9_. -]{0,79}\z")
+        || RegExMatch(relative, "[ .]$") || list = ""
+        throw Error("Invalid legacy data declaration.")
+    names := [], seen := Map()
+    seen.CaseSense := "Off"
+    for value in StrSplit(list, "|")
+    {
+        if names.Length >= 8 || seen.Has(value)
+            || !RegExMatch(value, "i)\A[a-z0-9][a-z0-9_.-]{0,79}\z")
+            || RegExMatch(value, "i)[.]$|^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)")
+            throw Error("Invalid legacy data filename.")
+        seen[value] := true
+        names.Push(value)
+    }
+    return {Root: A_AppData "\" relative, Names: names}
+}
+
+PrepareExtensionData(item)
+{
+    data := ExtensionDataDirectory(item.Folder)
+    spec := ExtensionLegacyDataSpec(item.Folder)
+    if !IsObject(spec) || DirExist(data)
+        return true
+    if !IsPlainLauncherFolder(spec.Root)
+        return true
+    names := [], text := ""
+    for name in spec.Names
+    {
+        path := spec.Root "\" name
+        attributes := FileExist(path)
+        if attributes = ""
+            continue
+        if RegExMatch(attributes, "[DL]") || FileGetSize(path) > 2097152
+            throw Error("Legacy data file cannot be copied safely.")
+        names.Push(name)
+        text .= (text = "" ? "" : Chr(10)) name
+    }
+    if !names.Length
+        return true
+    choices := [
+        {Caption: "Copy Existing Data", Description: "Copy only the listed files. The original files remain untouched. Stop other writers first.", Action: "copy"},
+        {Caption: "Start Fresh", Description: "Use an independent empty data directory.", Action: "fresh"},
+        {Caption: "Cancel", Description: "Do not start this extension.", Action: "cancel"}]
+    choice := ShowNativeMacroLaunchChoices("Extension Data",
+        item.Name " can copy existing files from:" Chr(10) spec.Root Chr(10) Chr(10) text
+        . Chr(10) Chr(10) "Only copy data you recognize. Other installations will keep their original files.", choices, 620)
+    if !IsObject(choice) || choice.Action = "cancel"
+        return false
+    if choice.Action = "fresh"
+    {
+        ExtensionDataDirectory(item.Folder, true)
+        return true
+    }
+    if choice.Action != "copy"
+        return false
+    if !ExtensionCopyLegacyData(item.Folder, data, spec.Root, names)
+        throw Error("Existing data changed or could not be copied. Original files were not modified.")
+    return true
+}
+
+ExtensionCopyLegacyData(folder, data, source, names)
+{
+    if !IsPlainLauncherFolder(folder) || !IsPlainLauncherFolder(source)
+        || data != folder "\.tes3np-data" || FileExist(data)
+        return false
+    stage := folder "\.tes3np-data-import-" NewLauncherFileId()
+    if FileExist(stage)
+        return false
+    try
+    {
+        DirCreate(stage)
+        hashes := Map()
+        for name in names
+        {
+            if !RegExMatch(name, "i)\A[a-z0-9][a-z0-9_.-]{0,79}\z")
+                return false
+            from := source "\" name
+            attrs := FileExist(from)
+            if attrs = "" || RegExMatch(attrs, "[DL]") || FileGetSize(from) > 2097152
+                return false
+            digest := SHA256File(from)
+            if !RegExMatch(digest, "\A[0-9a-f]{64}\z")
+                return false
+            FileCopy(from, stage "\" name)
+            if SHA256File(stage "\" name) != digest
+                return false
+            hashes[name] := digest
+        }
+        if !IsPlainLauncherFolder(source) || FileExist(data)
+            return false
+        for name, digest in hashes
+            if RegExMatch(FileExist(source "\" name), "[DL]") || SHA256File(source "\" name) != digest
+                return false
+        DirMove(stage, data)
+        return true
+    }
+    finally
+        if DirExist(stage)
+            DeleteLauncherStagingTree(stage)
 }

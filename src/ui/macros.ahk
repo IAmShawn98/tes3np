@@ -1526,6 +1526,8 @@ RunSelectedMacro(*)
             if !ValidMacroEntry(macro.Folder, macro.Entry)
                 throw Error("Script no longer exists")
             SplitPath(entry, , &directory)
+            if !PrepareExtensionData(macro)
+                return
             ; Macro-specific shortcuts and settings belong to the script.
             sessionOptIn := IniRead(macro.Folder "\macro.ini", "Macro", "SessionProtocol", "") = "1"
             panelOptIn := IniRead(macro.Folder "\macro.ini", "Macro", "PanelProtocol", "") = "1"

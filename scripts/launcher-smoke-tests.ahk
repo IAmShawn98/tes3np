@@ -8814,7 +8814,18 @@ CheckExtensionEnvironmentFixture()
         if !IsObject(MacroSourceSnapshot(first))
             return false
         RemoveOwnedExtensionPackage(second)
-        return !DirExist(second) && FileRead(firstData "\settings.ini", "UTF-8") = "one"
+        if DirExist(second) || FileRead(firstData "\settings.ini", "UTF-8") != "one"
+            return false
+        third := root "\package-20261211000002-" NewLauncherFileId()
+        DirCreate(third)
+        FileAppend("[Macro]" Chr(10) "Name=Fixture", third "\.tes3np-package.ini", "UTF-8-RAW")
+        data := ExtensionDataDirectory(third)
+        if !ExtensionCopyLegacyData(third, data, firstData, ["settings.ini"])
+            || FileRead(data "\settings.ini", "UTF-8") != "one"
+            || ExtensionCopyLegacyData(third, data, firstData, ["settings.ini"])
+            return false
+        RemoveOwnedExtensionPackage(third)
+        return !DirExist(third) && FileRead(firstData "\settings.ini", "UTF-8") = "one"
     }
     catch
         return false
