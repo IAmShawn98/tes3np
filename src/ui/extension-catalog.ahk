@@ -321,12 +321,9 @@ BuildOfficialCatalogControls(page)
         AddStyledButton(page, 525, 144, 175, 29, "Installed Extensions", SwitchOfficialCatalogTab.Bind(false)),
         AddStyledButton(page, 705, 144, 175, 29, "Browse Extensions", SwitchOfficialCatalogTab.Bind(true))]
     SetAccessibleTextFont(page, "s11 Norm c382314", LauncherMorrowindFont)
-    searchFrame := page.Add("Text", "x525 y185 w355 h28 Hidden +0x100 +0x04000000", "")
-    PrepareBookSearchFrame(page, searchFrame)
+    searchFrame := page.Add("Picture", "x525 y185 w355 h28 Hidden +0x100 +0x04000000")
     search := page.Add("Edit", "x562 y190 w312 h18 Hidden Limit100 -Multi BackgroundE2CEA2 c382314 -E0x200 -Border +0x04000000")
     searchFrame.OnEvent("Click", (*) => search.Focus())
-    ; Keep the actual editable HWND above its decorative sibling.
-    DllCall("SetWindowPos", "Ptr", search.Hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x13)
     search.OnEvent("Change", OfficialCatalogSearchChanged)
     DllCall("SendMessageW", "Ptr", search.Hwnd, "UInt", 0x1501, "Ptr", 1, "WStr", "Search extensions...")
     SetAccessibleTextFont(page, "s17 Norm c241408", LauncherMorrowindFont)
@@ -338,7 +335,7 @@ BuildOfficialCatalogControls(page)
     next := AddStyledButton(page, 775, 400, 105, 30, "Next", ChangeOfficialCatalogPage.Bind(1))
     SetAccessibleTextFont(page, "s12 Norm c241408", LauncherMorrowindFont)
     caption := page.Add("Text", "x632 y400 w141 h30 Center BackgroundTrans", "")
-    SetAccessibleTextFont(page, "s9 Norm c241408", LauncherMorrowindFont)
+    SetAccessibleTextFont(page, "s12 Norm c241408", LauncherMorrowindFont)
     feedback := page.Add("Text", "x525 y443 w355 h38 BackgroundTrans +Wrap", "")
     page.CatalogView := {Search: search, SearchFrame: searchFrame, Name: name, Description: description, Install: install,
         Previous: previous, Next: next, Page: caption, Feedback: feedback, Offset: 0, Selected: 0}
@@ -574,8 +571,7 @@ RefreshOfficialCatalogView()
         view.Feedback.Visible := true
         return
     }
-    view.SearchFrame.Visible := true
-    view.Search.Visible := true
+    ShowBookSearchFrame(page, view)
     for control in [view.Name, view.Description, view.Install]
         control.Visible := IsObject(entry)
     for control in [view.Previous, view.Next, view.Page]

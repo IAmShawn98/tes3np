@@ -1326,44 +1326,85 @@ PaintNativeGoldCaption(hwnd, targetDC)
     }
 }
 
-; Paint the decorative search frame without replacing the native Edit control.
-PrepareBookSearchFrame(page, frame)
+; The native Picture owns the finished frame image. The independent native
+; Edit remains responsible for all input, selection and accessibility.
+ShowBookSearchFrame(page, view)
 {
-    global BookSearchFrameCallback
-    if !IsSet(BookSearchFrameCallback)
-        BookSearchFrameCallback := CallbackCreate(BookSearchFrameWindowProc, "Fast", 6)
-    if !DllCall("comctl32\SetWindowSubclass", "Ptr", frame.Hwnd,
-        "Ptr", BookSearchFrameCallback, "UPtr", 1, "UPtr", page.Hwnd, "Int")
-        throw OSError()
+    frame := view.SearchFrame, edit := view.Search
+    rect := Buffer(16, 0)
+    if !DllCall("GetClientRect", "Ptr", frame.Hwnd, "Ptr", rect)
+        throw Error("Search frame is unavailable.")
+    width := NumGet(rect, 8, "Int"), height := NumGet(rect, 12, "Int")
+    bounds := BookPictureBounds(page, frame.Hwnd)
+    if !IsObject(bounds) || width < 4 || height < 4
+        throw Error("Search frame has invalid geometry.")
+    revision := page.HasOwnProp("BookFaceArtworkRevision") ? page.BookFaceArtworkRevision : 0
+    key := Format("{}|{}|{}|{}|{}|{}|{}", width, height, bounds.X, bounds.Y, bounds.Width, bounds.Height, revision)
+    changed := !view.HasOwnProp("SearchArtworkKey") || view.SearchArtworkKey != key
+    if changed
+    {
+        LoadBookSearchArtwork(page, frame, width, height)
+        view.SearchArtworkKey := key
+    }
+    if changed || !frame.Visible || !edit.Visible
+    {
+        ; Raise both together, with the edit above the native bitmap and
+        ; both above the Book Picture. Never change focus during reflow.
+        for control in [frame, edit]
+            DllCall("SetWindowPos", "Ptr", control.Hwnd, "Ptr", 0, "Int", 0, "Int", 0,
+                "Int", 0, "Int", 0, "UInt", 0x13)
+        frame.Visible := true
+        edit.Visible := true
+        DllCall("RedrawWindow", "Ptr", frame.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x101)
+        DllCall("RedrawWindow", "Ptr", edit.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x101)
+    }
 }
 
-BookSearchFrameWindowProc(hwnd, message, wParam, lParam, subclassId, reference)
+LoadBookSearchArtwork(page, frame, width, height)
 {
-    global BookSearchFrameCallback
-    if message = 0x0082
-        DllCall("comctl32\RemoveWindowSubclass", "Ptr", hwnd, "Ptr", BookSearchFrameCallback, "UPtr", 1)
-    if message = 0x0014
-        return 1
-    if message = 0x000F
+    InitButtonPainter()
+    target := DllCall("GetDC", "Ptr", frame.Hwnd, "Ptr")
+    if !target
+        throw Error("Could not allocate search artwork.")
+    dc := 0, bitmap := 0, previous := 0, image := 0
+    temporary := A_Temp "\tes3np-search-" NewLauncherFileId() ".png"
+    try
     {
-        paint := Buffer(A_PtrSize = 8 ? 72 : 64, 0)
-        dc := DllCall("BeginPaint", "Ptr", hwnd, "Ptr", paint, "Ptr")
-        try
-        {
-            if dc
-                PaintBookSearchFrame(hwnd, dc, reference)
-        }
-        finally DllCall("EndPaint", "Ptr", hwnd, "Ptr", paint)
-        return 0
+        dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", target, "Ptr")
+        if !dc
+            throw Error("Could not allocate search artwork context.")
+        bitmap := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", target, "Int", width, "Int", height, "Ptr")
+        if !bitmap
+            throw Error("Could not allocate search artwork bitmap.")
+        previous := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
+        if !previous || previous = -1 || !PaintBookSearchFrame(frame.Hwnd, dc, page.Hwnd)
+            throw Error("Could not render search artwork.")
+        DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
+        previous := 0
+        if DllCall("gdiplus\GdipCreateBitmapFromHBITMAP", "Ptr", bitmap, "Ptr", 0, "Ptr*", &image)
+            throw Error("Could not convert search artwork.")
+        encoder := Buffer(16, 0)
+        if DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", encoder)
+            || DllCall("gdiplus\GdipSaveImageToFile", "Ptr", image, "WStr", temporary, "Ptr", encoder)
+            throw Error("Could not encode search artwork.")
+        frame.Value := temporary
+        if !DllCall("SendMessageW", "Ptr", frame.Hwnd, "UInt", 0x0173, "Ptr", 0, "Ptr", 0, "Ptr")
+            throw Error("Native search artwork was not installed.")
     }
-    if message = 0x0318
+    finally
     {
-        if wParam
-            PaintBookSearchFrame(hwnd, wParam, reference)
-        return 0
+        if image
+            DllCall("gdiplus\GdipDisposeImage", "Ptr", image)
+        if previous && previous != -1
+            DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
+        if bitmap
+            DllCall("gdi32\DeleteObject", "Ptr", bitmap)
+        if dc
+            DllCall("gdi32\DeleteDC", "Ptr", dc)
+        DllCall("ReleaseDC", "Ptr", frame.Hwnd, "Ptr", target)
+        if FileExist(temporary)
+            try FileDelete(temporary)
     }
-    return DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", message,
-        "Ptr", wParam, "Ptr", lParam, "Ptr")
 }
 
 PaintBookSearchFrame(hwnd, target, ownerHwnd)
@@ -1405,7 +1446,7 @@ PaintBookSearchFrame(hwnd, target, ownerHwnd)
         }
         DllCall("gdiplus\GdipSetSmoothingMode", "Ptr", graphics, "Int", 4)
         scale := width / 355
-        inset := Max(0.5, scale * 0.65), diameter := Min(height - 2 * inset, 10 * scale)
+        inset := Max(0.8, scale * 1.3), diameter := Min(height - 2 * inset, 10 * scale)
         left := inset, top := inset, right := width - inset, bottom := height - inset
         if DllCall("gdiplus\GdipCreatePath", "Int", 0, "Ptr*", &path)
             return
@@ -1415,8 +1456,8 @@ PaintBookSearchFrame(hwnd, target, ownerHwnd)
         DllCall("gdiplus\GdipAddPathArc", "Ptr", path, "Float", left, "Float", bottom - diameter, "Float", diameter, "Float", diameter, "Float", 90, "Float", 90)
         DllCall("gdiplus\GdipClosePathFigure", "Ptr", path)
         if DllCall("gdiplus\GdipCreateSolidFill", "UInt", 0xFFE2CEA2, "Ptr*", &fill)
-            || DllCall("gdiplus\GdipCreatePen1", "UInt", 0xFF795D36, "Float", Max(1, scale * 1.2), "Int", 2, "Ptr*", &border)
-            || DllCall("gdiplus\GdipCreatePen1", "UInt", 0xFF382314, "Float", Max(1, scale * 2.4), "Int", 2, "Ptr*", &iconPen)
+            || DllCall("gdiplus\GdipCreatePen1", "UInt", 0xFF62421F, "Float", Max(1.5, scale * 2.4), "Int", 2, "Ptr*", &border)
+            || DllCall("gdiplus\GdipCreatePen1", "UInt", 0xFF382314, "Float", Max(1.5, scale * 2.8), "Int", 2, "Ptr*", &iconPen)
             return
         DllCall("gdiplus\GdipFillPath", "Ptr", graphics, "Ptr", fill, "Ptr", path)
         DllCall("gdiplus\GdipDrawPath", "Ptr", graphics, "Ptr", border, "Ptr", path)
@@ -1430,8 +1471,8 @@ PaintBookSearchFrame(hwnd, target, ownerHwnd)
             "Float", centerX + radius * 0.72, "Float", centerY + radius * 0.72,
             "Float", centerX + 11 * scale, "Float", centerY + 11 * scale)
         DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics), graphics := 0
-        DllCall("gdi32\BitBlt", "Ptr", target, "Int", 0, "Int", 0, "Int", width, "Int", height,
-            "Ptr", dc, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
+        return DllCall("gdi32\BitBlt", "Ptr", target, "Int", 0, "Int", 0, "Int", width, "Int", height,
+            "Ptr", dc, "Int", 0, "Int", 0, "UInt", 0x00CC0020, "Int") != 0
     }
     finally
     {

@@ -8624,6 +8624,8 @@ CheckOfficialCatalogBookLayout()
                         || editY <= searchY || editY + editH >= searchY + searchH
                         throw Error("Search edit is not inset within its decorative frame.")
                     CheckBookSearchFramePixels(view.SearchFrame)
+                    if mode = "Normal" && scale = 0.5
+                        CheckBookSearchDesktop(page, view)
                     view.Name.GetPos(, &nameY, , &nameH)
                     view.Description.GetPos(, &descriptionY, &descriptionW, &descriptionH)
                     view.Install.GetPos(, &installY, , &installH)
@@ -8639,6 +8641,11 @@ CheckOfficialCatalogBookLayout()
                 OfficialCatalogSearchChanged()
                 if IsObject(page.CatalogView.Selected) || page.CatalogView.Install.Visible
                     throw Error("Catalog filtering left a stale install target.")
+                if page.CatalogView.Feedback.Text != "No extensions found."
+                    || !page.CatalogView.Feedback.Visible
+                    || MeasureAccessibleSingleLineText(page.CatalogView.Feedback, "No extensions found.").Height
+                        < MeasureAccessibleSingleLineText(copy, "No extensions found.").Height
+                    throw Error("Catalog empty-state feedback is missing or undersized.")
             }
             finally
             {
@@ -8659,23 +8666,105 @@ CheckOfficialCatalogBookLayout()
     }
 }
 
-CheckBookSearchFramePixels(frame)
+BookSearchFrameSamples(frame)
 {
     rect := Buffer(16, 0)
     if !DllCall("GetClientRect", "Ptr", frame.Hwnd, "Ptr", rect)
         throw Error("Search frame HWND is unavailable.")
     width := NumGet(rect, 8, "Int"), height := NumGet(rect, 12, "Int")
     scale := width / 355
-    centerX := Round(16 * scale), lensY := Round(height / 2 - 7.5 * scale)
-    interior := NativeListScrollPixelColor(frame, Round(width / 2), Round(height / 2))
-    corner := NativeListScrollPixelColor(frame, 0, 0)
-    lens := NativeListScrollPixelColor(frame, centerX, lensY)
-    edge := NativeListScrollPixelColor(frame, Round(width / 2), Max(0, Round(scale * 0.65)))
-    if interior != 0xA2CEE2 || corner = interior || corner = 0xFFFFFFFF
-        || lens = 0xFFFFFFFF || edge = 0xFFFFFFFF
-        || SearchFramePixelBrightness(lens) >= SearchFramePixelBrightness(interior) - 80
-        || SearchFramePixelBrightness(edge) >= SearchFramePixelBrightness(interior) - 40
-        throw Error("Search frame border, rounded corner or lens was not rendered.")
+    return [{X: Round(width / 2), Y: Round(height / 2)}, {X: 0, Y: 0},
+        {X: Round(16 * scale), Y: Round(height / 2 - 7.5 * scale)},
+        {X: Round(width / 2), Y: Max(1, Round(scale * 1.3))},
+        {X: Round(16 * scale), Y: Round(height / 2 - 2 * scale)},
+        {X: Round(24 * scale), Y: Round(height / 2 + 6 * scale)}]
+}
+
+CheckBookSearchFramePixels(frame)
+{
+    bitmap := DllCall("SendMessageW", "Ptr", frame.Hwnd, "UInt", 0x0173, "Ptr", 0, "Ptr", 0, "Ptr")
+    dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", 0, "Ptr")
+    previous := 0
+    if !dc || !bitmap
+    {
+        if dc
+            DllCall("gdi32\DeleteDC", "Ptr", dc)
+        throw Error("Native search artwork is missing.")
+    }
+    samples := BookSearchFrameSamples(frame)
+    try
+    {
+        previous := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
+        if !previous || previous = -1
+            throw Error("Could not read native search artwork.")
+        for sample in samples
+        {
+            sample.Color := DllCall("gdi32\GetPixel", "Ptr", dc, "Int", sample.X, "Int", sample.Y, "UInt")
+            if sample.Color = 0xFFFFFFFF
+                throw Error("Search artwork sample is unavailable.")
+        }
+        interior := samples[1].Color
+        if interior != 0xA2CEE2 || samples[2].Color = interior
+            || SearchFramePixelBrightness(samples[3].Color) >= SearchFramePixelBrightness(interior) - 80
+            || SearchFramePixelBrightness(samples[4].Color) >= SearchFramePixelBrightness(interior) - 80
+            || SearchFramePixelBrightness(samples[6].Color) >= SearchFramePixelBrightness(interior) - 60
+            throw Error("Search frame border, rounded corner, lens or handle was not rendered.")
+        return samples
+    }
+    finally
+    {
+        if previous && previous != -1
+            DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
+        DllCall("gdi32\DeleteDC", "Ptr", dc)
+    }
+}
+
+CheckBookSearchDesktop(page, view)
+{
+    samples := CheckBookSearchFramePixels(view.SearchFrame)
+    ; Only sample exposed portions of the frame, not the native edit or
+    ; its text. A native bitmap alone does not prove desktop visibility.
+    exposed := [samples[3], samples[4], samples[5], samples[6]]
+    page.BookBackground.GetPos(, , &w, &h)
+    page.Opt("+AlwaysOnTop")
+    try
+    {
+        PresentPreparedWindow(page, "NA Center w" w " h" h)
+        for sample in exposed
+        {
+            point := Buffer(8, 0)
+            NumPut("Int", sample.X, "Int", sample.Y, point)
+            if !DllCall("ClientToScreen", "Ptr", view.SearchFrame.Hwnd, "Ptr", point)
+                throw Error("Could not locate visible search frame.")
+            sample.ScreenX := NumGet(point, 0, "Int"), sample.ScreenY := NumGet(point, 4, "Int")
+        }
+        Loop 40
+        {
+            screen := DllCall("GetDC", "Ptr", 0, "Ptr")
+            if !screen
+                throw Error("Could not inspect desktop search artwork.")
+            matches := true
+            try
+            {
+                for sample in exposed
+                {
+                    actual := DllCall("gdi32\GetPixel", "Ptr", screen, "Int", sample.ScreenX, "Int", sample.ScreenY, "UInt")
+                    if actual = 0xFFFFFFFF || actual != sample.Color
+                        matches := false
+                }
+            }
+            finally DllCall("ReleaseDC", "Ptr", 0, "Ptr", screen)
+            if matches
+                return
+            Sleep(25)
+        }
+        throw Error("Search magnifier and border were not visible on the desktop.")
+    }
+    finally
+    {
+        page.Hide()
+        page.Opt("-AlwaysOnTop")
+    }
 }
 
 SearchFramePixelBrightness(color)
