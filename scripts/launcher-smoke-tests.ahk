@@ -8780,8 +8780,8 @@ SearchFramePixelBrightness(color)
 
 CheckExtensionEnvironmentFixture()
 {
-    global MacroRoot
-    original := MacroRoot
+    global MacroRoot, MacroItems
+    original := MacroRoot, originalItems := MacroItems
     root := A_Temp "\tes3np-environment-check-" NewLauncherFileId()
     first := root "\package-20261211000000-" NewLauncherFileId()
     second := root "\package-20261211000001-" NewLauncherFileId()
@@ -8797,7 +8797,7 @@ CheckExtensionEnvironmentFixture()
             return false
         FileAppend("one", firstData "\settings.ini", "UTF-8-RAW")
         FileAppend("two", secondData "\settings.ini", "UTF-8-RAW")
-        code := 'global ExampleDataDir := A_AppData "\TES3NP-fixture"' Chr(13) Chr(10)
+        code := 'global ExampleDataDir := A_AppData "\TES3NP-fixture"' Chr(13) Chr(10) "^!j::return" Chr(13) Chr(10)
         path := second "\sample.ahk"
         FileAppend(code, path, "UTF-8-RAW")
         scan := ExtensionScanPaths(second)
@@ -8807,11 +8807,23 @@ CheckExtensionEnvironmentFixture()
         if !ExtensionPathsOverlap(key, key "\settings.ini") || ExtensionPathsOverlap(key, key "-other")
             return false
         FileAppend(code, first "\sample.ahk", "UTF-8-RAW")
+        MacroItems := [{Folder: first, Name: "First fixture", Kind: "Macro", ProcessHandle: 0}]
+        review := ExtensionReviewPaths(second)
+        if !InStr(review.Text, "Path overlap with First fixture") || !InStr(review.Text, "Potential hotkey overlap")
+            return false
         if !ExtensionRedirectPath(second, scan.Paths[1], "redirect-" NewLauncherFileId())
             return false
         if ExtensionScanPaths(second).Paths.Length || !(FileRead(first "\sample.ahk", "UTF-8") == code)
             return false
-        if !IsObject(MacroSourceSnapshot(first))
+        snapshot := MacroSourceSnapshot(first)
+        if !IsObject(snapshot) || !SaveMacroSourceSnapshot(first, snapshot)
+            || !MarkExtensionPathReviewed(first, "accepted") || !ExtensionPathReviewCurrent(first)
+            return false
+        FileAppend("local", firstData "\trace.log", "UTF-8-RAW")
+        if !ExtensionPathReviewCurrent(first)
+            return false
+        FileAppend(Chr(10) "; source changed", first "\sample.ahk", "UTF-8-RAW")
+        if ExtensionPathReviewCurrent(first)
             return false
         RemoveOwnedExtensionPackage(second)
         if DirExist(second) || FileRead(firstData "\settings.ini", "UTF-8") != "one"
@@ -8831,7 +8843,7 @@ CheckExtensionEnvironmentFixture()
         return false
     finally
     {
-        MacroRoot := original
+        MacroRoot := original, MacroItems := originalItems
         try DeleteLauncherStagingTree(root)
     }
 }

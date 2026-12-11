@@ -1024,7 +1024,7 @@ CollectMacroSourceSnapshot(folder, relative, records, &total, &visited, depth)
             return false
         if InStr(A_LoopFileAttrib, "L")
             continue
-        if !depth && A_LoopFileName = ".tes3np-data"
+        if !depth && IsExtensionDataLeaf(A_LoopFileName)
             continue
         name := relative = "" ? A_LoopFileName : relative "\" A_LoopFileName
         if InStr(A_LoopFileAttrib, "D")
@@ -1145,7 +1145,8 @@ UpdateInstalledMacros(*)
             if IniRead(manifest, "Macro", "PanelProtocol", "") = "1"
                 && !IsObject(ReadNativeMacroPanelSpec(item.Folder))
                 throw Error("Invalid macro panel.")
-            if !CheckExtensionPathReview(item.Folder, item.Name, false, item.Folder)
+            reviewStatus := CheckExtensionPathReview(item.Folder, item.Name, false, item.Folder)
+            if !reviewStatus
             {
                 blocked += 1
                 continue
@@ -1164,6 +1165,7 @@ UpdateInstalledMacros(*)
                     IniWrite(item.Entry, metadata, "Macro", "Entry")
                 throw Error("Could not save source snapshot.")
             }
+            MarkExtensionPathReviewed(item.Folder, reviewStatus)
             item.Entry := entry
             item.SourceChanged := false
             item.LastError := ""
@@ -1350,7 +1352,8 @@ FinishMacroImport(pending)
     name := SubStr(Trim(name), 1, 100)
     if name = ""
         name := "Macro"
-    if !CheckExtensionPathReview(pending.Folder, name, true)
+    reviewStatus := CheckExtensionPathReview(pending.Folder, name, true)
+    if !reviewStatus
     {
         DeleteLauncherStagingTree(pending.Folder)
         return
@@ -1364,10 +1367,10 @@ FinishMacroImport(pending)
     ; Immutable unique install folders allow ZIPs with the same display name.
     destination := MacroRoot "\package-" FormatTime(, "yyyyMMddHHmmss") "-" NewLauncherFileId()
     DirMove(pending.Folder, destination)
-    AddImportedMacro(destination, name, description, entry)
+    AddImportedMacro(destination, name, description, entry, "Macro", "", reviewStatus)
 }
 
-AddImportedMacro(folder, name, description, entry, kind := "Macro", target := "")
+AddImportedMacro(folder, name, description, entry, kind := "Macro", target := "", reviewStatus := "")
 {
     global MacroPage, MacroItems, MacroList, MacroScrollOffset
     try
@@ -1381,6 +1384,8 @@ AddImportedMacro(folder, name, description, entry, kind := "Macro", target := ""
             item.Official := ReadOfficialPackageIdentity(folder)
             MacroItems.Push(item)
             RefreshMacroSourceChange(item, true)
+            if reviewStatus != "" && item.Kind = "Macro"
+                MarkExtensionPathReviewed(folder, reviewStatus)
             MacroList.Modify(row, "Select Focus")
             MacroScrollOffset := Max(0, row - 1)
             RefreshMacroButtons()
@@ -1526,7 +1531,7 @@ RunSelectedMacro(*)
             if !ValidMacroEntry(macro.Folder, macro.Entry)
                 throw Error("Script no longer exists")
             SplitPath(entry, , &directory)
-            if !PrepareExtensionData(macro)
+            if !EnsureExtensionPathReviewed(macro) || !PrepareExtensionData(macro)
                 return
             ; Macro-specific shortcuts and settings belong to the script.
             sessionOptIn := IniRead(macro.Folder "\macro.ini", "Macro", "SessionProtocol", "") = "1"
@@ -1758,7 +1763,9 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
         }
         if choice.Action = "attach" && !MacroExistingClaimAvailable(choice.Claim)
             return false
-        folder := A_Temp "\tes3np-macro-session-" NewLauncherFileId()
+        sessionBase := IsObject(item) && IniRead(item.Folder "\macro.ini", "Macro", "DataProtocol", "") = "1"
+            ? ExtensionDataDirectory(item.Folder, true) "\temp" : A_Temp
+        folder := sessionBase "\tes3np-macro-session-" NewLauncherFileId()
         if FileExist(folder)
             throw Error("Macro session directory already exists")
         DirCreate(folder)

@@ -656,7 +656,7 @@ ContinueOfficialExtensionUpdates()
         MsgBox(blocked " official extension update(s) could not start. Stop running extensions and keep their original package files unchanged before updating.", "Update Extensions")
 }
 
-WriteOfficialPackageRegistration(folder, entry, name, script)
+WriteOfficialPackageRegistration(folder, entry, name, script, reviewStatus := "")
 {
     path := folder "\.tes3np-package.ini"
     IniWrite(Chr(34) name Chr(34), path, "Macro", "Name")
@@ -681,6 +681,8 @@ WriteOfficialPackageRegistration(folder, entry, name, script)
         || identity.Sha256 != entry.Sha256 || !OfficialPackageMatches(folder, identity)
         || !IsObject(snapshot) || !SaveMacroSourceSnapshot(folder, snapshot)
         throw Error("Could not register verified extension.")
+    if reviewStatus != "" && !MarkExtensionPathReviewed(folder, reviewStatus)
+        throw Error("Could not record extension path review.")
 }
 
 ; Copy only non-distributed files. Never overwrite extras that collide with
@@ -899,7 +901,7 @@ CleanupMacroImportStage(pending)
         DeleteLauncherStagingTree(pending.Folder)
 }
 
-CommitOfficialExtensionUpdate(pending, entry, script)
+CommitOfficialExtensionUpdate(pending, entry, script, reviewStatus := "")
 {
     global MacroList, MacroItems, OfficialExtensionCatalog
     target := pending.OfficialTarget
@@ -917,7 +919,7 @@ CommitOfficialExtensionUpdate(pending, entry, script)
         oldFiles[file.Path] := true
     visited := 0, bytes := 0
     CopyOfficialExtensionExtras(target.Folder, replacement, oldFiles, &visited, &bytes)
-    WriteOfficialPackageRegistration(replacement, entry, target.Name, script)
+    WriteOfficialPackageRegistration(replacement, entry, target.Name, script, reviewStatus)
     journal := pending.Folder "\.tes3np-update-journal.ini"
     previousCritical := Critical("On")
     try
@@ -978,19 +980,20 @@ FinishOfficialPackageImport(pending)
         || (IniRead(manifest, "Macro", "PanelProtocol", "") = "1" && !IsObject(ReadNativeMacroPanelSpec(package)))
         throw Error("Invalid official extension manifest.")
     exclude := IsObject(pending.OfficialTarget) ? pending.OfficialTarget.Folder : ""
-    if !CheckExtensionPathReview(package, entry.Name, false, exclude)
+    reviewStatus := CheckExtensionPathReview(package, entry.Name, false, exclude)
+    if !reviewStatus
     {
         DeleteLauncherStagingTree(pending.Folder)
         return
     }
     if IsObject(pending.OfficialTarget)
     {
-        CommitOfficialExtensionUpdate(pending, entry, script)
+        CommitOfficialExtensionUpdate(pending, entry, script, reviewStatus)
         return
     }
     if FindOfficialExtension(entry.Id)
         throw Error("Official extension is already installed.")
-    WriteOfficialPackageRegistration(package, entry, entry.Name, script)
+    WriteOfficialPackageRegistration(package, entry, entry.Name, script, reviewStatus)
     destination := MacroRoot "\package-" FormatTime(, "yyyyMMddHHmmss") "-" NewLauncherFileId()
     DirMove(package, destination)
     DeleteLauncherStagingTree(pending.Folder)

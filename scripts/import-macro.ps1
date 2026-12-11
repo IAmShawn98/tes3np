@@ -30,7 +30,7 @@ try {
         $isDirectory = $name.EndsWith('/')
         if ($isDirectory) { $name = $name.Substring(0, $name.Length - 1) }
         $parts = $name.Split('/')
-        if ($parts[0] -in $reserved) { throw 'Archive contains a reserved launcher filename.' }
+        if ($parts[0] -in $reserved -or $parts[0] -like '.tes3np-data-import-*') { throw 'Archive contains a reserved launcher filename.' }
         foreach ($part in $parts) {
             if (!$part -or $part -match '[\x00-\x1F<>:"|?*]|[ .]$' -or
                 $part -match '^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\s*\.|$)') {

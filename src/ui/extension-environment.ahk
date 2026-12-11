@@ -75,6 +75,11 @@ ExtensionPathsOverlap(a, b)
     return a != "" && b != "" && (a = b || InStr(a, b "\") = 1 || InStr(b, a "\") = 1)
 }
 
+IsExtensionDataLeaf(name)
+{
+    return name = ".tes3np-data" || RegExMatch(name, "i)\A\.tes3np-data-import-[0-9a-f]{32}\z")
+}
+
 ExtensionScanPaths(folder)
 {
     scan := {Paths: [], Hotkeys: [], Unknown: false, Files: 0, Bytes: 0, Visited: 0}
@@ -98,7 +103,7 @@ ExtensionScanFolder(folder, relative, scan, depth)
             scan.Unknown := true
             continue
         }
-        if !depth && A_LoopFileName = ".tes3np-data"
+        if !depth && IsExtensionDataLeaf(A_LoopFileName)
             continue
         name := relative = "" ? A_LoopFileName : relative "\" A_LoopFileName
         if InStr(A_LoopFileAttrib, "D")
@@ -180,7 +185,8 @@ ExtensionScanText(source, file, simple, scan)
                 scan.Unknown := true
             position += StrLen(literal[0])
         }
-        if RegExMatch(line, 'i)\bA_ScriptDir\s+"\\\.\.(?:\\|")')
+        if RegExMatch(line, 'i)"(?:\.\.[\\/]|%[^%]+%[\\/])') || RegExMatch(line, "i)\bA_WorkingDir\b")
+            || (RegExMatch(line, "i)\bSetWorkingDir\b") && !RegExMatch(line, "i)\bSetWorkingDir\s*\(?\s*A_ScriptDir\s*\)?\s*$"))
             scan.Unknown := true
     }
 }
@@ -221,6 +227,11 @@ ExtensionReviewPaths(folder, exclude := "")
     {
         if item.Kind != "Macro" || item.Folder = exclude
             continue
+        if installed.Length >= 128
+        {
+            incoming.Unknown := true
+            break
+        }
         installed.Push({Name: item.Name, Scan: ExtensionScanPaths(item.Folder)})
     }
     result := {Scan: incoming, Records: [], CanResolve: false, Text: ""}
@@ -320,11 +331,12 @@ ExtensionRedirectPath(folder, record, redirect)
 
 CheckExtensionPathReview(folder, name, allowRewrite := false, exclude := "")
 {
+    resolved := false
     Loop 2
     {
         review := ExtensionReviewPaths(folder, exclude)
         if review.Text = ""
-            return true
+            return resolved ? "resolved" : "clear"
         choices := []
         if allowRewrite && review.CanResolve
             choices.Push({Caption: "Resolve Conflict", Description: "Redirect recognizable directory declarations into this installation. Start with empty local data.", Action: "resolve"})
@@ -336,7 +348,7 @@ CheckExtensionPathReview(folder, name, allowRewrite := false, exclude := "")
         if !IsObject(choice) || choice.Action = "cancel"
             return false
         if choice.Action = "accept"
-            return true
+            return "accepted"
         if choice.Action != "resolve" || !allowRewrite
             return false
         redirects := Map()
@@ -358,7 +370,7 @@ CheckExtensionPathReview(folder, name, allowRewrite := false, exclude := "")
             if !found
                 throw Error("Could not safely redirect the selected path. Original upload unchanged.")
         }
-        allowRewrite := false
+        resolved := true, allowRewrite := false
     }
     return false
 }
@@ -456,7 +468,7 @@ ExtensionLegacyDataSpec(folder)
     if relative = "" && list = ""
         return 0
     if !RegExMatch(relative, "i)\A[a-z0-9_-][a-z0-9_. -]{0,79}\z")
-        || RegExMatch(relative, "[ .]$") || list = ""
+        || RegExMatch(relative, "i)[ .]$|^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)") || list = ""
         throw Error("Invalid legacy data declaration.")
     names := [], seen := Map()
     seen.CaseSense := "Off"
@@ -464,6 +476,7 @@ ExtensionLegacyDataSpec(folder)
     {
         if names.Length >= 8 || seen.Has(value)
             || !RegExMatch(value, "i)\A[a-z0-9][a-z0-9_.-]{0,79}\z")
+            || !RegExMatch(value, "i)\.(ini|json|txt|dat|cfg|csv)$")
             || RegExMatch(value, "i)[.]$|^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)")
             throw Error("Invalid legacy data filename.")
         seen[value] := true
@@ -478,8 +491,10 @@ PrepareExtensionData(item)
     spec := ExtensionLegacyDataSpec(item.Folder)
     if !IsObject(spec) || DirExist(data)
         return true
-    if !IsPlainLauncherFolder(spec.Root)
+    if !FileExist(spec.Root)
         return true
+    if !IsPlainLauncherFolder(spec.Root)
+        throw Error("Legacy data directory cannot be copied safely.")
     names := [], text := ""
     for name in spec.Names
     {
@@ -510,6 +525,11 @@ PrepareExtensionData(item)
     }
     if choice.Action != "copy"
         return false
+    if ExtensionLegacyWriterRunning(item, spec.Root)
+    {
+        MsgBox("Stop other extensions using the original data before copying it.", "Extension Data", "Icon!")
+        return false
+    }
     if !ExtensionCopyLegacyData(item.Folder, data, spec.Root, names)
         throw Error("Existing data changed or could not be copied. Original files were not modified.")
     return true
@@ -554,4 +574,91 @@ ExtensionCopyLegacyData(folder, data, source, names)
     finally
         if DirExist(stage)
             DeleteLauncherStagingTree(stage)
+}
+
+
+ExtensionLegacyWriterRunning(item, path)
+{
+    global MacroItems
+    key := ExtensionPathKey(path)
+    for other in MacroItems
+    {
+        if other = item || other.Kind != "Macro" || !MacroProcessRunning(other)
+            continue
+        for record in ExtensionScanPaths(other.Folder).Paths
+            if ExtensionPathsOverlap(record.Key, key)
+                return true
+    }
+    return false
+}
+
+ExtensionPathReviewFingerprint(folder)
+{
+    try
+    {
+        state := folder "\.tes3np-source-state.txt"
+        attrs := FileExist(state)
+        if attrs = "" || RegExMatch(attrs, "[DL]") || FileGetSize(state) > 262144
+            return ""
+        snapshot := MacroSourceSnapshot(folder)
+        if !IsObject(snapshot) || !(FileRead(state, "UTF-8") == snapshot.Text)
+            return ""
+        digest := SHA256File(state)
+        return RegExMatch(digest, "\A[0-9a-f]{64}\z") ? digest : ""
+    }
+    catch
+        return ""
+}
+
+MarkExtensionPathReviewed(folder, status)
+{
+    if status != "clear" && status != "resolved" && status != "accepted"
+        return false
+    path := folder "\.tes3np-package.ini"
+    attrs := FileExist(path)
+    digest := ExtensionPathReviewFingerprint(folder)
+    if digest = "" || attrs = "" || RegExMatch(attrs, "[DL]")
+        return false
+    try
+    {
+        IniWrite(status, path, "PathReview", "Status")
+        IniWrite(digest, path, "PathReview", "SourceSha256")
+        return IniRead(path, "PathReview", "SourceSha256", "") = digest
+            && IniRead(path, "PathReview", "Status", "") = status
+    }
+    catch
+        return false
+}
+
+ExtensionPathReviewCurrent(folder)
+{
+    path := folder "\.tes3np-package.ini"
+    attrs := FileExist(path)
+    if attrs = "" || RegExMatch(attrs, "[DL]")
+        return false
+    try
+    {
+        digest := ExtensionPathReviewFingerprint(folder)
+        status := IniRead(path, "PathReview", "Status", "")
+        return digest != "" && IniRead(path, "PathReview", "SourceSha256", "") = digest
+            && (status = "clear" || status = "resolved" || status = "accepted")
+    }
+    catch
+        return false
+}
+
+EnsureExtensionPathReviewed(item)
+{
+    if ExtensionPathReviewCurrent(item.Folder)
+        return true
+    before := MacroSourceSnapshot(item.Folder)
+    status := CheckExtensionPathReview(item.Folder, item.Name, false, item.Folder)
+    if !status
+        return false
+    after := MacroSourceSnapshot(item.Folder)
+    if IsObject(before) && (!IsObject(after) || !(before.Text == after.Text))
+        return false
+    ; If no reliable source fingerprint exists, require another review next run.
+    MarkExtensionPathReviewed(item.Folder, status)
+    return true
 }
