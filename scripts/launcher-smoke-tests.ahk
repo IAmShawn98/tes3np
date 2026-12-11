@@ -8618,7 +8618,12 @@ CheckOfficialCatalogBookLayout()
                     copy.GetPos(, &copyY, , &copyH)
                     page.ExtensionTabs[1].GetPos(, &tabY, , &tabH)
                     page.ExtensionTabs[2].GetPos(, &secondY, , &secondH)
-                    view.Search.GetPos(, &searchY, , &searchH)
+                    view.SearchFrame.GetPos(&frameX, &searchY, &frameW, &searchH)
+                    view.Search.GetPos(&editX, &editY, &editW, &editH)
+                    if editX < frameX + BookS(30) || editX + editW >= frameX + frameW
+                        || editY <= searchY || editY + editH >= searchY + searchH
+                        throw Error("Search edit is not inset within its decorative frame.")
+                    CheckBookSearchFramePixels(view.SearchFrame)
                     view.Name.GetPos(, &nameY, , &nameH)
                     view.Description.GetPos(, &descriptionY, &descriptionW, &descriptionH)
                     view.Install.GetPos(, &installY, , &installH)
@@ -8652,4 +8657,28 @@ CheckOfficialCatalogBookLayout()
         AccessibilityTextSize := savedMode, LauncherGui := savedOwner, Profiles := savedProfiles
         ButtonPaint.BookExtended := savedImage
     }
+}
+
+CheckBookSearchFramePixels(frame)
+{
+    rect := Buffer(16, 0)
+    if !DllCall("GetClientRect", "Ptr", frame.Hwnd, "Ptr", rect)
+        throw Error("Search frame HWND is unavailable.")
+    width := NumGet(rect, 8, "Int"), height := NumGet(rect, 12, "Int")
+    scale := width / 355
+    centerX := Round(16 * scale), lensY := Round(height / 2 - 7.5 * scale)
+    interior := NativeListScrollPixelColor(frame, Round(width / 2), Round(height / 2))
+    corner := NativeListScrollPixelColor(frame, 0, 0)
+    lens := NativeListScrollPixelColor(frame, centerX, lensY)
+    edge := NativeListScrollPixelColor(frame, Round(width / 2), Max(0, Round(scale * 0.65)))
+    if interior != 0xA2CEE2 || corner = interior || corner = 0xFFFFFFFF
+        || lens = 0xFFFFFFFF || edge = 0xFFFFFFFF
+        || SearchFramePixelBrightness(lens) >= SearchFramePixelBrightness(interior) - 80
+        || SearchFramePixelBrightness(edge) >= SearchFramePixelBrightness(interior) - 40
+        throw Error("Search frame border, rounded corner or lens was not rendered.")
+}
+
+SearchFramePixelBrightness(color)
+{
+    return (color & 255) + ((color >> 8) & 255) + ((color >> 16) & 255)
 }

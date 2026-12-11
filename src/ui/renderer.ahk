@@ -1326,6 +1326,133 @@ PaintNativeGoldCaption(hwnd, targetDC)
     }
 }
 
+; Paint the decorative search frame without replacing the native Edit control.
+PrepareBookSearchFrame(page, frame)
+{
+    global BookSearchFrameCallback
+    if !IsSet(BookSearchFrameCallback)
+        BookSearchFrameCallback := CallbackCreate(BookSearchFrameWindowProc, "Fast", 6)
+    if !DllCall("comctl32\SetWindowSubclass", "Ptr", frame.Hwnd,
+        "Ptr", BookSearchFrameCallback, "UPtr", 1, "UPtr", page.Hwnd, "Int")
+        throw OSError()
+}
+
+BookSearchFrameWindowProc(hwnd, message, wParam, lParam, subclassId, reference)
+{
+    global BookSearchFrameCallback
+    if message = 0x0082
+        DllCall("comctl32\RemoveWindowSubclass", "Ptr", hwnd, "Ptr", BookSearchFrameCallback, "UPtr", 1)
+    if message = 0x0014
+        return 1
+    if message = 0x000F
+    {
+        paint := Buffer(A_PtrSize = 8 ? 72 : 64, 0)
+        dc := DllCall("BeginPaint", "Ptr", hwnd, "Ptr", paint, "Ptr")
+        try
+        {
+            if dc
+                PaintBookSearchFrame(hwnd, dc, reference)
+        }
+        finally DllCall("EndPaint", "Ptr", hwnd, "Ptr", paint)
+        return 0
+    }
+    if message = 0x0318
+    {
+        if wParam
+            PaintBookSearchFrame(hwnd, wParam, reference)
+        return 0
+    }
+    return DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", message,
+        "Ptr", wParam, "Ptr", lParam, "Ptr")
+}
+
+PaintBookSearchFrame(hwnd, target, ownerHwnd)
+{
+    global ButtonPaint
+    rect := Buffer(16, 0)
+    if !target || !DllCall("GetClientRect", "Ptr", hwnd, "Ptr", rect)
+        return
+    width := NumGet(rect, 8, "Int"), height := NumGet(rect, 12, "Int")
+    if width < 4 || height < 4
+        return
+    dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", target, "Ptr")
+    if !dc
+        return
+    bitmap := 0, previous := 0, graphics := 0, path := 0, fill := 0, border := 0, iconPen := 0
+    try
+    {
+        bitmap := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", target, "Int", width, "Int", height, "Ptr")
+        if !bitmap
+            return
+        previous := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
+        if !previous || previous = -1
+            return
+        page := GuiFromHwnd(ownerHwnd)
+        bounds := IsObject(page) ? BookPictureBounds(page, hwnd) : 0
+        copied := CopyNativeBookPictureSlice(bounds, dc, width, height)
+        if DllCall("gdiplus\GdipCreateFromHDC", "Ptr", dc, "Ptr*", &graphics)
+            return
+        if !copied
+        {
+            DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0xFFE2CEA2)
+            if IsObject(bounds)
+            {
+                bookImage := page.HasOwnProp("BookExtra") && page.BookExtra && ButtonPaint.BookExtended ? ButtonPaint.BookExtended : ButtonPaint.Book
+                if bookImage
+                    DllCall("gdiplus\GdipDrawImageRectI", "Ptr", graphics, "Ptr", bookImage,
+                        "Int", -bounds.X, "Int", -bounds.Y, "Int", bounds.Width, "Int", bounds.Height)
+            }
+        }
+        DllCall("gdiplus\GdipSetSmoothingMode", "Ptr", graphics, "Int", 4)
+        scale := width / 355
+        inset := Max(0.5, scale * 0.65), diameter := Min(height - 2 * inset, 10 * scale)
+        left := inset, top := inset, right := width - inset, bottom := height - inset
+        if DllCall("gdiplus\GdipCreatePath", "Int", 0, "Ptr*", &path)
+            return
+        DllCall("gdiplus\GdipAddPathArc", "Ptr", path, "Float", left, "Float", top, "Float", diameter, "Float", diameter, "Float", 180, "Float", 90)
+        DllCall("gdiplus\GdipAddPathArc", "Ptr", path, "Float", right - diameter, "Float", top, "Float", diameter, "Float", diameter, "Float", 270, "Float", 90)
+        DllCall("gdiplus\GdipAddPathArc", "Ptr", path, "Float", right - diameter, "Float", bottom - diameter, "Float", diameter, "Float", diameter, "Float", 0, "Float", 90)
+        DllCall("gdiplus\GdipAddPathArc", "Ptr", path, "Float", left, "Float", bottom - diameter, "Float", diameter, "Float", diameter, "Float", 90, "Float", 90)
+        DllCall("gdiplus\GdipClosePathFigure", "Ptr", path)
+        if DllCall("gdiplus\GdipCreateSolidFill", "UInt", 0xFFE2CEA2, "Ptr*", &fill)
+            || DllCall("gdiplus\GdipCreatePen1", "UInt", 0xFF795D36, "Float", Max(1, scale * 1.2), "Int", 2, "Ptr*", &border)
+            || DllCall("gdiplus\GdipCreatePen1", "UInt", 0xFF382314, "Float", Max(1, scale * 2.4), "Int", 2, "Ptr*", &iconPen)
+            return
+        DllCall("gdiplus\GdipFillPath", "Ptr", graphics, "Ptr", fill, "Ptr", path)
+        DllCall("gdiplus\GdipDrawPath", "Ptr", graphics, "Ptr", border, "Ptr", path)
+        ; Lens and diagonal handle use the same ink as the native edit text.
+        centerX := 16 * scale, centerY := height / 2 - 2 * scale, radius := 5.5 * scale
+        DllCall("gdiplus\GdipDrawEllipse", "Ptr", graphics, "Ptr", iconPen,
+            "Float", centerX - radius, "Float", centerY - radius, "Float", radius * 2, "Float", radius * 2)
+        DllCall("gdiplus\GdipSetPenStartCap", "Ptr", iconPen, "Int", 2)
+        DllCall("gdiplus\GdipSetPenEndCap", "Ptr", iconPen, "Int", 2)
+        DllCall("gdiplus\GdipDrawLine", "Ptr", graphics, "Ptr", iconPen,
+            "Float", centerX + radius * 0.72, "Float", centerY + radius * 0.72,
+            "Float", centerX + 11 * scale, "Float", centerY + 11 * scale)
+        DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics), graphics := 0
+        DllCall("gdi32\BitBlt", "Ptr", target, "Int", 0, "Int", 0, "Int", width, "Int", height,
+            "Ptr", dc, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
+    }
+    finally
+    {
+        if iconPen
+            DllCall("gdiplus\GdipDeletePen", "Ptr", iconPen)
+        if border
+            DllCall("gdiplus\GdipDeletePen", "Ptr", border)
+        if fill
+            DllCall("gdiplus\GdipDeleteBrush", "Ptr", fill)
+        if path
+            DllCall("gdiplus\GdipDeletePath", "Ptr", path)
+        if graphics
+            DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
+        if previous && previous != -1
+            DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
+        if bitmap
+            DllCall("gdi32\DeleteObject", "Ptr", bitmap)
+        DllCall("gdi32\DeleteDC", "Ptr", dc)
+    }
+}
+
 SetNativeGoldCaption(label, text)
 {
     if label.Text != text
