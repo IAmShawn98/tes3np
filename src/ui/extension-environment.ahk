@@ -1593,13 +1593,17 @@ ExtensionReviewClose(state, action, *)
     CloseGoldNativePrompt(state.Panel)
 }
 
-ExtensionReviewAddAction(panel, y, width, caption, description, action)
+ExtensionReviewAddAction(panel, y, width, caption, description, action, alternatives := unset)
 {
     global ButtonFaces
-    button := AddStyledButton(panel, 28, y, width, 44, caption, action)
+    button := AddStyledButton(panel, 28, y, width, 48, caption, action)
     ButtonFaces[button.Hwnd].AccessibleWrappedButton := true
-    extent := MeasureAccessibleWrappedText(button, caption, width - 20)
-    height := Max(44, extent + 14)
+    extent := MeasureAccessibleWrappedText(button, caption, Max(1, width - 24))
+    ; Reserve space for every dynamic caption before scaling the dialog.
+    if IsSet(alternatives)
+        for alternative in alternatives
+            extent := Max(extent, MeasureAccessibleWrappedText(button, alternative, Max(1, width - 24)))
+    height := Max(48, extent + 20)
     MoveStyledButton(button, 28, y, width, height)
     y += height + 6
     SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
@@ -1690,13 +1694,27 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         countHeight := Max(30, MeasureAccessibleWrappedText(state.Count, countSample, contentWidth - 168) + 8)
         state.Count.Move(188, y, contentWidth - 160, countHeight)
         y += countHeight + 6
-        state.Detail := panel.Add("Edit", "x28 y" y " w" (contentWidth - 116) " h72 ReadOnly Multi +VScroll Background171008 cEDE1C9", "")
-        state.Copy := AddStyledButton(panel, 28 + contentWidth - 110, y, 110, 38, "Copy Path",
+        ; Copy Path is a themed action too. Measure its actual accessible
+        ; font instead of assuming a fixed 110-by-38 pixel button fits.
+        state.Copy := AddStyledButton(panel, 28 + contentWidth - 160, y, 160, 48, "Copy Path",
             ExtensionReviewCopyPath.Bind(state))
+        ButtonFaces[state.Copy.Hwnd].AccessibleWrappedButton := true
+        copyWidth := Min(Floor(contentWidth / 3), Max(160,
+            MeasureAccessibleSingleLineText(state.Copy, "Copy Path").Width + 32))
+        copyHeight := Max(48, MeasureAccessibleWrappedText(state.Copy, "Copy Path", copyWidth - 24) + 20)
+        MoveStyledButton(state.Copy, 28 + contentWidth - copyWidth, y, copyWidth, copyHeight)
         state.Copy.Enabled := false
-        y += 80
+        detailHeight := Max(72, copyHeight)
+        SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+        state.Detail := panel.Add("Edit", "x28 y" y " w" (contentWidth - copyWidth - 6)
+            . " h" detailHeight " ReadOnly Multi +VScroll Background171008 cEDE1C9", "")
+        y += detailHeight + 8
+        resolveCaptions := []
+        for count in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+            resolveCaptions.Push(ExtensionReviewActionCaption(count, verb))
         action := ExtensionReviewAddAction(panel, y, contentWidth, ExtensionReviewActionCaption(11, verb),
-            "Redirect selected file paths without modifying existing files.", ExtensionReviewClose.Bind(state, "resolve"))
+            "Redirect selected file paths without modifying existing files.", ExtensionReviewClose.Bind(state, "resolve"),
+            resolveCaptions)
         state.Resolve := action.Button
         y := action.NextY
         action := ExtensionReviewAddAction(panel, y, contentWidth, ExtensionReviewAcceptCaption(review.Files.Length, verb),

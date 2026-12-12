@@ -9186,7 +9186,7 @@ PollExtensionReviewInputFixture(state)
         try CheckExtensionReviewVisibleCopy(panel, state.ExpectedFiles)
         catch Error as err
         {
-            FileAppend("FAIL: extension review text layout: " err.Message Chr(10), "**")
+            WriteMenuSmokeProgress("FAIL: extension review text layout: " SanitizeDiagnosticText(err.Message))
             ExitApp(217)
         }
         state.Sent := !!DllCall("PostMessageW", "Ptr", handle, "UInt", state.Message,
@@ -9199,7 +9199,7 @@ PollExtensionReviewInputFixture(state)
 ; Validate the visible, scaled production dialog, not its unscaled draft.
 CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
 {
-    global ButtonFaces
+    global ButtonFaces, LauncherScale, AccessibilityTextSize
     bounds := Buffer(16, 0)
     if !DllCall("GetClientRect", "Ptr", panel.Hwnd, "Ptr", bounds)
         throw Error("Review client bounds unavailable.")
@@ -9225,8 +9225,18 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
         if ButtonFaces.Has(control.Hwnd) && !ButtonFaces[control.Hwnd].HasOwnProp("IsLabel")
         {
             actions += 1
-            if MeasureAccessibleWrappedText(control, control.Text, Max(1, w - 8)) > h
-                throw Error("Review action caption exceeds its native height.")
+            captions := [control.Text]
+            if control = state.Resolve
+                for count in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+                    captions.Push(ExtensionReviewActionCaption(count, "Install"))
+            for caption in captions
+            {
+                required := MeasureAccessibleWrappedText(control, caption, Max(1, w - 8))
+                if required > h
+                    throw Error("Review action caption exceeds its native height: " caption
+                        . " | width=" w " height=" h " required=" required
+                        . " | scale=" LauncherScale " text=" AccessibilityTextSize)
+            }
         }
     }
     if actions != 4
