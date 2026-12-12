@@ -29,6 +29,15 @@ ButtonWindowProc(handle, message, wParam, lParam, subclassID, reference)
     }
     if message = 0x0014
         return 1
+    if message = 0x000A && ButtonFaces.Has(handle) ; WM_ENABLE
+    {
+        ; Enabled is part of the face cache key. Request a new paint even
+        ; when no mouse/focus state changes, including hidden dialogs.
+        result := DllCall("comctl32\DefSubclassProc", "Ptr", handle, "UInt", message,
+            "Ptr", wParam, "Ptr", lParam, "Ptr")
+        DllCall("InvalidateRect", "Ptr", handle, "Ptr", 0, "Int", 0)
+        return result
+    }
     if message = 0x0020 ; WM_SETCURSOR for our painted buttons
     {
         if ButtonFaces.Has(handle)
@@ -826,7 +835,8 @@ RenderButtonFace(wParam, lParam, *)
         }
         else if !nativeSlice
             DllCall("gdiplus\GdipDrawImageRectI", "Ptr", graphics, "Ptr", ButtonPaint.Parchment, "Int", Round(-49 * scale), "Int", Round((372 - face.Y) * scale), "Int", Round(318 * scale), "Int", Round(305 * scale))
-        shift := face.State = "down" ? 2 : 0
+        disabled := !isLabel && !face.Control.Enabled
+        shift := !disabled && face.State = "down" ? 2 : 0
         if isDiscordPortrait
             PaintLauncherDiscordPortrait(graphics, face, width, height)
         else if !isDiscordName && !isLabel
@@ -847,6 +857,8 @@ RenderButtonFace(wParam, lParam, *)
         textColor := face.HasOwnProp("TextColor") ? face.TextColor : isLabel ? 0x142338 : EnhancedReadability ? 0xFFFFFF : 0xCDEBFF
         if isSquareSlot
             textColor := face.SquareSelected ? 0xC9E1ED : face.Control.Enabled ? 0x5CA4C5 : 0x7794AA
+        if disabled
+            textColor := 0xC0CCD2 ; muted ivory, COLORREF
         DllCall("SetTextColor", "Ptr", dc, "UInt", textColor)
         bounds := Buffer(16, 0)
         NumPut("Int", 2, "Int", shift, "Int", width - 2, "Int", height + shift, bounds)
@@ -928,11 +940,17 @@ PaintButtonArtwork(graphics, face, width, height, shift)
     if face.HasOwnProp("SquareSlot")
         return PaintSquareSlotArtwork(graphics, face, width, height)
     scale := width / 220
+    disabled := !face.Control.Enabled
+    ; Only the caption moves on a press. Keep the complete artwork at the
+    ; same origin so the underlying Book/parchment cannot show through a gap.
+    shift := 0
+    innerX := face.Book ? 1 : Round(5 * scale)
+    innerY := face.Book ? 1 : Round(12 * scale)
+    innerW := Max(1, face.Book ? width - 2 : Round(210 * scale))
+    innerH := Max(1, face.Book ? height - 4 : Round(24 * scale))
     if face.HasOwnProp("IsChatTab")
     {
-        ; Keep the face fixed under the rim even when pressed. Fill the
-        ; transparent artwork edges with a matching bronze, not backdrop.
-        shift := 0
+        ; Keep the transparent tab edges filled with the matching bronze.
         tabBrush := 0
         if !DllCall("gdiplus\GdipCreateSolidFill", "UInt", 0xFF8F7855, "Ptr*", &tabBrush)
         {
@@ -940,17 +958,30 @@ PaintButtonArtwork(graphics, face, width, height, shift)
             DllCall("gdiplus\GdipDeleteBrush", "Ptr", tabBrush)
         }
     }
+    else
+    {
+        ; The face interior is opaque even when the artwork has translucent
+        ; pixels. Preserve the intentional transparent exterior margins.
+        backing := 0
+        if !DllCall("gdiplus\GdipCreateSolidFill", "UInt", 0xFF382817, "Ptr*", &backing)
+        {
+            DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", backing,
+                "Int", innerX, "Int", innerY, "Int", innerW, "Int", innerH)
+            DllCall("gdiplus\GdipDeleteBrush", "Ptr", backing)
+        }
+    }
     if face.Book
         DllCall("gdiplus\GdipDrawImageRectRectI", "Ptr", graphics, "Ptr", ButtonPaint.Artwork, "Int", 0, "Int", shift, "Int", width, "Int", height, "Int", 44, "Int", 171, "Int", 2086, "Int", 390, "Int", 2, "Ptr", 0, "Ptr", 0, "Ptr", 0)
     else
         DllCall("gdiplus\GdipDrawImageRectI", "Ptr", graphics, "Ptr", ButtonPaint.Artwork, "Int", 0, "Int", shift, "Int", width, "Int", height)
-    overlay := EnhancedReadability ? (face.State = "down" ? 0xE0100803 : face.State = "hover" ? 0xB06A4518 : 0xC0180C04) : (face.State = "down" ? 0xA02B190A : face.State = "hover" ? 0x802B190A : 0x602B190A)
-    selectedMacro := face.HasOwnProp("MacroSelected") && face.MacroSelected
+    overlay := disabled ? 0xE84B4842 : EnhancedReadability ? (face.State = "down" ? 0xE0100803 : face.State = "hover" ? 0xB06A4518 : 0xC0180C04) : (face.State = "down" ? 0xA02B190A : face.State = "hover" ? 0x802B190A : 0x602B190A)
+    selectedMacro := !disabled && face.HasOwnProp("MacroSelected") && face.MacroSelected
     if selectedMacro
         overlay := 0xA0583719
     brush := 0
     DllCall("gdiplus\GdipCreateSolidFill", "UInt", overlay, "Ptr*", &brush)
-    DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", brush, "Int", face.Book ? 1 : Round(5 * scale), "Int", (face.Book ? 1 : Round(12 * scale)) + shift, "Int", face.Book ? width - 2 : Round(210 * scale), "Int", face.Book ? height - 4 : Round(24 * scale))
+    DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", brush,
+        "Int", innerX, "Int", innerY, "Int", innerW, "Int", innerH)
     DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
     if selectedMacro
     {
@@ -962,7 +993,7 @@ PaintButtonArtwork(graphics, face, width, height, shift)
             "Int", width - 3, "Int", height - 4)
         DllCall("gdiplus\GdipDeletePen", "Ptr", selectionPen)
     }
-    if EnhancedReadability && face.State = "hover"
+    if !disabled && EnhancedReadability && face.State = "hover"
     {
         pen := 0
         DllCall("gdiplus\GdipCreatePen1", "UInt", 0xFFE9C875, "Float", 2.0, "Int", 2, "Ptr*", &pen)
@@ -975,10 +1006,11 @@ PaintButtonArtwork(graphics, face, width, height, shift)
 ; and native click/focus behavior as the other launcher controls.
 PaintSquareSlotArtwork(graphics, face, width, height)
 {
-    selected := face.SquareSelected
-    fill := selected ? 0xFF594322 : face.State = "down" ? 0xFF49351E
+    disabled := !face.Control.Enabled
+    selected := !disabled && face.SquareSelected
+    fill := disabled ? 0xFF4B4842 : selected ? 0xFF594322 : face.State = "down" ? 0xFF49351E
         : face.State = "hover" ? 0xFF292116 : 0xFF10100E
-    rim := selected || face.State = "hover" ? 0xFFE6C17B : 0xFFC5A45C
+    rim := disabled ? 0xFF898175 : selected || face.State = "hover" ? 0xFFE6C17B : 0xFFC5A45C
     DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", fill)
     pen := 0
     thickness := Max(1, Round(Min(width, height) / 45))
