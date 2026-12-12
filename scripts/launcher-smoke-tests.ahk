@@ -8780,9 +8780,167 @@ SearchFramePixelBrightness(color)
 }
 
 
+CheckExtensionFileEvidenceFixture()
+{
+    root := 'global TestDataDir := A_AppData "\TES3NP-Conflict-Test-ea77bc0103f04d4db0201ca8031b38e1"'
+    a := "#Requires AutoHotkey v2.0" Chr(10) root Chr(10) "DirCreate(TestDataDir)" Chr(10)
+        . 'FileAppend("A" Chr(10), TestDataDir "\test.log", "UTF-8-RAW")' Chr(10) "Persistent()"
+    b := StrReplace(a, '"A" Chr(10)', '"B" Chr(10)')
+    incoming := ExtensionEvidenceScanText(b, "B.ahk", true)
+    installed := ExtensionEvidenceScanText(a, "A.ahk", true)
+    peers := [{Name: "Different display name", Folder: "peer-a", Scan: installed}]
+    review := ExtensionEvidenceConflicts(incoming, peers)
+    if incoming.Unknown || review.Files.Length != 1 || !review.Files[1].Eligible || review.Potential.Length
+        return false
+    if review.Files[1].Key != ExtensionPathKey(A_AppData "\TES3NP-Conflict-Test-ea77bc0103f04d4db0201ca8031b38e1\test.log")
+        return false
+    other := ExtensionEvidenceScanText(StrReplace(a, "\test.log", "\other.log"), "Other.ahk", true)
+    otherReview := ExtensionEvidenceConflicts(incoming, [{Name: "Other", Folder: "peer-b", Scan: other}])
+    if otherReview.Files.Length || !otherReview.Potential.Length
+        return false
+    localCode := 'global TestDataDir := A_ScriptDir "\.tes3np-data"' Chr(10)
+        . 'FileAppend("B", TestDataDir "\test.log", "UTF-8-RAW")'
+    if ExtensionEvidenceConflicts(ExtensionEvidenceScanText(localCode, "Local.ahk", true), peers).Files.Length
+        return false
+    readCode := root Chr(10) 'FileRead(TestDataDir "\test.log", "UTF-8")'
+    reader := ExtensionEvidenceScanText(readCode, "Read.ahk", true)
+    if ExtensionEvidenceConflicts(reader, [{Name: "Reader", Folder: "reader", Scan: reader}]).Files.Length
+        return false
+    if ExtensionEvidenceConflicts(reader, peers).Files.Length != 1
+        return false
+    diagnostic := 'safe := StrReplace(safe, appDataParent, "C:\Users\" omitted, true)'
+    dynamic := 'root := A_Temp "\tes3np-sequence-check-" DllCall("GetCurrentProcessId", "UInt") "-" A_TickCount'
+    diag := ExtensionEvidenceScanText(diagnostic, "Diagnostic.ahk", false)
+    uncertain := ExtensionEvidenceScanText(dynamic, "Dynamic.ahk", false)
+    if diag.Records.Length || diag.References.Length || uncertain.Records.Length || !uncertain.Unknown
+        return false
+    groupedCode := a Chr(10) 'FileAppend("second", TestDataDir "\other.log", "UTF-8-RAW")'
+    grouped := ExtensionEvidenceConflicts(ExtensionEvidenceScanText(groupedCode, "B.ahk", true),
+        [{Name: "A", Folder: "peer-a", Scan: ExtensionEvidenceScanText(groupedCode, "A.ahk", true)}])
+    if grouped.Files.Length != 2 || !grouped.Files[1].Eligible || !grouped.Files[2].Eligible
+        return false
+    selected := ExtensionEvidenceMap()
+    selected[ExtensionReviewGroupId(grouped.Files[1].Groups[1])] := true
+    if ExtensionEvidenceSelectedCount(grouped.Files, selected) != 2
+        || ExtensionReviewSelectedGroups(grouped, selected).Length != 1
+        return false
+    unrelated := ExtensionEvidenceConflicts(ExtensionEvidenceScanText(groupedCode, "B.ahk", true), peers)
+    if unrelated.Files.Length != 1 || unrelated.Files[1].Eligible
+        return false
+    extraDirectory := a Chr(10) 'DirCreate(TestDataDir "\unrelated")'
+    directoryReview := ExtensionEvidenceConflicts(ExtensionEvidenceScanText(extraDirectory, "B.ahk", true), peers)
+    if directoryReview.Files.Length != 1 || directoryReview.Files[1].Eligible
+        return false
+    mixedPeer := ExtensionEvidenceConflicts(ExtensionEvidenceScanText(groupedCode, "B.ahk", true), peers)
+    if !mixedPeer.Potential.Length
+        return false
+    multiple := ExtensionEvidenceConflicts(ExtensionEvidenceScanText(a, "B.ahk", true),
+        [{Name: "A", Folder: "peer-a", Scan: installed},
+            {Name: "Second A", Folder: "peer-b", Scan: installed}])
+    if multiple.Files.Length != 1 || multiple.Files[1].Peers.Length != 2 || !multiple.Files[1].Eligible
+        return false
+    stale := root Chr(10) 'TestDataDir .= "-different"' Chr(10) 'FileAppend("B", TestDataDir "\test.log")'
+    staleScan := ExtensionEvidenceScanText(stale, "Stale.ahk", true)
+    if staleScan.Records.Length || !staleScan.Unknown
+        return false
+    continued := 'value :=' Chr(10) "(" Chr(10) 'FileAppend("not code", A_AppData "\fixture\test.log")' Chr(10) ")" Chr(10)
+    continuation := ExtensionEvidenceScanText(continued, "Continuation.ahk", true)
+    if continuation.Records.Length || !continuation.Unknown
+        return false
+    for count in [0, 1, 2, 10, 11, 256]
+    {
+        expected := "Resolve " (count > 10 ? "10+" : count) (count = 1 ? " Conflict" : " Conflicts") " and Install"
+        if ExtensionReviewActionCaption(count, "Install") != expected
+            return false
+    }
+    return true
+}
+
+CheckExtensionSelectedTransactionFixture(root)
+{
+    global MacroItems
+    originalItems := MacroItems
+    peer := root "\peer-source-" NewLauncherFileId()
+    stage := root "\import-20261211000000-" NewLauncherFileId()
+    source := "#Requires AutoHotkey v2.0" Chr(13) Chr(10)
+    token := "tes3np-fixture-" NewLauncherFileId()
+    external := A_AppData "\" token
+    if FileExist(external)
+        return false
+    Loop 12
+    {
+        source .= 'global Data' A_Index ' := A_AppData "\' token '\file-' A_Index '.ini"' Chr(13) Chr(10)
+            . 'FileAppend("fixture", Data' A_Index ', "UTF-8-RAW")' Chr(13) Chr(10)
+    }
+    try
+    {
+        DirCreate(peer), DirCreate(stage)
+        file := stage "\fixture.ahk", other := peer "\fixture.ahk"
+        FileAppend(source, file, "UTF-8")
+        FileAppend(source, other, "UTF-8")
+        original := SHA256File(file), peerHash := SHA256File(other)
+        MacroItems := [{Folder: peer, Name: "Peer fixture", Kind: "Macro", ProcessHandle: 0}]
+        snapshot := MacroSourceSnapshot(stage)
+        review := ExtensionReviewPaths(stage)
+        if !IsObject(snapshot) || review.Files.Length != 12 || review.Potential.Length
+            return false
+        selected := ExtensionEvidenceMap()
+        for item in review.Files
+        {
+            if !item.Eligible
+                return false
+            selected[ExtensionReviewGroupId(item.Groups[1])] := true
+        }
+        if ExtensionEvidenceSelectedCount(review.Files, selected) != 12
+            || ExtensionReviewActionCaption(12, "Install") != "Resolve 10+ Conflicts and Install"
+            return false
+        ; An invalid selection must not change even the first declaration.
+        selected["invalid"] := true
+        if ExtensionApplySelectedRedirects(stage, review, selected, snapshot)
+            || SHA256File(file) != original || DirExist(stage "\.tes3np-data")
+            return false
+        selected.Clear()
+        selected[ExtensionReviewGroupId(review.Files[1].Groups[1])] := true
+        ; A stale original snapshot is rejected before any owned data exists.
+        FileAppend("; changed" Chr(13) Chr(10), file, "UTF-8")
+        changed := SHA256File(file)
+        if ExtensionApplySelectedRedirects(stage, review, selected, snapshot)
+            || SHA256File(file) != changed || DirExist(stage "\.tes3np-data")
+            return false
+        ExtensionWriteText(file, source, "UTF-8")
+        if SHA256File(file) != original
+            return false
+        if !ExtensionApplySelectedRedirects(stage, review, selected, snapshot)
+            return false
+        after := ExtensionReviewPaths(stage)
+        if after.Files.Length != 11 || !DirExist(stage "\.tes3np-data")
+            || SHA256File(other) != peerHash || FileExist(external)
+            return false
+        revised := FileRead(file, "UTF-8")
+        if !InStr(revised, 'global Data1 := A_ScriptDir "\.tes3np-data\redirect-')
+            || !InStr(revised, 'global Data2 := A_AppData "\' token '\file-2.ini"')
+            || SubStr(revised, -2) != Chr(13) Chr(10)
+            return false
+        raw := FileRead(file, "RAW")
+        if raw.Size < 3 || NumGet(raw, 0, "UChar") != 239
+            || NumGet(raw, 1, "UChar") != 187 || NumGet(raw, 2, "UChar") != 191
+            return false
+        ; Source in the installed peer must never be eligible for mutation.
+        return !ExtensionIsManualReviewStage(peer)
+    }
+    finally
+    {
+        MacroItems := originalItems
+        try DeleteLauncherStagingTree(stage)
+        try DeleteLauncherStagingTree(peer)
+    }
+}
+
 CheckExtensionEnvironmentFixture()
 {
     global MacroRoot, MacroItems
+    if !CheckExtensionFileEvidenceFixture()
+        return false
     original := MacroRoot, originalItems := MacroItems
     root := A_Temp "\tes3np-environment-check-" NewLauncherFileId()
     first := root "\package-20261211000000-" NewLauncherFileId()
@@ -8791,6 +8949,8 @@ CheckExtensionEnvironmentFixture()
     {
         MacroRoot := root
         DirCreate(first), DirCreate(second)
+        if !CheckExtensionSelectedTransactionFixture(root)
+            return false
         for folder in [first, second]
             FileAppend("[Macro]" Chr(10) "Name=Fixture", folder "\.tes3np-package.ini", "UTF-8-RAW")
         firstData := ExtensionDataDirectory(first, true)
@@ -8799,7 +8959,8 @@ CheckExtensionEnvironmentFixture()
             return false
         FileAppend("one", firstData "\settings.ini", "UTF-8-RAW")
         FileAppend("two", secondData "\settings.ini", "UTF-8-RAW")
-        code := 'global ExampleDataDir := A_AppData "\TES3NP-fixture"' Chr(13) Chr(10) "^!j::return" Chr(13) Chr(10)
+        code := 'global ExampleDataDir := A_AppData "\TES3NP-fixture"' Chr(13) Chr(10)
+            . 'FileAppend("test", ExampleDataDir "\test.log", "UTF-8-RAW")' Chr(13) Chr(10) "^!j::return" Chr(13) Chr(10)
         path := second "\sample.ahk"
         FileAppend(code, path, "UTF-8-RAW")
         scan := ExtensionScanPaths(second)
@@ -8811,7 +8972,7 @@ CheckExtensionEnvironmentFixture()
         FileAppend(code, first "\sample.ahk", "UTF-8-RAW")
         MacroItems := [{Folder: first, Name: "First fixture", Kind: "Macro", ProcessHandle: 0}]
         review := ExtensionReviewPaths(second)
-        if !InStr(review.Text, "Path overlap with First fixture") || !InStr(review.Text, "Potential hotkey overlap")
+        if review.Files.Length != 1 || review.Files[1].Peers[1].Name != "First fixture" || review.Hotkeys.Length != 1
             return false
         if !ExtensionRedirectPath(second, scan.Paths[1], "redirect-" NewLauncherFileId())
             return false
@@ -8855,16 +9016,22 @@ CheckExtensionEnvironmentFixture()
 ; OnMessage handlers. Directly calling the close action would miss reentrancy.
 CheckExtensionReviewInputDispatch()
 {
-    global LauncherGui, CharacterPage, ButtonFaces, LauncherScale, AccessibilityTextSize
+    global LauncherGui, CharacterPage, ButtonFaces, LauncherScale, AccessibilityTextSize, MacroItems, MacroRoot
     originalLauncher := LauncherGui, originalBook := CharacterPage
-    originalScale := LauncherScale, originalTextSize := AccessibilityTextSize
+    originalScale := LauncherScale, originalTextSize := AccessibilityTextSize, originalItems := MacroItems, originalRoot := MacroRoot
     root := A_Temp "\tes3np-review-input-" NewLauncherFileId()
     owner := Gui("-Caption -DPIScale", "Extension input fixture")
     source := 'global FixtureDataDir := A_AppData "\tes3np-review-fixture-abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"' Chr(10)
         . 'global FixtureLogDir := A_AppData "\tes3np-review-logs-abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"' Chr(10)
+        . 'FileAppend("a", FixtureDataDir "\settings.ini", "UTF-8-RAW")' Chr(10)
+        . 'FileAppend("b", FixtureLogDir "\activity.log", "UTF-8-RAW")' Chr(10)
     try
     {
-        LauncherGui := owner, CharacterPage := 0
+        LauncherGui := owner, CharacterPage := 0, MacroRoot := root
+        peer := root "\peer"
+        DirCreate(peer)
+        FileAppend(source, peer "\fixture.ahk", "UTF-8-RAW")
+        MacroItems := [{Folder: peer, Name: "Installed fixture", Kind: "Macro", ProcessHandle: 0}]
         ; The input dispatcher must tolerate a launcher without a built viewport.
         if ReleaseMenuScroll()
             throw Error("Unexpected active menu drag before extension input fixture.")
@@ -8872,17 +9039,27 @@ CheckExtensionReviewInputDispatch()
         owner.Show("w340 h120")
         OnMessage(0x0202, ReleaseButton)
         OnMessage(0x0100, HandleThemedButtonKey)
-        for index, action in ["accept", "resolve", "cancel"]
+        for index, action in ["accept", "resolve", "cancel", "partial", "many"]
         {
-            LauncherScale := index = 2 ? 50 : 100
+            LauncherScale := index = 2 ? 50 : index = 4 ? 70 : 100
             AccessibilityTextSize := index = 1 ? "Normal" : index = 2 ? "Large" : "Extra Large"
-            folder := root "\" index
+            folder := root "\import-20261211000000-" NewLauncherFileId()
             DirCreate(folder)
             path := folder "\fixture.ahk"
-            FileAppend(source, path, "UTF-8-RAW")
+            fixtureSource := source
+            if action = "many"
+            {
+                Loop 10
+                    fixtureSource .= 'global Extra' A_Index ' := A_AppData "\tes3np-review-extra\file-' A_Index '.ini"' Chr(10)
+                        . 'FileAppend("x", Extra' A_Index ')' Chr(10)
+                ExtensionWriteText(peer "\fixture.ahk", fixtureSource, "UTF-8-RAW")
+            }
+            FileAppend(fixtureSource, path, "UTF-8-RAW")
             state := {Done: false, Result: "", Sent: false, Started: A_TickCount,
-                Caption: action = "accept" ? "Accept Conflict and Continue"
-                    : action = "resolve" ? "Resolve Conflict" : "Cancel Installation",
+                Action: action, Phase: 0, ExpectedFiles: action = "many" ? 12 : 2,
+                Caption: action = "accept" ? "Accept All Conflicts and Install"
+                    : action = "resolve" ? "Resolve 2 Conflicts and Install"
+                    : action = "partial" ? "Resolve 1 Conflict and Install" : "Cancel Installation",
                 Message: index = 2 ? 0x0100 : 0x0202}
             button := AddStyledButton(owner, 10, 10, 300, 40, "Review fixture",
                 RunExtensionReviewInputFixture.Bind(folder, state))
@@ -8896,11 +9073,11 @@ CheckExtensionReviewInputDispatch()
                     throw Error("Could not post initiating review input.")
                 while !state.Done
                     Sleep(20)
-                expected := action = "accept" ? "accepted" : action = "resolve" ? "resolved" : false
+                expected := action = "accept" || action = "partial" ? "accepted" : action = "resolve" ? "resolved" : false
                 if !state.Sent || state.Result != expected
                     throw Error("Extension review choice did not return the expected result.")
                 if !DllCall("IsWindowEnabled", "Ptr", owner.Hwnd)
-                    || WinExist("tes3np - Extension Path Review ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
+                    || WinExist("tes3np - Extension Conflict Detected ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
                     throw Error("Extension review did not release its modal owner.")
                 if action = "resolve"
                 {
@@ -8908,7 +9085,13 @@ CheckExtensionReviewInputDispatch()
                         || !InStr(FileRead(path, "UTF-8"), 'A_ScriptDir "\.tes3np-data\redirect-')
                         throw Error("Resolved source did not use owned storage.")
                 }
-                else if !(FileRead(path, "UTF-8") == source)
+                else if action = "partial"
+                {
+                    remaining := ExtensionReviewPaths(folder)
+                    if remaining.Files.Length != 1 || state.Phase != 3
+                        throw Error("Partial selection did not require a second informed decision.")
+                }
+                else if !(FileRead(path, "UTF-8") == fixtureSource)
                     throw Error("Accept or cancel unexpectedly changed source.")
             }
             finally
@@ -8918,7 +9101,7 @@ CheckExtensionReviewInputDispatch()
             }
         }
         FileAppend("PASS: extension review long paths, full text and action geometry fit at Normal, Large and Extra Large text." Chr(10), "*")
-        FileAppend("PASS: extension review accept, resolve and cancel return through real mouse/key dispatch." Chr(10), "*")
+        FileAppend("PASS: extension review accept, resolve, partial acceptance and cancel return through real mouse/key dispatch." Chr(10), "*")
     }
     finally
     {
@@ -8927,6 +9110,7 @@ CheckExtensionReviewInputDispatch()
         try DestroyScaledMenu(owner)
         LauncherGui := originalLauncher, CharacterPage := originalBook
         LauncherScale := originalScale, AccessibilityTextSize := originalTextSize
+        MacroItems := originalItems, MacroRoot := originalRoot
         try DeleteLauncherStagingTree(root)
     }
 }
@@ -8942,7 +9126,7 @@ PollExtensionReviewInputFixture(state)
     global ButtonFaces
     if state.Done
         return
-    if A_TickCount - state.Started > 8000
+    if A_TickCount - state.Started > 15000
     {
         FileAppend("FAIL: extension review input did not return." Chr(10), "**")
         ExitApp(217)
@@ -8950,34 +9134,77 @@ PollExtensionReviewInputFixture(state)
     if state.Sent
         return
     for handle, face in ButtonFaces
-        if !face.HasOwnProp("IsLabel") && DllCall("IsWindowVisible", "Ptr", handle)
-            && face.Control.Text = state.Caption && face.Gui.Title = "tes3np - Extension Path Review"
+    {
+        if face.HasOwnProp("IsLabel") || !DllCall("IsWindowVisible", "Ptr", handle)
+            || face.Gui.Title != "tes3np - Extension Conflict Detected"
+            continue
+        panel := face.Gui
+        review := panel.ExtensionReviewState
+        if state.Action = "partial"
         {
-            try CheckExtensionReviewVisibleCopy(face.Gui)
-            catch Error as err
+            if state.Phase = 0 && review.Review.Files.Length = 2
             {
-                FileAppend("FAIL: extension review text layout: " err.Message Chr(10), "**")
-                ExitApp(217)
+                CheckExtensionReviewVisibleCopy(panel, 2)
+                review.List.Modify(1, "Select Focus")
+                review.List.Focus()
+                ; Exercise native ListView keyboard checkbox handling.
+                if !DllCall("PostMessageW", "Ptr", review.List.Hwnd, "UInt", 0x0100, "Ptr", 0x20, "Ptr", 0, "Int")
+                    throw Error("Could not post checkbox input.")
+                state.Phase := 1
+                return
             }
-            state.Sent := !!DllCall("PostMessageW", "Ptr", handle, "UInt", state.Message,
-                "Ptr", state.Message = 0x0100 ? 0x0D : 0, "Ptr", 0, "Int")
-            break
+            if state.Phase = 1 && review.Review.Files.Length = 2 && review.Resolve.Text = state.Caption
+            {
+                if !ExtensionReviewSelectionMatches(review)
+                    throw Error("Checkbox selection does not match its group.")
+                if face.Control = review.Resolve
+                {
+                    if !DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int")
+                        throw Error("Could not post partial resolution.")
+                    state.Phase := 2
+                    return
+                }
+            }
+            if state.Phase = 2 && review.Review.Files.Length = 1 && face.Control.Text = "Accept Conflict and Install"
+            {
+                if review.Resolve.Enabled || review.Resolve.Text != "Resolve 0 Conflicts and Install"
+                    throw Error("Residual review must not silently resolve further conflicts.")
+                state.Sent := !!DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int")
+                state.Phase := 3
+                return
+            }
+            continue
         }
+        if face.Control.Text != state.Caption
+            continue
+        try CheckExtensionReviewVisibleCopy(panel, state.ExpectedFiles)
+        catch Error as err
+        {
+            FileAppend("FAIL: extension review text layout: " err.Message Chr(10), "**")
+            ExitApp(217)
+        }
+        state.Sent := !!DllCall("PostMessageW", "Ptr", handle, "UInt", state.Message,
+            "Ptr", state.Message = 0x0100 ? 0x0D : 0, "Ptr", 0, "Int")
+        break
+    }
 }
 
 
 ; Validate the visible, scaled production dialog, not its unscaled draft.
-CheckExtensionReviewVisibleCopy(panel)
+CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
 {
     global ButtonFaces
     bounds := Buffer(16, 0)
     if !DllCall("GetClientRect", "Ptr", panel.Hwnd, "Ptr", bounds)
         throw Error("Review client bounds unavailable.")
     width := NumGet(bounds, 8, "Int"), height := NumGet(bounds, 12, "Int")
-    rectangles := [], bodyCount := 0, buttonCount := 0, sawLongPath := false
+    state := panel.ExtensionReviewState
+    if state.Review.Files.Length != expectedFiles || state.Rows.Length < expectedFiles
+        throw Error("Unexpected number of independent file conflicts.")
+    rectangles := [], actions := 0
     for control in panel
     {
-        if control = panel.NativePromptBackground
+        if control = panel.NativePromptBackground || control = state.Frame
             continue
         control.GetPos(&x, &y, &w, &h)
         if x < 2 || y < 2 || x + w > width - 2 || y + h > height - 2
@@ -8985,33 +9212,54 @@ CheckExtensionReviewVisibleCopy(panel)
         rectangles.Push({Id: control.Hwnd, X: x, Y: y, Width: w, Height: h})
         if control.HasOwnProp("ChoiceCopySource")
         {
-            bodyCount += 1
-            source := control.ChoiceCopySource
-            if !(RegExReplace(control.Text, "[\r\n]") == RegExReplace(source, "[\r\n]"))
-                throw Error("Warning copy was lost during wrapping.")
-            if RegExMatch(source, "i)\S*tes3np-review-fixture-\S+", &longPath)
-            {
-                sawLongPath := true
-                if (DllCall("GetWindowLongW", "Ptr", control.Hwnd, "Int", -16, "UInt") & 0x1F) != 0
-                    throw Error("Review details are not left aligned.")
-                if InStr(control.Text, longPath[0])
-                    throw Error("Long path did not wrap.")
-            }
-            for token in StrSplit(RegExReplace(control.Text, "\s+", " "), " ")
-                if token != "" && MeasureAccessibleSingleLineText(control, token).Width > w - 2
-                    throw Error("Unbroken warning text exceeds its native control.")
-            if MeasureAccessibleWrappedText(control, control.Text, w) > h
-                throw Error("Warning text exceeds its native height.")
+            if !(RegExReplace(control.Text, "[\r\n]") == RegExReplace(control.ChoiceCopySource, "[\r\n]"))
+                || MeasureAccessibleWrappedText(control, control.Text, w) > h
+                throw Error("Review label lost copy or exceeds its native height.")
         }
-        else if ButtonFaces.Has(control.Hwnd) && !ButtonFaces[control.Hwnd].HasOwnProp("IsLabel")
+        if ButtonFaces.Has(control.Hwnd) && !ButtonFaces[control.Hwnd].HasOwnProp("IsLabel")
         {
-            buttonCount += 1
+            actions += 1
             if MeasureAccessibleWrappedText(control, control.Text, Max(1, w - 8)) > h
                 throw Error("Review action caption exceeds its native height.")
         }
     }
-    if bodyCount < 5 || buttonCount != 3 || !sawLongPath
-        throw Error("Missing review text or actions.")
+    if actions != 4
+        throw Error("Missing review actions.")
+    if !state.Resolve.Enabled || state.Resolve.Text != ExtensionReviewActionCaption(expectedFiles, "Install")
+        || !ExtensionReviewSelectionMatches(state)
+        throw Error("Wrong initial resolution selection.")
+    for index, row in state.Rows
+        if state.List.GetText(index, 4) != row.Path
+            throw Error("Full path lost in native list.")
+    state.List.Modify(expectedFiles, "Select Focus Vis")
+    ExtensionReviewSelectRow(state)
+    if !InStr(state.Detail.Value, state.Rows[expectedFiles].Path)
+        throw Error("Full selected path not available.")
+    if expectedFiles > 10
+    {
+        top := DllCall("SendMessageW", "Ptr", state.List.Hwnd, "UInt", 0x1027, "Ptr", 0, "Ptr", 0, "Ptr")
+        if top < 1
+            throw Error("Large list did not scroll to its final conflict.")
+    }
+    ; Copy only fixture data, then restore the user's clipboard.
+    clipboard := ClipboardAll()
+    try
+    {
+        ExtensionReviewCopyPath(state)
+        if !(A_Clipboard == state.Rows[expectedFiles].Path)
+            throw Error("Copied conflict path differs from the full path.")
+    }
+    finally A_Clipboard := clipboard
+    state.List.Modify(1, "Select Focus Vis")
+    state.All.Value := 0
+    ExtensionReviewToggleAll(state, state.All)
+    if state.Resolve.Enabled || state.Resolve.Text != "Resolve 0 Conflicts and Install"
+        throw Error("Zero selection must leave resolve visibly disabled.")
+    state.All.Value := 1
+    ExtensionReviewToggleAll(state, state.All)
+    if !state.Resolve.Enabled || state.Resolve.Text != ExtensionReviewActionCaption(expectedFiles, "Install")
+        || !ExtensionReviewSelectionMatches(state)
+        throw Error("Select all did not restore resolution.")
     check := ValidateAccessibleControlRectangles(rectangles, width, height)
     if check.Errors.Length
         throw Error("Review controls overlap.")

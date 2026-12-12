@@ -82,10 +82,29 @@ IsExtensionDataLeaf(name)
 
 ExtensionScanPaths(folder)
 {
-    scan := {Paths: [], Hotkeys: [], Unknown: false, Files: 0, Bytes: 0, Visited: 0}
+    scan := {Paths: [], Hotkeys: [], Unknown: false, Files: 0, Bytes: 0, Visited: 0,
+        Evidence: {Records: [], Groups: [], References: [], Unknown: false}}
     try ExtensionScanFolder(folder, "", scan, 0)
     catch
-        scan.Unknown := true
+        scan.Unknown := true, scan.Evidence.Unknown := true
+    ; The legacy scan also catches literals in unsupported syntax. Do not
+    ; turn those literals into file collisions, but do retain uncertainty.
+    for reference in scan.Paths
+    {
+        represented := false
+        for item in scan.Evidence.References
+            if item.File = reference.File && item.Key = reference.Key
+                represented := true
+        if !represented
+            for item in scan.Evidence.Records
+                if item.File = reference.File && item.Key = reference.Key
+                    represented := true
+        if !represented
+            scan.Evidence.Unknown := true
+    }
+    if scan.Files != 1 || scan.Evidence.Unknown
+        for group in scan.Evidence.Groups
+            group.Safe := false
     return scan
 }
 
@@ -100,7 +119,7 @@ ExtensionScanFolder(folder, relative, scan, depth)
             throw Error("Source review limit exceeded.")
         if InStr(A_LoopFileAttrib, "L")
         {
-            scan.Unknown := true
+            scan.Unknown := true, scan.Evidence.Unknown := true
             continue
         }
         if !depth && IsExtensionDataLeaf(A_LoopFileName)
@@ -121,6 +140,16 @@ ExtensionScanFolder(folder, relative, scan, depth)
         simple := !depth && !InStr(source, "/*") && !RegExMatch(source, "m)^\s*\(")
             && !RegExMatch(source, "im)^\s*#Include")
         ExtensionScanText(source, A_LoopFileFullPath, simple, scan)
+        evidence := ExtensionEvidenceScanText(source, A_LoopFileFullPath, simple)
+        for field in ["Records", "Groups", "References"]
+            for item in evidence.%field%
+            {
+                if scan.Evidence.%field%.Length < 256
+                    scan.Evidence.%field%.Push(item)
+                else
+                    scan.Evidence.Unknown := true
+            }
+        scan.Evidence.Unknown := scan.Evidence.Unknown || evidence.Unknown
     }
 }
 
@@ -222,56 +251,82 @@ ExtensionReviewPaths(folder, exclude := "")
 {
     global MacroItems
     incoming := ExtensionScanPaths(folder)
-    installed := []
+    installed := [], peers := [], incomplete := false, totalBytes := 0
     for item in MacroItems
     {
         if item.Kind != "Macro" || item.Folder = exclude
             continue
-        if installed.Length >= 128
+        if installed.Length >= 128 || totalBytes >= 104857600
         {
-            incoming.Unknown := true
+            incomplete := true
             break
         }
-        installed.Push({Name: item.Name, Scan: ExtensionScanPaths(item.Folder)})
+        scan := ExtensionScanPaths(item.Folder)
+        totalBytes += scan.Bytes
+        installed.Push({Name: item.Name, Folder: item.Folder, Scan: scan})
+        peers.Push({Name: item.Name, Folder: item.Folder, Scan: scan.Evidence})
     }
-    result := {Scan: incoming, Records: [], CanResolve: false, Text: ""}
-    for record in incoming.Paths
+    result := ExtensionEvidenceConflicts(incoming.Evidence, peers)
+    result.Scan := incoming
+    result.External := [], result.Hotkeys := []
+    result.Unknown := result.Unknown || incoming.Unknown || incomplete
+    ; Unverified peer code cannot be promoted to a file collision.
+    ; Surface uncertainty when the incoming package has external references.
+    if incoming.Evidence.Records.Length || incoming.Evidence.References.Length
+        for peer in peers
+            if peer.Scan.Unknown
+                result.Unknown := true
+    if incomplete
+        for item in result.Files
+            item.Eligible := false
+    represented := ExtensionEvidenceMap()
+    for item in result.Files
+        represented[item.Key] := true
+    for item in result.Potential
+        represented[item.Incoming.Key] := true
+    for item in incoming.Evidence.Records
     {
-        names := ""
-        for other in installed
+        if represented.Has(item.Key)
+            continue
+        if item.Operation = "dircreate"
         {
-            for path in other.Scan.Paths
-                if ExtensionPathsOverlap(record.Key, path.Key)
-                {
-                    names .= (names = "" ? "" : ", ") other.Name
-                    break
-                }
+            covered := false
+            for exact in result.Files
+                if ExtensionPathsOverlap(item.Key, exact.Key)
+                    covered := true
+            if covered
+                continue
         }
-        result.Records.Push(record)
-        result.CanResolve := result.CanResolve || record.Rewrite
-        if result.Records.Length <= 6
-            result.Text .= (result.Text = "" ? "" : Chr(10) Chr(10))
-                . (names = "" ? "External path (ownership not verified)" : "Path overlap with " SubStr(names, 1, 160))
-                . Chr(10) SubStr(record.Key, 1, 220)
+        represented[item.Key] := true
+        result.External.Push(item)
     }
-    if result.Records.Length > 6
-        result.Text .= Chr(10) Chr(10) (result.Records.Length - 6) " additional external path(s)."
-    shownKeys := 0
+    for item in incoming.Evidence.References
+    {
+        if represented.Has(item.Key)
+            continue
+        used := false
+        for access in incoming.Evidence.Records
+            if ExtensionPathsOverlap(item.Key, access.Key)
+                used := true
+        if used
+            continue
+        represented[item.Key] := true
+        if result.External.Length < 256
+            result.External.Push(item)
+        else
+            result.Unknown := true
+    }
     for key in incoming.Hotkeys
         for other in installed
             for old in other.Scan.Hotkeys
                 if old = key
                 {
-                    if ++shownKeys <= 4
-                        result.Text .= (result.Text = "" ? "" : Chr(10) Chr(10))
-                            . "Potential hotkey overlap with " SubStr(other.Name, 1, 100) ": " key
+                    if result.Hotkeys.Length < 128
+                        result.Hotkeys.Push({Key: key, Peer: other.Name, Identity: other.Folder})
+                    else
+                        result.Unknown := true
                     break
                 }
-    if shownKeys > 4
-        result.Text .= Chr(10) (shownKeys - 4) " additional hotkey overlap(s)."
-    if incoming.Unknown
-        result.Text .= (result.Text = "" ? "" : Chr(10) Chr(10))
-            . "Some paths or external operations could not be verified."
     return result
 }
 
@@ -298,7 +353,10 @@ ExtensionRedirectPath(folder, record, redirect)
     encoding := raw.Size >= 3 && NumGet(raw, 0, "UChar") = 239
         && NumGet(raw, 1, "UChar") = 187 && NumGet(raw, 2, "UChar") = 191 ? "UTF-8" : "UTF-8-RAW"
     source := FileRead(record.File, "UTF-8")
-    replacement := record.Prefix 'A_ScriptDir "\.tes3np-data\' redirect '"'
+    leaf := record.HasOwnProp("Leaf") ? record.Leaf : ""
+    if leaf != "" && !ExtensionEvidenceSafeSuffix("\" leaf)
+        return false
+    replacement := record.Prefix 'A_ScriptDir "\.tes3np-data\' redirect (leaf = "" ? "" : "\" leaf) '"'
     revised := StrReplace(source, record.Line, replacement, true, &count)
     if count != 1 || revised = source
         return false
@@ -329,47 +387,49 @@ ExtensionRedirectPath(folder, record, redirect)
             try FileDelete(temp)
 }
 
-CheckExtensionPathReview(folder, name, allowRewrite := false, exclude := "")
+CheckExtensionPathReview(folder, name, allowRewrite := false, exclude := "", verb := "")
 {
+    if verb = ""
+        verb := exclude = "" ? "Install" : "Continue"
     resolved := false
     Loop 2
     {
+        before := MacroSourceSnapshot(folder)
         review := ExtensionReviewPaths(folder, exclude)
-        if review.Text = ""
+        if !IsObject(before)
+            review.Unknown := true
+        if !ExtensionReviewRows(review).Length
+        {
+            after := MacroSourceSnapshot(folder)
+            if IsObject(before) && (!IsObject(after) || !(after.Text == before.Text))
+                throw Error("Extension source changed during review. Please retry.")
             return resolved ? "resolved" : "clear"
-        choices := []
-        if allowRewrite && review.CanResolve
-            choices.Push({Caption: "Resolve Conflict", Description: "Redirect recognizable directory declarations into this installation. Start with empty local data.", Action: "resolve"})
-        choices.Push({Caption: "Accept Conflict and Continue", Description: "Shared or unverified resources may overwrite data. External files may remain after removal.", Action: "accept"})
-        choices.Push({Caption: "Cancel Installation", Description: "Keep the original source unchanged and correct paths manually.", Action: "cancel"})
-        choice := ShowNativeMacroLaunchChoices("Extension Path Review",
-            SubStr(name, 1, 100) Chr(10) Chr(10) review.Text Chr(10) Chr(10)
-            . "Static review cannot guarantee isolation. Shared files may cause conflicting saves or data loss.", choices, 660)
-        if !IsObject(choice) || choice.Action = "cancel"
+        }
+        eligible := allowRewrite && IsObject(before) && ExtensionIsManualReviewStage(folder)
+        choice := ShowExtensionFileConflictReview(name, review, verb, eligible)
+        if !IsObject(choice)
             return false
+        after := MacroSourceSnapshot(folder)
+        if IsObject(before) && (!IsObject(after) || !(before.Text == after.Text))
+            throw Error("Extension source changed during review. Please retry.")
+        fresh := ExtensionReviewPaths(folder, exclude)
+        if !IsObject(before)
+            fresh.Unknown := true
+        if !(ExtensionReviewEvidenceSignature(fresh) == ExtensionReviewEvidenceSignature(review))
+            throw Error("Extension conflicts changed during review. Please retry.")
         if choice.Action = "accept"
             return "accepted"
-        if choice.Action != "resolve" || !allowRewrite
+        if choice.Action != "resolve" || !eligible
             return false
-        redirects := Map()
-        redirects.CaseSense := "Off"
-        for record in review.Records
-        {
-            if !record.Rewrite
-                continue
-            if !redirects.Has(record.Key)
-                redirects[record.Key] := "redirect-" NewLauncherFileId()
-            ; Refresh the lexical review before every staged edit.
-            current := ExtensionScanPaths(folder), found := false
-            for candidate in current.Paths
-                if candidate.Rewrite && candidate.File = record.File && candidate.Line == record.Line && candidate.Key = record.Key
-                {
-                    found := ExtensionRedirectPath(folder, candidate, redirects[record.Key])
-                    break
-                }
-            if !found
-                throw Error("Could not safely redirect the selected path. Original upload unchanged.")
-        }
+        groups := ExtensionReviewSelectedGroups(fresh, choice.Selected)
+        if !groups.Length || groups.Length != choice.Selected.Count
+            throw Error("Selected conflict groups are no longer eligible.")
+        ; Validate every selected declaration and replace the single staged
+        ; source only after the full rewrite and rescan have succeeded.
+        if !ExtensionApplySelectedRedirects(folder, fresh, choice.Selected, before)
+            throw Error("Could not safely redirect selected paths. Original upload unchanged.")
+        ; Re-scan after all staged edits; never silently accept remaining or
+        ; newly discovered conflicts. The second prompt has no rewrite action.
         resolved := true, allowRewrite := false
     }
     return false
@@ -652,7 +712,7 @@ EnsureExtensionPathReviewed(item)
     if ExtensionPathReviewCurrent(item.Folder)
         return true
     before := MacroSourceSnapshot(item.Folder)
-    status := CheckExtensionPathReview(item.Folder, item.Name, false, item.Folder)
+    status := CheckExtensionPathReview(item.Folder, item.Name, false, item.Folder, "Run")
     if !status
         return false
     after := MacroSourceSnapshot(item.Folder)
@@ -661,4 +721,1212 @@ EnsureExtensionPathReviewed(item)
     ; If no reliable source fingerprint exists, require another review next run.
     MarkExtensionPathReviewed(item.Folder, status)
     return true
+}
+
+; Conservative source-level evidence for fixed external file accesses.
+; This module does not execute package source or claim runtime observation.
+; It uses the existing ExtensionExternalBase and ExtensionPathKey helpers.
+
+ExtensionEvidenceMap()
+{
+    result := Map()
+    result.CaseSense := "Off"
+    return result
+}
+
+ExtensionEvidenceLine(source)
+{
+    quote := "", mask := "", code := "", escaped := false
+    for char in StrSplit(source)
+    {
+        if escaped
+        {
+            code .= char, mask .= " ", escaped := false
+            continue
+        }
+        if quote != ""
+        {
+            code .= char, mask .= " "
+            if char = Chr(96)
+                escaped := true
+            else if char = quote
+                quote := ""
+            continue
+        }
+        if char = ";" && (code = "" || RegExMatch(SubStr(code, -1), "\s"))
+            break
+        code .= char
+        if char = Chr(34) || char = Chr(39)
+            quote := char, mask .= " "
+        else
+            mask .= char
+    }
+    return {Code: Trim(code), Mask: Trim(mask), Complete: quote = "" && !escaped}
+}
+
+; Split only top-level call arguments. Refuse malformed strings and delimiters.
+ExtensionEvidenceArguments(source)
+{
+    args := [], part := "", quote := "", depth := 0, escaped := false
+    for char in StrSplit(source)
+    {
+        if escaped
+        {
+            part .= char, escaped := false
+            continue
+        }
+        if quote != ""
+        {
+            part .= char
+            if char = Chr(96)
+                escaped := true
+            else if char = quote
+                quote := ""
+            continue
+        }
+        if char = Chr(34) || char = Chr(39)
+            quote := char
+        else if InStr("([{", char)
+            depth += 1
+        else if InStr(")]}", char)
+        {
+            depth -= 1
+            if depth < 0
+                return 0
+        }
+        else if char = "," && !depth
+        {
+            args.Push(Trim(part)), part := ""
+            continue
+        }
+        part .= char
+    }
+    if depth || quote != "" || escaped
+        return 0
+    args.Push(Trim(part))
+    return args
+}
+
+ExtensionEvidenceLiteral(source)
+{
+    if StrLen(source) < 2
+        return ""
+    quote := SubStr(source, 1, 1)
+    if (quote != Chr(34) && quote != Chr(39)) || SubStr(source, -1) != quote
+        return ""
+    value := SubStr(source, 2, -1)
+    ; Do not interpret AHK escapes or embedded quotes as literal path data.
+    if InStr(value, quote) || InStr(value, Chr(96)) || RegExMatch(value, "[\x00-\x1f]")
+        return ""
+    return value
+}
+
+ExtensionEvidenceSafeSuffix(value)
+{
+    ; No traversal, device names, alternate streams, wildcard or trailing
+    ; Windows-normalized spaces/dots in the supported fixed-path grammar.
+    if value = "" || !RegExMatch(value, 'i)\A\\[a-z0-9_ .-]+(?:\\[a-z0-9_ .-]+)*\z')
+        return false
+    for leaf in StrSplit(SubStr(value, 2), "\")
+        if RegExMatch(leaf, 'i)\A(?:\.{1,2}|(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?)\z|[ .]\z')
+            return false
+    return true
+}
+
+; A fixed absolute literal, known external base, or a previously observed
+; alias, followed by zero or more fixed suffixes. Never evaluate expressions.
+ExtensionEvidenceExpression(expression, aliases)
+{
+    expression := Trim(expression)
+    if expression = ""
+        return 0
+    literal := ExtensionEvidenceLiteral(expression)
+    if literal != ""
+    {
+        ; Only ordinary fixed drive/UNC paths are exact evidence here.
+        ; Ambiguous device paths, dot segments, ADS and trailing dots/spaces
+        ; must not be equated with a proven file target.
+        normalized := StrReplace(literal, "/", "\")
+        if RegExMatch(normalized, 'i)\A[a-z]:\\', &drive)
+            suffix := SubStr(normalized, 3)
+        else if RegExMatch(normalized, 'i)\A\\\\[^\\]+\\[^\\]+', &share)
+            suffix := SubStr(normalized, StrLen(share[0]) + 1)
+        else
+            return 0
+        if !ExtensionEvidenceSafeSuffix(suffix)
+            return 0
+        key := ExtensionPathKey(normalized)
+        return key = "" ? 0 : {Key: key, Group: 0, Local: false, Alias: ""}
+    }
+    if !RegExMatch(expression, 'i)\A([a-z_][a-z0-9_]*)(.*)\z', &parts)
+        return 0
+    variable := parts[1], rest := Trim(parts[2]), group := 0, localPath := false
+    if aliases.Has(variable)
+    {
+        known := aliases[variable]
+        path := known.Key, group := known.Group, localPath := known.Local
+    }
+    else if variable = "A_ScriptDir"
+        path := "", localPath := true
+    else
+    {
+        path := ExtensionExternalBase(variable)
+        if path = ""
+            return 0
+    }
+    while rest != ""
+    {
+        ; AHK implicit concatenation and explicit dot concatenation.
+        if SubStr(rest, 1, 1) = "."
+            rest := LTrim(SubStr(rest, 2))
+        if !RegExMatch(rest, '\A("[^"\r\n]*")(.*)\z', &token)
+            return 0
+        suffix := ExtensionEvidenceLiteral(token[1])
+        if !ExtensionEvidenceSafeSuffix(suffix)
+            return 0
+        path .= suffix
+        rest := Trim(token[2])
+    }
+    if localPath
+        return {Key: path, Group: group, Local: true, Alias: variable}
+    key := ExtensionPathKey(path)
+    return key = "" ? 0 : {Key: key, Group: group, Local: false, Alias: variable}
+}
+
+; Return [argument position, access mode, object type]. Do not label a
+; directory operation as an exact file access or a FileExist as a write.
+ExtensionEvidenceOperation(name, args)
+{
+    switch StrLower(name)
+    {
+        case "fileread", "iniread", "filegetsize":
+            return [[1, "read", "file"]]
+        case "fileappend":
+            return [[2, "write", "file"]]
+        case "iniwrite":
+            return [[2, "write", "file"]]
+        case "inidelete", "filedelete":
+            return [[1, "write", "file"]]
+        case "filecopy":
+            return [[1, "read", "file"], [2, "write", "unknown"]]
+        case "filemove":
+            return [[1, "write", "file"], [2, "write", "unknown"]]
+        case "filesetattrib", "filesettime":
+            return [[2, "write", "unknown"]]
+        case "filegettime", "filegetattrib":
+            return [[1, "read", "unknown"]]
+        case "dircreate", "dirdelete":
+            return [[1, "write", "directory"]]
+        case "dircopy":
+            return [[1, "read", "directory"], [2, "write", "directory"]]
+        case "dirmove":
+            return [[1, "write", "directory"], [2, "write", "directory"]]
+        case "fileexist", "direxist":
+            return [[1, "read", "unknown"]]
+        case "fileopen":
+            if args.Length < 2
+                return [[1, "read", "file"]]
+            mode := StrLower(ExtensionEvidenceLiteral(args[2]))
+            if mode = "r"
+                return [[1, "read", "file"]]
+            if mode = "w" || mode = "a" || mode = "rw" || mode = "wr"
+                return [[1, "write", "file"]]
+            return [[1, "unknown", "file"]]
+    }
+    return []
+}
+
+ExtensionEvidenceAdd(scan, item)
+{
+    if scan.Records.Length >= 256
+    {
+        scan.Unknown := true
+        return
+    }
+    scan.Records.Push(item)
+    if IsObject(item.Group)
+        item.Group.Uses += 1
+}
+
+ExtensionEvidenceInvalidateAliases(aliases, mask, allowed := "")
+{
+    for variable, known in aliases
+        if IsObject(known.Group) && RegExMatch(mask, "i)\b" variable "\b")
+            && variable != allowed
+            known.Group.Safe := false
+}
+
+; Bounded straight-line evidence. Calls inside unsupported expressions and
+; unresolved dynamic paths are explicitly uncertain, not guessed filenames.
+; Rewriting is restricted further to simple, single-scope source.
+ExtensionEvidenceScanText(source, file, simple := false)
+{
+    scan := {Records: [], Groups: [], References: [], Unknown: false}
+    aliases := ExtensionEvidenceMap()
+    inComment := false, inContinuation := false, lineNo := 0, rewriteSafe := true
+    ; Complex control flow/scopes/includes are not eligible for auto rewrite.
+    ; Still collect directly recognizable evidence conservatively.
+    if RegExMatch(source, 'im)^\s*(?:#Include\b|(?:if|else|for|while|loop|try|catch|finally|switch|class)\b|[{}()]|\w+\([^()\r\n]*\)\s*\{)')
+        simple := false
+    for raw in StrSplit(source, Chr(10))
+    {
+        lineNo += 1
+        line := RTrim(raw, Chr(13)), trimmed := Trim(line)
+        if StrLen(line) > 65536
+        {
+            scan.Unknown := true, rewriteSafe := false
+            for variable, known in aliases
+                if IsObject(known.Group)
+                    known.Group.Safe := false
+            aliases := ExtensionEvidenceMap()
+            continue
+        }
+        if inContinuation
+        {
+            if SubStr(trimmed, 1, 1) = ")"
+                inContinuation := false
+            continue
+        }
+        if SubStr(trimmed, 1, 1) = "("
+        {
+            inContinuation := true, scan.Unknown := true, rewriteSafe := false
+            aliases := ExtensionEvidenceMap()
+            continue
+        }
+        if InStr(trimmed, "/*") = 1
+        {
+            inComment := true
+            scan.Unknown := true, rewriteSafe := false
+            aliases := ExtensionEvidenceMap()
+        }
+        if inComment
+        {
+            if InStr(trimmed, "*/")
+                inComment := false
+            continue
+        }
+        if trimmed = "" || SubStr(trimmed, 1, 1) = ";"
+            continue
+        lex := ExtensionEvidenceLine(line)
+        if !lex.Complete
+        {
+            scan.Unknown := true, simple := false, rewriteSafe := false
+            for variable, known in aliases
+                if IsObject(known.Group)
+                    known.Group.Safe := false
+            aliases := ExtensionEvidenceMap()
+            continue
+        }
+        if RegExMatch(lex.Mask, 'i)\A(?:[{}()]|(?:if|else|for|while|loop|try|catch|finally|switch|class)\b|#Include\b)')
+        {
+            for variable, known in aliases
+                if IsObject(known.Group)
+                    known.Group.Safe := false
+            aliases := ExtensionEvidenceMap()
+            rewriteSafe := false
+            if RegExMatch(lex.Mask, 'i)\b(?:A_AppData(?:Common)?|A_Temp|A_MyDocuments|A_Desktop(?:Common)?|A_WorkingDir|EnvGet|FileRead|FileAppend|FileOpen|FileCopy|FileMove|FileDelete|IniRead|IniWrite|IniDelete|DirCreate|DirDelete|DirMove|DirCopy|RegWrite|RegDelete)\b')
+                scan.Unknown := true
+            continue
+        }
+        if RegExMatch(lex.Code, 'i)\A(?:(?:global|local|static)\s+)?([a-z_][a-z0-9_]*)\s*:=\s*(.+)\z', &assignment)
+        {
+            variable := assignment[1]
+            value := ExtensionEvidenceExpression(assignment[2], aliases)
+            if IsObject(value)
+            {
+                if aliases.Has(variable) && IsObject(aliases[variable].Group)
+                    aliases[variable].Group.Safe := false
+                if !value.Local && !IsObject(value.Group) && simple && scan.Groups.Length < 256
+                    && RegExMatch(line, 'i)\A(\s*(?:(?:global|local|static)\s+)?[a-z_][a-z0-9_]*\s*:=\s*)(A_AppDataCommon|A_AppData|A_Temp|A_MyDocuments|A_DesktopCommon|A_Desktop)\s+"(\\[^"\r\n]+)"\s*\z', &decl)
+                    && ExtensionEvidenceSafeSuffix(decl[3])
+                {
+                    value.Group := {File: file, Line: line, LineNo: lineNo, Prefix: decl[1],
+                        Key: value.Key, Safe: true, Uses: 0, Directory: false, Leaf: ""}
+                    scan.Groups.Push(value.Group)
+                }
+                aliases[variable] := value
+                if !value.Local
+                {
+                    if scan.References.Length < 256
+                        scan.References.Push({Key: value.Key, File: file, LineNo: lineNo, Group: value.Group})
+                    else
+                        scan.Unknown := true
+                }
+                ; A source declaration alone does not establish a file access.
+                continue
+            }
+            if aliases.Has(variable)
+            {
+                if IsObject(aliases[variable].Group)
+                    aliases[variable].Group.Safe := false
+                aliases.Delete(variable)
+            }
+            ; Unsupported assignments may hide a reference or reassignment.
+            rewriteSafe := false
+            callText := assignment[2]
+        }
+        else
+            callText := lex.Code
+        if RegExMatch(callText, 'i)\A([a-z_][a-z0-9_]*)\s*\((.*)\)\z', &call)
+        {
+            args := ExtensionEvidenceArguments(call[2])
+            if !IsObject(args)
+            {
+                scan.Unknown := true, rewriteSafe := false
+                for variable, known in aliases
+                    if IsObject(known.Group)
+                        known.Group.Safe := false
+                aliases := ExtensionEvidenceMap()
+                continue
+            }
+            operations := ExtensionEvidenceOperation(call[1], args)
+            if operations.Length
+            {
+                used := ExtensionEvidenceMap()
+                for operation in operations
+                {
+                    if args.Length < operation[1]
+                    {
+                        scan.Unknown := true
+                        continue
+                    }
+                    value := ExtensionEvidenceExpression(args[operation[1]], aliases)
+                    if !IsObject(value)
+                    {
+                        if args[operation[1]] != '"*"' && args[operation[1]] != '"**"'
+                            scan.Unknown := true
+                        rewriteSafe := false
+                        continue
+                    }
+                    if value.Alias != ""
+                        used[value.Alias] := operation[1]
+                    if value.Local
+                        continue
+                    item := {Key: value.Key, Access: operation[2], Kind: operation[3],
+                        Operation: StrLower(call[1]), File: file, LineNo: lineNo, Group: value.Group}
+                    ExtensionEvidenceAdd(scan, item)
+                    if IsObject(value.Group)
+                    {
+                        if item.Kind = "directory" && item.Key = value.Group.Key
+                            value.Group.Directory := true
+                        if item.Kind = "file" && item.Key = value.Group.Key
+                        {
+                            SplitPath(item.Key, &leaf)
+                            value.Group.Leaf := leaf
+                        }
+                        if item.Kind = "unknown" || item.Access = "unknown"
+                            || (item.Kind = "directory" && item.Operation != "dircreate")
+                            value.Group.Safe := false
+                    }
+                }
+                ; Any use outside recognized path argument positions is not
+                ; safe to rewrite. In particular, do not change data strings.
+                for index, arg in args
+                {
+                    pathArgument := false
+                    for operation in operations
+                        if operation[1] = index
+                            pathArgument := true
+                    if !pathArgument
+                    {
+                        dataMask := ExtensionEvidenceLine(arg).Mask
+                        if !RegExMatch(dataMask, 'i)\A(?:\s|[0-9.,+-]|Chr\(\s*[0-9]+\s*\))*\z')
+                            rewriteSafe := false
+                    }
+                }
+                for variable, known in aliases
+                {
+                    if !IsObject(known.Group)
+                        continue
+                    for index, arg in args
+                        if RegExMatch(ExtensionEvidenceLine(arg).Mask, "i)\b" variable "\b")
+                            && (!used.Has(variable) || used[variable] != index)
+                            known.Group.Safe := false
+                }
+                continue
+            }
+        }
+        if !RegExMatch(lex.Mask, 'i)\A(?:#Requires\b.*|#SingleInstance\b.*|Persistent\(\))\z')
+        {
+            rewriteSafe := false
+            ; Unsupported calls/mutations may change variables. Do not
+            ; report later uses of a stale alias as a fixed target.
+            for variable, known in aliases
+                if IsObject(known.Group)
+                    known.Group.Safe := false
+            aliases := ExtensionEvidenceMap()
+        }
+        if RegExMatch(lex.Mask, 'i)\b(?:A_AppData(?:Common)?|A_Temp|A_MyDocuments|A_Desktop(?:Common)?|A_WorkingDir|EnvGet|FileRead|FileAppend|FileOpen|FileCopy|FileMove|FileDelete|IniRead|IniWrite|IniDelete|DirCreate|DirDelete|DirMove|DirCopy|RegWrite|RegDelete)\b')
+            scan.Unknown := true
+    }
+    for group in scan.Groups
+    {
+        if !simple || !rewriteSafe || scan.Unknown || !group.Uses || (group.Directory && group.Leaf != "")
+            group.Safe := false
+        ; A fixed declaration used only as a file or only as a directory.
+        for item in scan.Records
+            if item.Group = group && item.Kind = "file" && item.Key != group.Key
+            {
+                ; A declaration with descendant files is a linked directory.
+                if group.Leaf != ""
+                    group.Safe := false
+                group.Directory := true
+            }
+        if !group.Directory && group.Leaf = ""
+            group.Safe := false
+    }
+    return scan
+}
+
+; Merge exact statically identified file accesses. Read/read is not a
+; write collision. Directory/unknown findings remain separate.
+ExtensionEvidenceConflicts(incoming, peers)
+{
+    result := {Files: [], Potential: [], Unknown: incoming.Unknown}
+    seen := ExtensionEvidenceMap(), comparisons := 0
+    for item in incoming.Records
+    {
+        if item.Kind != "file"
+            continue
+        for peer in peers
+        {
+            for other in peer.Scan.Records
+            {
+                if ++comparisons > 250000
+                    return ExtensionEvidenceIncomplete(result)
+                if other.Kind != "file" || item.Key != other.Key
+                    || (item.Access != "write" && other.Access != "write")
+                    continue
+                if !seen.Has(item.Key)
+                {
+                    if result.Files.Length >= 256
+                    {
+                        result.Unknown := true
+                        continue
+                    }
+                    entry := {Key: item.Key, Incoming: [], Peers: [], Groups: []}
+                    seen[item.Key] := entry
+                    result.Files.Push(entry)
+                }
+                entry := seen[item.Key]
+                identity := peer.HasOwnProp("Folder") ? peer.Folder : peer.Name
+                if entry.Incoming.Length < 256
+                    entry.Incoming.Push(item)
+                else
+                    result.Unknown := true
+                peerKnown := false
+                for knownPeer in entry.Peers
+                    if knownPeer.Identity = identity
+                        peerKnown := true
+                if !peerKnown
+                {
+                    if entry.Peers.Length < 128
+                        entry.Peers.Push({Name: peer.Name, Identity: identity, Record: other})
+                    else
+                        result.Unknown := true
+                }
+                if IsObject(item.Group)
+                {
+                    known := false
+                    for group in entry.Groups
+                        if group = item.Group
+                            known := true
+                    if !known
+                        entry.Groups.Push(item.Group)
+                }
+            }
+        }
+    }
+    ; A file touched through more than one declaration cannot be redirected
+    ; by pretending one declaration represents every incoming access.
+    for entry in result.Files
+    {
+        entry.Eligible := entry.Groups.Length = 1 && entry.Groups[1].Safe
+        if entry.Eligible
+            for item in incoming.Records
+                if item.Kind = "file" && item.Key = entry.Key
+                    && (!IsObject(item.Group) || item.Group != entry.Groups[1])
+                    entry.Eligible := false
+    }
+    ; Redirecting a declaration must not relocate an unrelated file
+    ; without consent. Only groups whose file accesses are all shown as
+    ; exact conflicts are selectable; routine DirCreate remains context.
+    for entry in result.Files
+        for group in entry.Groups
+            for item in incoming.Records
+            {
+                if !IsObject(item.Group) || item.Group != group
+                    continue
+                if item.Kind = "file" && !seen.Has(item.Key)
+                    group.Safe := false
+                if item.Kind = "directory"
+                {
+                    ; Creation of ancestors of the affected files is needed
+                    ; for redirection. Unrelated directory targets are not.
+                    covered := false
+                    for target in result.Files
+                    {
+                        if InStr(target.Key, item.Key "\") != 1
+                            continue
+                        for dependency in target.Groups
+                            if dependency = group
+                                covered := true
+                        if covered
+                            break
+                    }
+                    if !covered
+                        group.Safe := false
+                }
+            }
+    for entry in result.Files
+        if entry.Eligible && !entry.Groups[1].Safe
+            entry.Eligible := false
+    ; If any conflict through a declaration is ineligible, do not offer
+    ; another linked file as independently resolvable.
+    for entry in result.Files
+        if !entry.Eligible
+            for group in entry.Groups
+                group.Safe := false
+    for entry in result.Files
+        if entry.Eligible && !entry.Groups[1].Safe
+            entry.Eligible := false
+    ; Distinct files under a shared directory are not a fabricated exact
+    ; conflict. Keep explicit potential findings separately, with peer identity.
+    possible := ExtensionEvidenceMap()
+    for item in incoming.Records
+        for peer in peers
+            for other in peer.Scan.Records
+            {
+                if ++comparisons > 500000
+                    return ExtensionEvidenceIncomplete(result)
+                if item.Kind = "file" && other.Kind = "file"
+                    continue
+                if !ExtensionPathsOverlap(item.Key, other.Key)
+                    || (item.Access = "read" && other.Access = "read")
+                    continue
+                identity := peer.HasOwnProp("Folder") ? peer.Folder : peer.Name
+                ; Idempotent creation of a directory is context, not a
+                ; second collision for a known shared file. Retain other
+                ; directory operations and distinct-file shared roots.
+                creationOnly := (item.Kind = "file" || item.Operation = "dircreate")
+                    && (other.Kind = "file" || other.Operation = "dircreate")
+                if creationOnly
+                {
+                    represented := false
+                    for exact in result.Files
+                    {
+                        if item.Kind = "file" && item.Key != exact.Key
+                            continue
+                        if other.Kind = "file" && other.Key != exact.Key
+                            continue
+                        if !ExtensionPathsOverlap(item.Key, exact.Key) || !ExtensionPathsOverlap(other.Key, exact.Key)
+                            continue
+                        for knownPeer in exact.Peers
+                            if knownPeer.Identity = identity
+                                represented := true
+                        if represented
+                            break
+                    }
+                    if represented
+                        continue
+                    ; Group routine directory creation by shared ancestor.
+                    root := StrLen(item.Key) <= StrLen(other.Key) ? item.Key : other.Key
+                    key := "creation" Chr(10) root Chr(10) identity
+                }
+                else
+                    key := item.Key Chr(10) other.Key Chr(10) identity
+                if possible.Has(key)
+                    continue
+                if result.Potential.Length >= 256
+                {
+                    result.Unknown := true
+                    continue
+                }
+                possible[key] := true
+                result.Potential.Push({Incoming: item, Installed: other, Peer: peer.Name, Identity: identity})
+            }
+    ; Incomplete evidence is never sufficient to offer automatic changes.
+    if result.Unknown
+        for entry in result.Files
+            entry.Eligible := false
+    return result
+}
+
+ExtensionEvidenceIncomplete(result)
+{
+    result.Unknown := true
+    for entry in result.Files
+        entry.Eligible := false
+    return result
+}
+
+ExtensionEvidenceSelectedCount(files, selected)
+{
+    count := 0
+    for item in files
+        if item.Eligible && selected.Has(item.Groups[1].LineNo ":" item.Groups[1].File)
+            count += 1
+    return count
+}
+
+ExtensionEvidenceResolveCaption(count)
+{
+    return "Resolve " (count > 10 ? "10+" : count) (count = 1 ? " Conflict" : " Conflicts") " and Install"
+}
+
+; Native conflict review uses the shared gold prompt, themed controls,
+; accessibility and deferred input lifecycle.
+
+ExtensionReviewGroupId(group)
+{
+    return group.LineNo ":" group.File
+}
+
+ExtensionReviewSelectedGroups(review, selected)
+{
+    result := []
+    seen := ExtensionEvidenceMap()
+    for item in review.Files
+    {
+        if !item.Eligible
+            continue
+        group := item.Groups[1], id := ExtensionReviewGroupId(group)
+        if selected.Has(id) && !seen.Has(id)
+        {
+            seen[id] := true
+            result.Push(group)
+        }
+    }
+    return result
+}
+
+ExtensionReviewPeerNames(item)
+{
+    names := ""
+    for peer in item.Peers
+        names .= (names = "" ? "" : ", ") peer.Name
+    return names
+}
+
+ExtensionReviewRows(review)
+{
+    rows := []
+    for item in review.Files
+    {
+        SplitPath(item.Key, &leaf)
+        group := item.Eligible ? ExtensionReviewGroupId(item.Groups[1]) : ""
+        linked := 0
+        if group != ""
+            for other in review.Files
+                if other.Eligible && ExtensionReviewGroupId(other.Groups[1]) = group
+                    linked += 1
+        detail := group = "" ? "Cannot automatically resolve" : linked > 1
+            ? "Linked group: selecting any of these " linked " conflicts redirects the same declaration."
+            : "Selectable file conflict"
+        rows.Push({Name: leaf, Path: item.Key, Peer: ExtensionReviewPeerNames(item),
+            Group: group, Detail: ExtensionReviewPeerNames(item) Chr(13) Chr(10) detail,
+            Resolution: group = "" ? "Review only" : linked > 1 ? "Linked (" linked ")" : "Selectable"})
+    }
+    for item in review.Potential
+    {
+        rows.Push({Name: "Possible shared resource", Path: item.Incoming.Key,
+            Peer: item.Peer, Group: "", Detail: "Directory or uncertain target; not a proven file collision." Chr(13) Chr(10)
+            . "Installed reference: " item.Installed.Key})
+    }
+    for item in review.External
+        rows.Push({Name: "External access or reference", Path: item.Key, Peer: "",
+            Group: "", Detail: "Ownership not verified; no exact installed file collision established."})
+    for item in review.Hotkeys
+        rows.Push({Name: "Potential hotkey overlap", Path: "", Peer: item.Peer,
+            Group: "", Detail: item.Key})
+    if review.Unknown
+        rows.Push({Name: "Unverified operations", Path: "", Peer: "", Group: "",
+            Detail: "Some source operations or paths could not be verified. Static review is not isolation."})
+    return rows
+}
+
+ExtensionReviewActionCaption(count, verb)
+{
+    return "Resolve " (count > 10 ? "10+" : count) (count = 1 ? " Conflict" : " Conflicts") " and " verb
+}
+
+ExtensionReviewAcceptCaption(count, verb)
+{
+    return (count > 1 ? "Accept All Conflicts" : count = 1 ? "Accept Conflict" : "Accept Risks") " and " verb
+}
+
+ExtensionReviewSetRowCheck(list, row, checked, eligible)
+{
+    ; LVS_EX_CHECKBOXES uses state image indices 1/2. Index zero removes
+    ; the state image from ineligible rows rather than offering a fake option.
+    desired := eligible ? (checked ? 0x2000 : 0x1000) : 0
+    if ExtensionReviewRowCheck(list, row) = desired
+        return
+    item := Buffer(A_PtrSize = 8 ? 88 : 60, 0)
+    NumPut("UInt", 0xF000, item, 16)
+    NumPut("UInt", desired, item, 12)
+    if !DllCall("SendMessageW", "Ptr", list.Hwnd, "UInt", 0x102B, "Ptr", row - 1, "Ptr", item, "Ptr")
+        throw Error("Conflict selection could not be updated.")
+}
+
+ExtensionReviewRowCheck(list, row)
+{
+    return DllCall("SendMessageW", "Ptr", list.Hwnd, "UInt", 0x102C,
+        "Ptr", row - 1, "Ptr", 0xF000, "Ptr") & 0xF000
+}
+
+ExtensionReviewSelectionMatches(state)
+{
+    if state.List.GetCount() != state.Rows.Length
+        return false
+    for index, row in state.Rows
+    {
+        if !(state.List.GetText(index, 1) == row.Name) || !(state.List.GetText(index, 4) == row.Path)
+            return false
+        expected := row.Group = "" ? 0 : state.Selected.Has(row.Group) ? 0x2000 : 0x1000
+        if ExtensionReviewRowCheck(state.List, index) != expected
+            return false
+    }
+    return true
+}
+
+ExtensionReviewRefresh(state)
+{
+    if state.Closed
+        return
+    state.Syncing := true
+    try
+    {
+        for index, row in state.Rows
+        {
+            eligible := row.Group != ""
+            ExtensionReviewSetRowCheck(state.List, index, eligible && state.Selected.Has(row.Group), eligible)
+        }
+        count := ExtensionEvidenceSelectedCount(state.Review.Files, state.Selected)
+        state.Count.Text := count " selected | " (state.Review.Files.Length - count) " file conflicts remaining"
+        other := state.Rows.Length - state.Review.Files.Length
+        if other
+            state.Count.Text .= Chr(10) other " other finding(s) require review"
+        state.Resolve.Text := ExtensionReviewActionCaption(count, state.Verb)
+        state.Resolve.Enabled := count > 0
+        total := 0
+        for row in state.Rows
+            if row.Group != ""
+                total += 1
+        state.All.Enabled := total > 0
+        state.All.Value := total > 0 && count = total ? 1 : 0
+        DllCall("RedrawWindow", "Ptr", state.Resolve.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x0121)
+    }
+    finally state.Syncing := false
+}
+
+ExtensionReviewCheckRow(state, control, row, checked)
+{
+    if state.Closed || state.Syncing || row < 1 || row > state.Rows.Length
+        return
+    id := state.Rows[row].Group
+    if id != ""
+    {
+        ; Ignore a stale notification generated before a linked refresh.
+        if ExtensionReviewRowCheck(control, row) != (checked ? 0x2000 : 0x1000)
+            return
+        if checked
+            state.Selected[id] := true
+        else if state.Selected.Has(id)
+            state.Selected.Delete(id)
+    }
+    ExtensionReviewRefresh(state)
+}
+
+ExtensionReviewToggleAll(state, control, *)
+{
+    if state.Closed || state.Syncing
+        return
+    state.Selected.Clear()
+    if control.Value
+        for row in state.Rows
+            if row.Group != ""
+                state.Selected[row.Group] := true
+    ExtensionReviewRefresh(state)
+}
+
+ExtensionReviewSelectRow(state, *)
+{
+    if state.Closed
+        return
+    index := state.List.GetNext()
+    if !index || index > state.Rows.Length
+    {
+        state.Detail.Value := "", state.Copy.Enabled := false
+        return
+    }
+    row := state.Rows[index]
+    state.Detail.Value := (row.Path = "" ? "" : row.Path Chr(13) Chr(10)) row.Detail
+    state.Copy.Enabled := row.Path != ""
+}
+
+ExtensionReviewCopyPath(state, *)
+{
+    if state.Closed
+        return
+    index := state.List.GetNext()
+    if index && index <= state.Rows.Length && state.Rows[index].Path != ""
+        A_Clipboard := state.Rows[index].Path
+}
+
+ExtensionReviewClose(state, action, *)
+{
+    if state.Closed
+        return
+    if action = "resolve"
+    {
+        if ExtensionEvidenceSelectedCount(state.Review.Files, state.Selected) = 0
+            return
+        if !ExtensionReviewSelectionMatches(state)
+        {
+            ExtensionReviewRefresh(state)
+            return
+        }
+    }
+    state.Value := action = "cancel" ? 0 : {Action: action, Selected: state.Selected.Clone()}
+    state.Closed := true
+    CloseGoldNativePrompt(state.Panel)
+}
+
+ExtensionReviewAddAction(panel, y, width, caption, description, action)
+{
+    global ButtonFaces
+    button := AddStyledButton(panel, 28, y, width, 44, caption, action)
+    ButtonFaces[button.Hwnd].AccessibleWrappedButton := true
+    extent := MeasureAccessibleWrappedText(button, caption, width - 20)
+    height := Max(44, extent + 14)
+    MoveStyledButton(button, 28, y, width, height)
+    y += height + 6
+    SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+    y += AddBoundedMacroChoiceCopy(panel, 28, y, width, 20, description, true) + 10
+    return {Button: button, NextY: y}
+}
+
+ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite := false)
+{
+    global CharacterPage, LauncherGui, ButtonFaces
+    panel := 0
+    owner := IsObject(CharacterPage) && DllCall("IsWindowVisible", "Ptr", CharacterPage.Hwnd)
+        ? CharacterPage.Hwnd : LauncherGui.Hwnd
+    state := {Owner: owner, OwnerDisabled: false, Panel: 0, Closed: false,
+        Value: 0, Review: review, Verb: verb, Rows: [], Selected: ExtensionEvidenceMap(), Syncing: true}
+    try
+    {
+        width := 740, contentWidth := width - 56
+        panel := CreateGoldNativePrompt(owner, "tes3np - Extension Conflict Detected", width, 400)
+        state.Panel := panel
+        panel.ExtensionReviewState := state
+        y := 20
+        heading := review.Files.Length ? "Extension Conflict Detected" : "Extension Resource Review"
+        SetAccessibleTextFont(panel, "s17 Bold cC5A45C", LauncherThemeFont())
+        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 34, heading, true) + 8
+        SetAccessibleTextFont(panel, "s10 Bold cD98B81", LauncherThemeFont())
+        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 20, "INCOMING EXTENSION", true) + 2
+        SetAccessibleTextFont(panel, "s12 Bold cEF9185", LauncherThemeFont())
+        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26, name, true) + 4
+        peers := ExtensionEvidenceMap()
+        for item in review.Files
+            for peer in item.Peers
+                peers[peer.Identity] := peer.Name
+        for item in review.Potential
+            peers[item.Identity] := item.Peer
+        for item in review.Hotkeys
+            peers[item.Identity] := item.Peer
+        if peers.Count
+        {
+            SetAccessibleTextFont(panel, "s10 Bold cBCA572", LauncherThemeFont())
+            y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 20,
+                peers.Count = 1 ? "INSTALLED EXTENSION" : "INSTALLED EXTENSIONS", true) + 2
+            peerName := ""
+            for identity, display in peers
+            {
+                peerName := display
+                break
+            }
+            SetAccessibleTextFont(panel, "s12 Bold cE5C477", LauncherThemeFont())
+            y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26,
+                peers.Count = 1 ? peerName : peers.Count " extensions (identified in the list)", true) + 6
+        }
+        SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
+        warning := review.Files.Length
+            ? "The source references the same file targets, including a possible write. This could result in data loss or corruption."
+            : "External resources or operations could not be fully verified. Review the findings before continuing."
+        if !allowRewrite && review.Files.Length
+            warning .= " Automatic redirection is unavailable for this review."
+        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 36, warning, true) + 8
+        SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
+        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26,
+            "Conflicting Files (" review.Files.Length ")", true) + 4
+        ; A single scrollable native list has bounded HWND usage, regardless
+        ; of the number of findings. The separate read-only field exposes
+        ; the complete path/details and the exact clipboard value.
+        SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+        state.Frame := panel.Add("Text", "x28 y" y " w" contentWidth " h170 BackgroundC5A45C")
+        state.List := panel.Add("ListView", "x30 y" (y + 2) " w" (contentWidth - 4) " h166 -Multi Checked NoSort NoSortHdr -LV0x10 ReadOnly Background171008 cEDE1C9",
+            ["File / finding", "Installed extension", "Resolution", "Full path"])
+        state.Rows := ExtensionReviewRows(review)
+        for row in state.Rows
+        {
+            if !allowRewrite && row.Group != ""
+            {
+                row.Group := ""
+                row.Resolution := "Review only"
+                row.Detail := row.Peer Chr(13) Chr(10) "Automatic redirection is unavailable for this review."
+            }
+            if row.Group != ""
+                state.Selected[row.Group] := true
+            state.List.Add("", row.Name, row.Peer, row.Group = "" ? "Review only" : row.Resolution, row.Path)
+        }
+        y += 176
+        state.All := panel.Add("CheckBox", "x28 y" y " w150 h30 cEDE1C9 BackgroundTrans", "Select All")
+        state.Count := AddGoldPromptText(panel, "x188 y" y " w" (contentWidth - 160) " h30 Right BackgroundTrans +Wrap", "")
+        countSample := "256 selected | 256 file conflicts remaining" Chr(10) "999 other finding(s) require review"
+        countHeight := Max(30, MeasureAccessibleWrappedText(state.Count, countSample, contentWidth - 168) + 8)
+        state.Count.Move(188, y, contentWidth - 160, countHeight)
+        y += countHeight + 6
+        state.Detail := panel.Add("Edit", "x28 y" y " w" (contentWidth - 116) " h72 ReadOnly Multi +VScroll Background171008 cEDE1C9", "")
+        state.Copy := AddStyledButton(panel, 28 + contentWidth - 110, y, 110, 38, "Copy Path",
+            ExtensionReviewCopyPath.Bind(state))
+        state.Copy.Enabled := false
+        y += 80
+        action := ExtensionReviewAddAction(panel, y, contentWidth, ExtensionReviewActionCaption(11, verb),
+            "Redirect selected file paths without modifying existing files.", ExtensionReviewClose.Bind(state, "resolve"))
+        state.Resolve := action.Button
+        y := action.NextY
+        action := ExtensionReviewAddAction(panel, y, contentWidth, ExtensionReviewAcceptCaption(review.Files.Length, verb),
+            verb = "Install" ? "Accept risks and install anyway." : "Accept risks and continue.",
+            ExtensionReviewClose.Bind(state, "accept"))
+        y := action.NextY
+        action := ExtensionReviewAddAction(panel, y, contentWidth, verb = "Install" ? "Cancel Installation" : "Cancel",
+            verb = "Install" ? "Cancel installation." : "Cancel this operation.",
+            ExtensionReviewClose.Bind(state, "cancel"))
+        panel.NativePromptHeight := action.NextY + 12
+        panel.NativePromptBackground.Move(, , , panel.NativePromptHeight - 4)
+        state.List.OnEvent("ItemCheck", ExtensionReviewCheckRow.Bind(state))
+        state.List.OnEvent("ItemSelect", ExtensionReviewSelectRow.Bind(state))
+        state.All.OnEvent("Click", ExtensionReviewToggleAll.Bind(state))
+        panel.OnEvent("Escape", ExtensionReviewClose.Bind(state, "cancel"))
+        panel.OnEvent("Close", ExtensionReviewClose.Bind(state, "cancel"))
+        hwnd := panel.Hwnd
+        ExtensionReviewRefresh(state)
+        if DllCall("IsWindowEnabled", "Ptr", owner)
+        {
+            DllCall("EnableWindow", "Ptr", owner, "Int", 0)
+            state.OwnerDisabled := true
+        }
+        scale := Min(GetOwnedMenuScale(), GetOwnedMenuFitScale(panel.NativePromptBackdrop,
+            panel.NativePromptWidth, panel.NativePromptHeight))
+        ScaleOwnedMenuContent(panel, scale)
+        state.List.GetPos(, , &listWidth)
+        state.List.ModifyCol(1, Round(listWidth * 0.38))
+        state.List.ModifyCol(2, Round(listWidth * 0.33))
+        state.List.ModifyCol(3, Round(listWidth * 0.25))
+        state.List.ModifyCol(4, Round(listWidth * 0.95))
+        if state.Rows.Length
+        {
+            state.List.Modify(1, "Select Focus")
+            ExtensionReviewSelectRow(state)
+        }
+        ShowGoldNativePrompt(panel, scale)
+        WinWaitClose("ahk_id " hwnd)
+        return state.Value
+    }
+    finally
+    {
+        if IsObject(panel) && !state.Closed
+        {
+            state.Closed := true
+            try CloseGoldNativePrompt(panel)
+        }
+        if state.OwnerDisabled && DllCall("IsWindow", "Ptr", owner)
+            DllCall("EnableWindow", "Ptr", owner, "Int", 1)
+        if IsObject(panel)
+            panel.ExtensionReviewState := 0
+        state.Panel := 0
+        for property in ["List", "Frame", "Detail", "Copy", "Resolve", "Count", "All"]
+            if state.HasOwnProp(property)
+                state.%property% := 0
+    }
+}
+
+
+ExtensionReviewSignatureValue(value)
+{
+    return StrLen(value) ":" value
+}
+
+ExtensionReviewEvidenceSignature(review)
+{
+    result := ExtensionReviewSignatureValue(review.Unknown ? "1" : "0")
+    for row in ExtensionReviewRows(review)
+        for value in [row.Name, row.Path, row.Peer, row.Group, row.Detail]
+            result .= ExtensionReviewSignatureValue(value)
+    for item in review.Potential
+        for value in [item.Identity, item.Incoming.File, item.Incoming.LineNo, item.Incoming.Operation,
+            item.Installed.File, item.Installed.LineNo, item.Installed.Operation, item.Installed.Key]
+            result .= ExtensionReviewSignatureValue(value)
+    for item in review.Hotkeys
+        result .= ExtensionReviewSignatureValue(item.Identity)
+    for item in review.Files
+    {
+        for peer in item.Peers
+            for value in [peer.Identity, peer.Record.File, peer.Record.LineNo, peer.Record.Access]
+                result .= ExtensionReviewSignatureValue(value)
+        for group in item.Groups
+            for value in [group.File, group.LineNo, group.Line, group.Key, group.Safe ? "1" : "0"]
+                result .= ExtensionReviewSignatureValue(value)
+    }
+    return result
+}
+
+
+; Rewrite only the launcher's unregistered manual-import staging tree.
+ExtensionIsManualReviewStage(folder)
+{
+    global MacroRoot
+    SplitPath(folder, &leaf, &parent)
+    return parent = MacroRoot && IsMacroImportFolderName(leaf)
+        && IsPlainLauncherFolder(MacroRoot) && IsPlainLauncherFolder(folder)
+        && !FileExist(folder "\.tes3np-package.ini")
+}
+
+ExtensionReviewRecordKey(item)
+{
+    return item.LineNo "|" item.Kind "|" item.Access "|" item.Operation "|" item.Key
+}
+
+ExtensionPrepareRedirectSource(source, file, review, selected)
+{
+    groups := ExtensionReviewSelectedGroups(review, selected)
+    if !groups.Length || groups.Length != selected.Count
+        return 0
+    lines := StrSplit(source, Chr(10)), redirects := ExtensionEvidenceMap(), changed := Map()
+    for group in groups
+    {
+        if !group.Safe || group.File != file || group.LineNo < 1 || group.LineNo > lines.Length
+            || changed.Has(group.LineNo)
+            return 0
+        original := lines[group.LineNo]
+        if !(RTrim(original, Chr(13)) == group.Line)
+            return 0
+        leaf := group.Directory ? "" : group.Leaf
+        if leaf != "" && !ExtensionEvidenceSafeSuffix("\" leaf)
+            return 0
+        redirect := "redirect-" NewLauncherFileId()
+        if redirects.Has(redirect)
+            return 0
+        redirects[redirect] := true
+        lines[group.LineNo] := group.Prefix 'A_ScriptDir "\.tes3np-data\' redirect (leaf = "" ? "" : "\" leaf) '"'
+            . (SubStr(original, -1) = Chr(13) ? Chr(13) : "")
+        changed[group.LineNo] := true
+    }
+    revised := ""
+    for index, line in lines
+        revised .= (index = 1 ? "" : Chr(10)) line
+    ; Check the actual revised source, not only string replacement results.
+    ; Every nonselected external access must remain exactly as before.
+    scan := ExtensionEvidenceScanText(revised, file, true)
+    if scan.Unknown || SubStr(source, -1) != SubStr(revised, -1)
+        return 0
+    remaining := ExtensionEvidenceMap()
+    for item in review.Scan.Evidence.Records
+    {
+        if IsObject(item.Group) && selected.Has(ExtensionReviewGroupId(item.Group))
+            continue
+        key := ExtensionReviewRecordKey(item)
+        remaining[key] := remaining.Has(key) ? remaining[key] + 1 : 1
+    }
+    for item in scan.Records
+    {
+        key := ExtensionReviewRecordKey(item)
+        if !remaining.Has(key) || remaining[key] < 1
+            return 0
+        remaining[key] -= 1
+    }
+    for key, count in remaining
+        if count
+            return 0
+    return {Text: revised, Redirects: redirects}
+}
+
+ExtensionApplySelectedRedirects(folder, review, selected, expected)
+{
+    if !ExtensionIsManualReviewStage(folder) || !IsObject(expected) || review.Scan.Files != 1
+        return false
+    groups := ExtensionReviewSelectedGroups(review, selected)
+    if !groups.Length || groups.Length != selected.Count
+        return false
+    file := groups[1].File
+    SplitPath(file, &leaf, &parent)
+    if parent != folder || !RegExMatch(leaf, "i)\.ahk$")
+        return false
+    ExtensionCheckRemovalTree(folder)
+    current := MacroSourceSnapshot(folder)
+    if !IsObject(current) || !(current.Text == expected.Text)
+        return false
+    attrs := FileExist(file)
+    if attrs = "" || RegExMatch(attrs, "[DL]") || FileGetSize(file) > 4194304
+        return false
+    originalHash := SHA256File(file)
+    raw := FileRead(file, "RAW")
+    encoding := raw.Size >= 3 && NumGet(raw, 0, "UChar") = 239
+        && NumGet(raw, 1, "UChar") = 187 && NumGet(raw, 2, "UChar") = 191 ? "UTF-8" : "UTF-8-RAW"
+    source := FileRead(file, "UTF-8")
+    revised := ExtensionPrepareRedirectSource(source, file, review, selected)
+    if !IsObject(revised)
+        return false
+    data := folder "\.tes3np-data"
+    if FileExist(data)
+        return false
+    temp := folder "\.tes3np-redirect-" NewLauncherFileId() ".tmp"
+    if FileExist(temp)
+        return false
+    madeData := false, committed := false
+    try
+    {
+        ExtensionWriteText(temp, source, encoding)
+        if SHA256File(temp) != originalHash || SHA256File(file) != originalHash
+            return false
+        ExtensionWriteText(temp, revised.Text, encoding)
+        if !(FileRead(temp, "UTF-8") == revised.Text)
+            return false
+        newHash := SHA256File(temp)
+        oldRecord := StrLower(leaf) "|" originalHash Chr(10)
+        newRecord := StrLower(leaf) "|" newHash Chr(10)
+        expectedAfter := StrReplace(expected.Text, oldRecord, newRecord, true, &count)
+        if count != 1 || !RegExMatch(newHash, "\A[0-9a-f]{64}\z")
+            return false
+        current := MacroSourceSnapshot(folder)
+        if !IsObject(current) || !(current.Text == expected.Text) || FileExist(data)
+            return false
+        DirCreate(data), madeData := true
+        for redirect in revised.Redirects
+        {
+            if !IsPlainLauncherFolder(data) || FileExist(data "\" redirect)
+                return false
+            DirCreate(data "\" redirect)
+        }
+        ExtensionCheckRemovalTree(folder)
+        current := MacroSourceSnapshot(folder)
+        if !IsObject(current) || !(current.Text == expected.Text) || SHA256File(temp) != newHash
+            return false
+        FileMove(temp, file, true)
+        committed := true
+        current := MacroSourceSnapshot(folder)
+        ; On a post-commit failure the outer importer discards the entire
+        ; staging folder. Never register a partly verified package.
+        return IsObject(current) && current.Text == expectedAfter && SHA256File(file) = newHash
+    }
+    finally
+    {
+        if FileExist(temp)
+            try FileDelete(temp)
+        if madeData && !committed && IsPlainLauncherFolder(data)
+            try DeleteLauncherStagingTree(data)
+    }
 }

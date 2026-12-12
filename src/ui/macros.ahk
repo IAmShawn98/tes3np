@@ -1148,7 +1148,7 @@ UpdateInstalledMacros(*)
             if IniRead(manifest, "Macro", "PanelProtocol", "") = "1"
                 && !IsObject(ReadNativeMacroPanelSpec(item.Folder))
                 throw Error("Invalid macro panel.")
-            reviewStatus := CheckExtensionPathReview(item.Folder, item.Name, false, item.Folder)
+            reviewStatus := CheckExtensionPathReview(item.Folder, item.Name, false, item.Folder, "Update")
             if !reviewStatus
             {
                 blocked += 1
