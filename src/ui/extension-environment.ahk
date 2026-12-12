@@ -387,6 +387,15 @@ ExtensionRedirectPath(folder, record, redirect)
             try FileDelete(temp)
 }
 
+ExtensionReviewNeedsPrompt(review, verb)
+{
+    ; Running an installed extension is not another import review. External
+    ; references and incomplete analysis alone identify no peer conflict.
+    if verb = "Run"
+        return !!(review.Files.Length || review.Potential.Length || review.Hotkeys.Length)
+    return !!ExtensionReviewRows(review).Length
+}
+
 CheckExtensionPathReview(folder, name, allowRewrite := false, exclude := "", verb := "")
 {
     if verb = ""
@@ -398,11 +407,15 @@ CheckExtensionPathReview(folder, name, allowRewrite := false, exclude := "", ver
         review := ExtensionReviewPaths(folder, exclude)
         if !IsObject(before)
             review.Unknown := true
-        if !ExtensionReviewRows(review).Length
+        if !ExtensionReviewNeedsPrompt(review, verb)
         {
             after := MacroSourceSnapshot(folder)
             if IsObject(before) && (!IsObject(after) || !(after.Text == before.Text))
                 throw Error("Extension source changed during review. Please retry.")
+            ; Do not persist an unverified informational scan as an
+            ; accepted or fully clear review. Recheck it on a later run.
+            if verb = "Run" && ExtensionReviewRows(review).Length
+                return "informational"
             return resolved ? "resolved" : "clear"
         }
         eligible := allowRewrite && IsObject(before) && ExtensionIsManualReviewStage(folder)
@@ -719,7 +732,8 @@ EnsureExtensionPathReviewed(item)
     if IsObject(before) && (!IsObject(after) || !(before.Text == after.Text))
         return false
     ; If no reliable source fingerprint exists, require another review next run.
-    MarkExtensionPathReviewed(item.Folder, status)
+    if status != "informational"
+        MarkExtensionPathReviewed(item.Folder, status)
     return true
 }
 
@@ -1700,11 +1714,12 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         state.Panel := panel
         panel.ExtensionReviewState := state
         y := 20
-        heading := review.Files.Length ? "Extension Conflict Detected" : "Extension Resource Review"
+        heading := review.Files.Length ? "Extension Conflict Detected"
+            : verb = "Run" ? "Possible Extension Conflict" : "Extension Resource Review"
         SetAccessibleTextFont(panel, "s17 Bold cC5A45C", LauncherThemeFont())
         y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 34, heading, true) + 8
         SetAccessibleTextFont(panel, "s10 Bold cD98B81", LauncherThemeFont())
-        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 20, "INCOMING EXTENSION", true) + 2
+        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 20, verb = "Run" ? "EXTENSION TO RUN" : "INCOMING EXTENSION", true) + 2
         SetAccessibleTextFont(panel, "s12 Bold cEF9185", LauncherThemeFont())
         y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26, name, true) + 4
         peers := ExtensionEvidenceMap()
@@ -1733,13 +1748,14 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
         warning := review.Files.Length
             ? "The source references the same file targets, including a possible write. This could result in data loss or corruption."
-            : "External resources or operations could not be fully verified. Review the findings before continuing."
+            : verb = "Run" ? "A possible shared resource or hotkey was identified. No exact file collision was established."
+                : "External resources or operations could not be fully verified. Review the findings before continuing."
         if !allowRewrite && review.Files.Length
             warning .= " Automatic redirection is unavailable for this review."
         y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 36, warning, true) + 8
         SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
         y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26,
-            "Conflicting Files (" review.Files.Length ")", true) + 4
+            (review.Files.Length ? "Conflicting Files (" review.Files.Length ")" : "Resource and Hotkey Findings"), true) + 4
         ; A single scrollable native list has bounded HWND usage, regardless
         ; of the number of findings. The separate read-only field exposes
         ; the complete path/details and the exact clipboard value.

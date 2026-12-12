@@ -4521,7 +4521,8 @@ CheckLiveControlPresentation()
     InitButtonPainter()
     settings := Gui("-Caption -Border -DPIScale", "Parchment erase fixture")
     settings.BackColor := "010101"
-    panel := 0, dc := 0, bitmap := 0, previous := 0, screen := 0
+    panel := 0, settingsButton := 0, promptButton := 0
+    dc := 0, bitmap := 0, previous := 0, screen := 0
     settingsHwnd := settings.Hwnd
     try
     {
@@ -4551,6 +4552,16 @@ CheckLiveControlPresentation()
         pixel := DllCall("gdi32\GetPixel", "Ptr", dc, "Int", 60, "Int", 20, "UInt")
         if pixel != center || SettingsParchmentFrames[settingsHwnd] != oldFrame
             throw Error("Transparent child did not reuse its matching parchment pixels.")
+        settingsButton := AddStyledButton(settings, 30, 80, 160, 48, "", (*) => 0)
+        if !PaintSettingsParchmentBackground(settings, settingsButton.Hwnd, dc)
+            throw Error("Could not obtain actual Settings button background.")
+        expectedCorner := DllCall("gdi32\GetPixel", "Ptr", dc, "Int", 0, "Int", 0, "UInt")
+        PaintButtonToDC(settingsButton.Hwnd, dc)
+        if expectedCorner = 0xFFFFFFFF || !ButtonArtworkPixelNear(
+            DllCall("gdi32\GetPixel", "Ptr", dc, "Int", 0, "Int", 0, "UInt"), expectedCorner)
+            throw Error("Settings button corner does not match its parchment.")
+        DestroyBookControl(settingsButton)
+        settingsButton := 0
         settings.Parchment.Move(, 20)
         if !PaintSettingsParchmentBackground(settings, settingsHwnd, dc)
             || SettingsParchmentFrames[settingsHwnd].Key = oldFrame.Key
@@ -4564,6 +4575,7 @@ CheckLiveControlPresentation()
         FileAppend("CHECK: Live-control buffered native feedback" Chr(10), "*")
         panel := Gui("-Caption -Border -DPIScale")
         panel.BackColor := "C5A45C"
+        panel.NativePromptBackground := panel.Add("Text", "x2 y2 w176 h76 Background171008")
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
         feedback := AddGoldPromptText(panel, "x10 y10 w160 h60 Background171008 +Wrap", "", true)
         PrepareNativeGoldCaption(feedback)
@@ -4592,9 +4604,19 @@ CheckLiveControlPresentation()
         }
         if !foundGlyph
             throw Error("Buffered feedback did not draw its native text.")
+        promptButton := AddStyledButton(panel, 10, 10, 160, 60, "", (*) => 0)
+        PaintButtonToDC(promptButton.Hwnd, dc)
+        if !ButtonArtworkPixelNear(DllCall("gdi32\GetPixel", "Ptr", dc, "Int", 0, "Int", 0, "UInt"), 0x081017)
+            throw Error("Gold prompt button corner does not match its dark interior.")
+        DestroyBookControl(promptButton)
+        promptButton := 0
     }
     finally
     {
+        if IsObject(settingsButton)
+            try DestroyBookControl(settingsButton)
+        if IsObject(promptButton)
+            try DestroyBookControl(promptButton)
         try settings.Destroy()
         if IsObject(panel)
             try panel.Destroy()
@@ -4608,6 +4630,7 @@ CheckLiveControlPresentation()
             DllCall("ReleaseDC", "Ptr", 0, "Ptr", screen)
     }
     FileAppend("PASS: parchment erase raster, matching child slice, geometry invalidation and buffered feedback" Chr(10), "*")
+    FileAppend("PASS: Settings and gold prompt button corners match their actual backgrounds." Chr(10), "*")
 }
 
 CheckNativePanelPresentationChanges()
@@ -8971,10 +8994,31 @@ CheckExtensionEnvironmentFixture()
         key := scan.Paths[1].Key
         if !ExtensionPathsOverlap(key, key "\settings.ini") || ExtensionPathsOverlap(key, key "-other")
             return false
+        ; External references alone are informational on Run, not consent
+        ; and not an excuse to suppress the staged import review.
+        MacroItems := []
+        alone := ExtensionReviewPaths(second, second)
+        if !alone.External.Length || ExtensionReviewNeedsPrompt(alone, "Run")
+            || !ExtensionReviewNeedsPrompt(alone, "Install")
+            || CheckExtensionPathReview(second, "Fixture", false, second, "Run") != "informational"
+            || !EnsureExtensionPathReviewed({Folder: second, Name: "Fixture"})
+            || IniRead(second "\.tes3np-package.ini", "PathReview", "Status", "") != ""
+            return false
+        unknown := {Files: [], Potential: [], Hotkeys: [], External: [], Unknown: true}
+        if ExtensionReviewNeedsPrompt(unknown, "Run") || !ExtensionReviewNeedsPrompt(unknown, "Update")
+            return false
+        for kind in ["Files", "Potential", "Hotkeys"]
+        {
+            unknown.%kind%.Push(1)
+            if !ExtensionReviewNeedsPrompt(unknown, "Run")
+                return false
+            unknown.%kind%.Pop()
+        }
         FileAppend(code, first "\sample.ahk", "UTF-8-RAW")
         MacroItems := [{Folder: first, Name: "First fixture", Kind: "Macro", ProcessHandle: 0}]
         review := ExtensionReviewPaths(second)
         if review.Files.Length != 1 || review.Files[1].Peers[1].Name != "First fixture" || review.Hotkeys.Length != 1
+            || !ExtensionReviewNeedsPrompt(review, "Run")
             return false
         if !ExtensionRedirectPath(second, scan.Paths[1], "redirect-" NewLauncherFileId())
             return false
@@ -9318,9 +9362,19 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
 ; Paint the actual launcher artwork over deliberately different backgrounds.
 ; Interior pixels must not depend on the backdrop, and the outer top edge
 ; must not jump when a press changes state. Also exercise native enable/disable.
+ButtonArtworkPixelNear(actual, expected)
+{
+    if actual = 0xFFFFFFFF
+        return false
+    for shift in [0, 8, 16]
+        if Abs(((actual >> shift) & 255) - ((expected >> shift) & 255)) > 4
+            return false
+    return true
+}
+
 CheckLauncherButtonStateRendering()
 {
-    global LauncherGui, LauncherScale, ButtonFaces, EnhancedReadability
+    global LauncherGui, LauncherScale, ButtonFaces, EnhancedReadability, ButtonPaint
     savedGui := LauncherGui, savedScale := LauncherScale, savedContrast := EnhancedReadability
     panel := Gui("-DPIScale")
     screen := 0, dc := 0, bitmap := 0, oldBitmap := 0, graphics := 0
@@ -9362,13 +9416,39 @@ CheckLauncherButtonStateRendering()
                     right := face.Book ? w - 1 : Round(w * 2130 / 2172) - 1
                     top := face.Book ? 0 : Round(h * 171 / 724)
                     bottom := face.Book ? h - 1 : Round(h * 561 / 724) - 1
-                    points := []
-                    for px in [left, left + 1, (left + right) // 2, right - 1, right]
-                        for py in [top, top + 1, (top + bottom) // 2, bottom - 1, bottom]
-                            points.Push({X: px, Y: py})
-                    ; Probe every corner, the bevel, edge midpoints and the
-                    ; center against two different underlying backgrounds.
-                    ; Disabled faces must remain opaque in every pointer state.
+                    points := [], transparent := []
+                    ; The outermost artwork corners are not part of the
+                    ; opaque face. Sample the solid interior independently.
+                    for fx in [0.08, 0.25, 0.5, 0.75, 0.92]
+                        for fy in [0.18, 0.33, 0.5, 0.67, 0.82]
+                            points.Push({X: left + Round((right - left) * fx),
+                                Y: top + Round((bottom - top) * fy)})
+                    ; Establish transparent corner probes from the untouched
+                    ; original PNG at the same size, not the corrected painter.
+                    if DllCall("gdiplus\GdipCreateFromHDC", "Ptr", dc, "Ptr*", &graphics)
+                        throw Error("Could not create artwork reference graphics.")
+                    try
+                    {
+                        DllCall("gdiplus\GdipSetInterpolationMode", "Ptr", graphics, "Int", 7)
+                        DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0xFFBE1834)
+                        DllCall("gdiplus\GdipDrawImageRectRectI", "Ptr", graphics, "Ptr", ButtonPaint.Artwork,
+                            "Int", left, "Int", top, "Int", right - left + 1, "Int", bottom - top + 1,
+                            "Int", 44, "Int", 171, "Int", 2086, "Int", 390, "Int", 2,
+                            "Ptr", 0, "Ptr", 0, "Ptr", 0)
+                    }
+                    finally
+                    {
+                        DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
+                        graphics := 0
+                    }
+                    for px in [left, right]
+                        for py in [top, bottom]
+                            if DllCall("GetPixel", "Ptr", dc, "Int", px, "Int", py, "UInt") = 0x3418BE
+                                transparent.Push({X: px, Y: py})
+                    if control = wide && !transparent.Length
+                        throw Error("Wide artwork reference did not expose any transparent corners.")
+                    ; Opaque interior remains invariant across both backdrops;
+                    ; actual transparent corners must not acquire a dark box.
                     for disabled in [false, true]
                     {
                         control.Enabled := !disabled
@@ -9383,6 +9463,7 @@ CheckLauncherButtonStateRendering()
                                     throw Error("Could not create button test graphics.")
                                 try
                                 {
+                                    DllCall("gdiplus\GdipSetInterpolationMode", "Ptr", graphics, "Int", 7)
                                     DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", background)
                                     PaintButtonArtwork(graphics, face, w, h, state = "down" ? 2 : 0)
                                 }
@@ -9416,9 +9497,16 @@ CheckLauncherButtonStateRendering()
                                     else if state = "down" && edge != edgePixel
                                         throw Error("Button artwork edge moved on press.")
                                 }
+                                expectedBackdrop := background = 0xFFBE1834 ? 0x3418BE : 0xA3D4E8
+                                for point in transparent
+                                {
+                                    actualBackdrop := DllCall("GetPixel", "Ptr", dc, "Int", point.X, "Int", point.Y, "UInt")
+                                    if !ButtonArtworkPixelNear(actualBackdrop, expectedBackdrop)
+                                        throw Error(Format("Button artwork corner acquired a backing: scale={} contrast={} disabled={} state={} point=({}, {}) expected={:06X} actual={:06X}.",
+                                            percent, contrast, disabled, state, point.X, point.Y, expectedBackdrop, actualBackdrop))
+                                }
                                 if !face.Book
                                 {
-                                    expectedBackdrop := background = 0xFFBE1834 ? 0x3418BE : 0xA3D4E8
                                     ; The outline must stay within the artwork on all four sides,
                                     ; including the enhanced-readability hover state.
                                     for margin in [{X: w // 2, Y: 0}, {X: w // 2, Y: h - 1},
@@ -9468,7 +9556,7 @@ CheckLauncherButtonStateRendering()
                 }
             }
         }
-        FileAppend("PASS: fixed button artwork, opaque interior and perimeter, disabled appearance and enabled restoration at 50 and 100 percent; narrow/wide edges at 70 percent." Chr(10), "*")
+        FileAppend("PASS: fixed button artwork, opaque interior, transparent original corners, disabled appearance and enabled restoration at 50 and 100 percent; narrow/wide edges at 70 percent." Chr(10), "*")
     }
     finally
     {

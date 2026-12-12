@@ -803,6 +803,8 @@ RenderButtonFace(wParam, lParam, *)
         {
             bookBounds := BookPictureBounds(face.Gui, handle)
             nativeSlice := CopyNativeBookPictureSlice(bookBounds, dc, width, height)
+            if !nativeSlice && face.Gui.HasOwnProp("Parchment")
+                nativeSlice := PaintSettingsParchmentBackground(face.Gui, handle, dc)
         }
         graphics := 0
         DllCall("gdiplus\GdipCreateFromHDC", "Ptr", dc, "Ptr*", &graphics)
@@ -813,6 +815,8 @@ RenderButtonFace(wParam, lParam, *)
             DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0xFF10100E)
         else if isChatTab || isDiscordName || isDiscordPortrait
             PaintLauncherBackgroundSlice(graphics, face.X, face.Y, (A_ScreenDPI / 96) * LauncherScale / 100)
+        else if face.Book && !nativeSlice && face.Gui.HasOwnProp("NativePromptBackground")
+            DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0xFF171008)
         else if face.Book && !nativeSlice
         {
             face.Control.GetPos(&logicalX, &logicalY, &logicalWidth, &logicalHeight)
@@ -948,6 +952,31 @@ GetSharedButtonArtworkBounds(face, width, height)
     return {X: x, Y: y, W: right - x, H: bottom - y}
 }
 
+; Tint the actual PNG coverage, rather than filling its bounding box.
+; A constant RGB color and scaled source alpha preserve transparent corners.
+PaintSharedButtonMask(graphics, artwork, body, color, alphaScale)
+{
+    attrs := 0
+    if DllCall("gdiplus\GdipCreateImageAttributes", "Ptr*", &attrs)
+        throw Error("Could not prepare button artwork mask.")
+    try
+    {
+        matrix := Buffer(100, 0)
+        NumPut("Float", alphaScale, matrix, 72)
+        NumPut("Float", ((color >> 16) & 255) / 255,
+            "Float", ((color >> 8) & 255) / 255,
+            "Float", (color & 255) / 255, "Float", 0, "Float", 1, matrix, 80)
+        if DllCall("gdiplus\GdipSetImageAttributesColorMatrix", "Ptr", attrs,
+            "Int", 1, "Int", 1, "Ptr", matrix, "Ptr", 0, "Int", 0)
+            || DllCall("gdiplus\GdipDrawImageRectRectI", "Ptr", graphics, "Ptr", artwork,
+                "Int", body.X, "Int", body.Y, "Int", body.W, "Int", body.H,
+                "Int", 44, "Int", 171, "Int", 2086, "Int", 390, "Int", 2,
+                "Ptr", attrs, "Ptr", 0, "Ptr", 0)
+            throw Error("Could not composite button artwork mask.")
+    }
+    finally DllCall("gdiplus\GdipDisposeImageAttributes", "Ptr", attrs)
+}
+
 PaintButtonArtwork(graphics, face, width, height, shift)
 {
     global ButtonPaint, EnhancedReadability
@@ -975,17 +1004,10 @@ PaintButtonArtwork(graphics, face, width, height, shift)
     }
     else
     {
-        ; The PNG has alpha across almost the entire cropped face, including
-        ; its bevel and rounded corners. Composite all of that artwork over
-        ; one opaque bronze foundation, never the sampled Book/parchment.
-        ; Keep only the main launcher row's intentional exterior spacing.
-        backing := 0
-        if !DllCall("gdiplus\GdipCreateSolidFill", "UInt", 0xFF382817, "Ptr*", &backing)
-        {
-            try DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", backing,
-                "Int", body.X, "Int", body.Y, "Int", body.W, "Int", body.H)
-            finally DllCall("gdiplus\GdipDeleteBrush", "Ptr", backing)
-        }
+        ; The source's high-coverage body needs an opaque foundation, but
+        ; its transparent rounded corners must reveal the real background.
+        ; Doubling source alpha saturates the interior without a square fill.
+        PaintSharedButtonMask(graphics, ButtonPaint.Artwork, body, 0x382817, 2.0)
         ; Preserve the approved interior state overlay and keep it inside
         ; the visible face even at very small or rounded scaled dimensions.
         innerX := Min(body.X + body.W - 1, Max(body.X, innerX))
@@ -1003,14 +1025,34 @@ PaintButtonArtwork(graphics, face, width, height, shift)
     selectedMacro := !disabled && face.HasOwnProp("MacroSelected") && face.MacroSelected
     if selectedMacro
         overlay := 0xA0583719
-    brush := 0
-    DllCall("gdiplus\GdipCreateSolidFill", "UInt", overlay, "Ptr*", &brush)
-    DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", brush,
-        "Int", innerX, "Int", innerY, "Int", innerW, "Int", innerH)
-    DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
-    ; Keep state outlines on the same visible face as the artwork.
-    ; The main launcher control includes intentional exterior spacing.
-    outline := face.HasOwnProp("IsChatTab") ? {X: 0, Y: 0, W: width, H: height} : body
+    if face.HasOwnProp("IsChatTab")
+    {
+        brush := 0
+        DllCall("gdiplus\GdipCreateSolidFill", "UInt", overlay, "Ptr*", &brush)
+        DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", brush,
+            "Int", innerX, "Int", innerY, "Int", innerW, "Int", innerH)
+        DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
+        outline := {X: 0, Y: 0, W: width, H: height}
+    }
+    else
+    {
+        saved := 0
+        if DllCall("gdiplus\GdipSaveGraphics", "Ptr", graphics, "UInt*", &saved)
+            throw Error("Could not save button graphics state.")
+        try
+        {
+            if DllCall("gdiplus\GdipSetClipRectI", "Ptr", graphics,
+                "Int", innerX, "Int", innerY, "Int", innerW, "Int", innerH, "Int", 1)
+                throw Error("Could not clip button overlay.")
+            PaintSharedButtonMask(graphics, ButtonPaint.Artwork, body, overlay & 0xFFFFFF,
+                ((overlay >> 24) & 255) / 255)
+        }
+        finally DllCall("gdiplus\GdipRestoreGraphics", "Ptr", graphics, "UInt", saved)
+        ; Keep the state outline safely inside the original rounded bevel.
+        insetX := Max(1, Ceil(body.W * 0.025)), insetY := Max(1, Ceil(body.H * 0.06))
+        outline := {X: body.X + insetX, Y: body.Y + insetY,
+            W: Max(3, body.W - 2 * insetX), H: Max(4, body.H - 2 * insetY)}
+    }
     if selectedMacro
     {
         selectionPen := 0
