@@ -1434,39 +1434,39 @@ ExtensionReviewRows(review)
             for other in review.Files
                 if other.Eligible && ExtensionReviewGroupId(other.Groups[1]) = group
                     linked += 1
-        detail := group = "" ? "Cannot automatically resolve" : linked > 1
-            ? "Linked group: selecting any of these " linked " conflicts redirects the same declaration."
-            : "Selectable file conflict"
+        detail := group = "" ? "The launcher cannot separate this file automatically." : linked > 1
+            ? "These " linked " files must be fixed together."
+            : "The launcher can make this extension use a separate file."
         rows.Push({Name: leaf, Path: item.Key, Peer: ExtensionReviewPeerNames(item),
-            Group: group, Detail: ExtensionReviewPeerNames(item) Chr(13) Chr(10) detail,
-            Resolution: group = "" ? "Review only" : linked > 1 ? "Linked (" linked ")" : "Selectable"})
+            Group: group, Detail: "Also used by: " ExtensionReviewPeerNames(item) Chr(13) Chr(10) detail,
+            Resolution: group = "" ? "Cannot fix" : linked > 1 ? "Linked (" linked ")" : "Can fix"})
     }
     for item in review.Potential
     {
-        rows.Push({Name: "Possible shared resource", Path: item.Incoming.Key,
-            Peer: item.Peer, Group: "", Detail: "Directory or uncertain target; not a proven file collision." Chr(13) Chr(10)
-            . "Installed reference: " item.Installed.Key})
+        rows.Push({Name: "Possible shared files", Path: item.Incoming.Key,
+            Peer: item.Peer, Group: "", Detail: "These extensions may use the same files or folder. No matching file was confirmed." Chr(13) Chr(10)
+            . "Other path: " item.Installed.Key})
     }
     for item in review.External
-        rows.Push({Name: "External access or reference", Path: item.Key, Peer: "",
-            Group: "", Detail: "Ownership not verified; no exact installed file collision established."})
+        rows.Push({Name: "Files outside extension", Path: item.Key, Peer: "",
+            Group: "", Detail: "This extension refers to files outside its own folder. No matching file in another extension was confirmed."})
     for item in review.Hotkeys
-        rows.Push({Name: "Potential hotkey overlap", Path: "", Peer: item.Peer,
+        rows.Push({Name: "Possible shared hotkey", Path: "", Peer: item.Peer,
             Group: "", Detail: item.Key})
     if review.Unknown
-        rows.Push({Name: "Unverified operations", Path: "", Peer: "", Group: "",
-            Detail: "Some source operations or paths could not be verified. Static review is not isolation."})
+        rows.Push({Name: "Other file use unclear", Path: "", Peer: "", Group: "",
+            Detail: "The launcher could not check every operation or file path. This is not a confirmed conflict."})
     return rows
 }
 
 ExtensionReviewActionCaption(count, verb)
 {
-    return "Resolve " (count > 10 ? "10+" : count) (count = 1 ? " Conflict" : " Conflicts") " and " verb
+    return "Fix " (count > 10 ? "10+" : count) (count = 1 ? " File" : " Files") " and " verb
 }
 
 ExtensionReviewAcceptCaption(count, verb)
 {
-    return (count > 1 ? "Accept All Conflicts" : count = 1 ? "Accept Conflict" : "Accept Risks") " and " verb
+    return verb " Anyway"
 }
 
 ExtensionReviewSetRowCheck(list, row, checked, eligible)
@@ -1545,13 +1545,17 @@ ExtensionReviewRefreshCore(state)
         for index, row in state.Rows
         {
             eligible := row.Group != ""
-            ExtensionReviewSetRowCheck(state.List, index, eligible && state.Selected.Has(row.Group), eligible)
+            checked := eligible && state.Selected.Has(row.Group)
+            ExtensionReviewSetRowCheck(state.List, index, checked, eligible)
+            status := !eligible ? "Review only" : checked ? "Will fix" : "Leave as is"
+            if state.List.GetText(index, 3) != status
+                state.List.Modify(index, "Col3", status)
         }
         count := ExtensionEvidenceSelectedCount(state.Review.Files, state.Selected)
-        state.Count.Text := count " selected | " (state.Review.Files.Length - count) " file conflicts remaining"
+        state.Count.Text := count " to fix | " (state.Review.Files.Length - count) " left unchanged"
         other := state.Rows.Length - state.Review.Files.Length
         if other
-            state.Count.Text .= Chr(10) other " other finding(s) require review"
+            state.Count.Text .= Chr(10) other (other = 1 ? " other concern to review" : " other concerns to review")
         state.Resolve.Text := ExtensionReviewActionCaption(count, state.Verb)
         state.Resolve.Enabled := count > 0
         total := 0
@@ -1621,7 +1625,7 @@ ExtensionReviewSelectRowCore(state)
         return
     }
     row := state.Rows[index]
-    state.Detail.Value := (row.Path = "" ? "" : row.Path Chr(13) Chr(10)) row.Detail
+    state.Detail.Value := row.Detail (row.Path = "" ? "" : Chr(13) Chr(10) Chr(13) Chr(10) "File path:" Chr(13) Chr(10) row.Path)
     state.Copy.Enabled := row.Path != ""
 }
 
@@ -1693,8 +1697,11 @@ ExtensionReviewAddAction(panel, y, width, caption, description, action, alternat
     height := Max(48, extent + 20)
     MoveStyledButton(button, 28, y, width, height)
     y += height + 6
-    SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-    y += AddBoundedMacroChoiceCopy(panel, 28, y, width, 20, description, true) + 10
+    if description != ""
+    {
+        SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+        y += AddBoundedMacroChoiceCopy(panel, 28, y, width, 20, description, true) + 10
+    }
     return {Button: button, NextY: y}
 }
 
@@ -1709,7 +1716,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         CallbackDepth: 0, PendingClose: "", Closing: false}
     try
     {
-        width := 740, contentWidth := width - 56
+        width := 820, contentWidth := width - 56
         panel := CreateGoldNativePrompt(owner, "tes3np - Extension Conflict Detected", width, 400)
         state.Panel := panel
         panel.ExtensionReviewState := state
@@ -1719,7 +1726,8 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         SetAccessibleTextFont(panel, "s17 Bold cC5A45C", LauncherThemeFont())
         y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 34, heading, true) + 8
         SetAccessibleTextFont(panel, "s10 Bold cD98B81", LauncherThemeFont())
-        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 20, verb = "Run" ? "EXTENSION TO RUN" : "INCOMING EXTENSION", true) + 2
+        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 20, verb = "Install" ? "NEW EXTENSION" : verb = "Run" ? "EXTENSION TO RUN"
+                : verb = "Update" ? "EXTENSION TO UPDATE" : "EXTENSION BEING REVIEWED", true) + 2
         SetAccessibleTextFont(panel, "s12 Bold cEF9185", LauncherThemeFont())
         y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26, name, true) + 4
         peers := ExtensionEvidenceMap()
@@ -1734,7 +1742,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         {
             SetAccessibleTextFont(panel, "s10 Bold cBCA572", LauncherThemeFont())
             y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 20,
-                peers.Count = 1 ? "INSTALLED EXTENSION" : "INSTALLED EXTENSIONS", true) + 2
+                "ALREADY INSTALLED", true) + 2
             peerName := ""
             for identity, display in peers
             {
@@ -1743,26 +1751,26 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
             }
             SetAccessibleTextFont(panel, "s12 Bold cE5C477", LauncherThemeFont())
             y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26,
-                peers.Count = 1 ? peerName : peers.Count " extensions (identified in the list)", true) + 6
+                peers.Count = 1 ? peerName : peers.Count " extensions (see list below)", true) + 6
         }
         SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
         warning := review.Files.Length
-            ? "The source references the same file targets, including a possible write. This could result in data loss or corruption."
-            : verb = "Run" ? "A possible shared resource or hotkey was identified. No exact file collision was established."
-                : "External resources or operations could not be fully verified. Review the findings before continuing."
-        if !allowRewrite && review.Files.Length
-            warning .= " Automatic redirection is unavailable for this review."
+            ? "These extensions may change the same files. This could damage saved data."
+            : verb = "Run" ? "These extensions may share files or keyboard shortcuts. No matching file was confirmed."
+                : "The launcher could not check every file or operation. Review the concerns below before continuing."
+        if review.Files.Length
+            warning .= allowRewrite ? " We recommend keeping their files separate." : " The launcher cannot fix these files automatically."
         y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 36, warning, true) + 8
         SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
         y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26,
-            (review.Files.Length ? "Conflicting Files (" review.Files.Length ")" : "Resource and Hotkey Findings"), true) + 4
+            (review.Files.Length ? "Conflicting Files (" review.Files.Length ")" : "Other Concerns"), true) + 4
         ; A single scrollable native list has bounded HWND usage, regardless
         ; of the number of findings. The separate read-only field exposes
         ; the complete path/details and the exact clipboard value.
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
         state.Frame := panel.Add("Text", "x28 y" y " w" contentWidth " h170 BackgroundC5A45C")
         state.List := panel.Add("ListView", "x30 y" (y + 2) " w" (contentWidth - 4) " h166 -Multi Checked NoSort NoSortHdr -LV0x10 ReadOnly Background171008 cEDE1C9",
-            ["File / finding", "Installed extension", "Resolution", "Full path"])
+            ["File / concern", "Also used by", "Action", "Full path"])
         state.Rows := ExtensionReviewRows(review)
         for row in state.Rows
         {
@@ -1770,7 +1778,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
             {
                 row.Group := ""
                 row.Resolution := "Review only"
-                row.Detail := row.Peer Chr(13) Chr(10) "Automatic redirection is unavailable for this review."
+                row.Detail := "Also used by: " row.Peer Chr(13) Chr(10) "The launcher cannot separate this file automatically."
             }
             if row.Group != ""
                 state.Selected[row.Group] := true
@@ -1780,7 +1788,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         ; Native checkboxes do not support transparent backgrounds.
         state.All := panel.Add("CheckBox", "x28 y" y " w150 h30 cEDE1C9 Background171008", "Select All")
         state.Count := AddGoldPromptText(panel, "x188 y" y " w" (contentWidth - 160) " h30 Right BackgroundTrans +Wrap", "")
-        countSample := "256 selected | 256 file conflicts remaining" Chr(10) "999 other finding(s) require review"
+        countSample := "256 to fix | 256 left unchanged" Chr(10) "999 other concerns to review"
         countHeight := Max(30, MeasureAccessibleWrappedText(state.Count, countSample, contentWidth - 168) + 8)
         state.Count.Move(188, y, contentWidth - 160, countHeight)
         y += countHeight + 6
@@ -1794,7 +1802,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         copyHeight := Max(48, MeasureAccessibleWrappedText(state.Copy, "Copy Path", copyWidth - 24) + 20)
         MoveStyledButton(state.Copy, 28 + contentWidth - copyWidth, y, copyWidth, copyHeight)
         state.Copy.Enabled := false
-        detailHeight := Max(72, copyHeight)
+        detailHeight := Max(112, copyHeight)
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
         state.Detail := panel.Add("Edit", "x28 y" y " w" (contentWidth - copyWidth - 6)
             . " h" detailHeight " ReadOnly Multi +VScroll Background171008 cEDE1C9", "")
@@ -1803,16 +1811,16 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         for count in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
             resolveCaptions.Push(ExtensionReviewActionCaption(count, verb))
         action := ExtensionReviewAddAction(panel, y, contentWidth, ExtensionReviewActionCaption(11, verb),
-            "Redirect selected file paths without modifying existing files.", ExtensionReviewClose.Bind(state, "resolve"),
+            "Keep the selected files separate. Existing files stay unchanged.", ExtensionReviewClose.Bind(state, "resolve"),
             resolveCaptions)
         state.Resolve := action.Button
         y := action.NextY
         action := ExtensionReviewAddAction(panel, y, contentWidth, ExtensionReviewAcceptCaption(review.Files.Length, verb),
-            verb = "Install" ? "Accept risks and install anyway." : "Accept risks and continue.",
+            "Continue without fixing the concerns above. Your data may be at risk.",
             ExtensionReviewClose.Bind(state, "accept"))
         y := action.NextY
         action := ExtensionReviewAddAction(panel, y, contentWidth, verb = "Install" ? "Cancel Installation" : "Cancel",
-            verb = "Install" ? "Cancel installation." : "Cancel this operation.",
+            "",
             ExtensionReviewClose.Bind(state, "cancel"))
         panel.NativePromptHeight := action.NextY + 12
         panel.NativePromptBackground.Move(, , , panel.NativePromptHeight - 4)
@@ -1831,11 +1839,17 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         scale := Min(GetOwnedMenuScale(), GetOwnedMenuFitScale(panel.NativePromptBackdrop,
             panel.NativePromptWidth, panel.NativePromptHeight))
         ScaleOwnedMenuContent(panel, scale)
-        state.List.GetPos(, , &listWidth)
-        state.List.ModifyCol(1, Round(listWidth * 0.38))
-        state.List.ModifyCol(2, Round(listWidth * 0.33))
-        state.List.ModifyCol(3, Round(listWidth * 0.25))
-        state.List.ModifyCol(4, Round(listWidth * 0.95))
+        ; Measure actual client pixels after scaling. The full path remains
+        ; in the row for selection validation, but is read in the detail box.
+        listBounds := Buffer(16, 0)
+        if !DllCall("GetClientRect", "Ptr", state.List.Hwnd, "Ptr", listBounds)
+            throw Error("Could not measure conflict list.")
+        listWidth := Max(3, NumGet(listBounds, 8, "Int") - 20)
+        first := Floor(listWidth * 0.43), second := Floor(listWidth * 0.35)
+        for index, columnWidth in [first, second, listWidth - first - second, 0]
+            if !DllCall("SendMessageW", "Ptr", state.List.Hwnd, "UInt", 0x101E,
+                "Ptr", index - 1, "Ptr", columnWidth, "Ptr")
+                throw Error("Could not size conflict list column.")
         if state.Rows.Length
         {
             state.List.Modify(1, "Select Focus")

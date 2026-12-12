@@ -9099,7 +9099,7 @@ CheckExtensionFileEvidenceFixture()
         return false
     for count in [0, 1, 2, 10, 11, 256]
     {
-        expected := "Resolve " (count > 10 ? "10+" : count) (count = 1 ? " Conflict" : " Conflicts") " and Install"
+        expected := "Fix " (count > 10 ? "10+" : count) (count = 1 ? " File" : " Files") " and Install"
         if ExtensionReviewActionCaption(count, "Install") != expected
             return false
     }
@@ -9142,7 +9142,7 @@ CheckExtensionSelectedTransactionFixture(root)
             selected[ExtensionReviewGroupId(item.Groups[1])] := true
         }
         if ExtensionEvidenceSelectedCount(review.Files, selected) != 12
-            || ExtensionReviewActionCaption(12, "Install") != "Resolve 10+ Conflicts and Install"
+            || ExtensionReviewActionCaption(12, "Install") != "Fix 10+ Files and Install"
             return false
         ; An invalid selection must not change even the first declaration.
         selected["invalid"] := true
@@ -9328,9 +9328,9 @@ CheckExtensionReviewInputDispatch()
             FileAppend(fixtureSource, path, "UTF-8-RAW")
             state := {Done: false, Result: "", Failure: 0, Sent: false, Started: A_TickCount,
                 Action: action, Phase: 0, Review: 0, ExpectedFiles: action = "many" ? 12 : 2,
-                Caption: action = "accept" ? "Accept All Conflicts and Install"
-                    : action = "resolve" ? "Resolve 2 Conflicts and Install"
-                    : action = "partial" ? "Resolve 1 Conflict and Install" : "Cancel Installation",
+                Caption: action = "accept" ? "Install Anyway"
+                    : action = "resolve" ? "Fix 2 Files and Install"
+                    : action = "partial" ? "Fix 1 File and Install" : "Cancel Installation",
                 Message: index = 2 ? 0x0100 : 0x0202}
             button := AddStyledButton(owner, 10, 10, 300, 40, "Review fixture",
                 RunExtensionReviewInputFixture.Bind(folder, state))
@@ -9460,9 +9460,9 @@ PollExtensionReviewInputFixture(state)
                     return
                 }
             }
-            if state.Phase = 2 && review.Review.Files.Length = 1 && face.Control.Text = "Accept Conflict and Install"
+            if state.Phase = 2 && review.Review.Files.Length = 1 && face.Control.Text = "Install Anyway"
             {
-                if review.Resolve.Enabled || review.Resolve.Text != "Resolve 0 Conflicts and Install"
+                if review.Resolve.Enabled || review.Resolve.Text != "Fix 0 Files and Install"
                     throw Error("Residual review must not silently resolve further conflicts.")
                 state.Sent := !!DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int")
                 state.Phase := 3
@@ -9546,9 +9546,25 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
     if !state.Resolve.Enabled || state.Resolve.Text != ExtensionReviewActionCaption(expectedFiles, "Install")
         || !ExtensionReviewSelectionMatches(state)
         throw Error("Wrong initial resolution selection.")
+    listBounds := Buffer(16, 0)
+    DllCall("GetClientRect", "Ptr", state.List.Hwnd, "Ptr", listBounds)
+    columnTotal := 0
+    Loop 4
+    {
+        columnWidth := DllCall("SendMessageW", "Ptr", state.List.Hwnd, "UInt", 0x101D, "Ptr", A_Index - 1, "Ptr", 0, "Ptr")
+        if A_Index = 4 && columnWidth != 0
+            throw Error("Full path should be shown in details, not a wide table column.")
+        columnTotal += columnWidth
+    }
+    if columnTotal > NumGet(listBounds, 8, "Int")
+        throw Error("Conflict list requires horizontal scrolling.")
     for index, row in state.Rows
+    {
         if state.List.GetText(index, 4) != row.Path
             throw Error("Full path lost in native list.")
+        if state.List.GetText(index, 3) != (row.Group = "" ? "Review only" : "Will fix")
+            throw Error("Conflict list does not show the initial selection in plain language.")
+    }
     state.List.Modify(expectedFiles, "Select Focus Vis")
     ExtensionReviewSelectRow(state)
     if !InStr(state.Detail.Value, state.Rows[expectedFiles].Path)
@@ -9571,8 +9587,11 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
     state.List.Modify(1, "Select Focus Vis")
     state.All.Value := 0
     ExtensionReviewToggleAll(state, state.All)
-    if state.Resolve.Enabled || state.Resolve.Text != "Resolve 0 Conflicts and Install"
+    if state.Resolve.Enabled || state.Resolve.Text != "Fix 0 Files and Install"
         throw Error("Zero selection must leave resolve visibly disabled.")
+    for index, row in state.Rows
+        if state.List.GetText(index, 3) != (row.Group = "" ? "Review only" : "Leave as is")
+            throw Error("Conflict list did not show cleared selections.")
     state.All.Value := 1
     ExtensionReviewToggleAll(state, state.All)
     if !state.Resolve.Enabled || state.Resolve.Text != ExtensionReviewActionCaption(expectedFiles, "Install")
