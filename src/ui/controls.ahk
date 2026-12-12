@@ -334,6 +334,36 @@ ActivateThemedButton(handle)
     face := ButtonFaces[handle]
     if face.HasOwnProp("IsLabel") || !face.Control.Enabled || !face.Control.Visible
         return
+    ; A blocking choice dialog cannot run inside the same non-reentrant
+    ; mouse/key message monitor that must dispatch its own buttons.
+    if face.HasOwnProp("DeferredAction") && face.DeferredAction
+    {
+        if face.HasOwnProp("ActionPending") && face.ActionPending
+            return
+        face.ActionPending := true
+        SetTimer(DispatchDeferredThemedAction.Bind(handle, face), -10)
+        return
+    }
+    InvokeThemedButtonAction(face)
+}
+
+DispatchDeferredThemedAction(handle, face)
+{
+    global ButtonFaces
+    try
+    {
+        if !ButtonFaces.Has(handle) || ButtonFaces[handle] != face
+            || !DllCall("IsWindow", "Ptr", handle)
+            || !DllCall("IsWindowEnabled", "Ptr", face.Window)
+            || !face.Control.Enabled || !face.Control.Visible
+            return
+        InvokeThemedButtonAction(face)
+    }
+    finally face.ActionPending := false
+}
+
+InvokeThemedButtonAction(face)
+{
     if ButtonNeedsRenderCover(face)
     {
         BeginInterfaceUpdate(face.Gui, LoadingMessageForButton(face), true, LoadingStepsForButton(face))

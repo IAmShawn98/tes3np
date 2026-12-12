@@ -4643,6 +4643,7 @@ CheckDisplaySettingsAndReleaseNotes()
     global V016SettingsGuiHwnd, InterfaceFrameCover
     RunMenuSmokeCase("Destroyed owner cleanup", () => CheckDestroyedInterfaceUpdateTarget())
     RunMenuSmokeCase("Prepared and replacement prompts", () => CheckPreparedNativePromptPresentation())
+    RunMenuSmokeCase("Extension path review input dispatch", () => CheckExtensionReviewInputDispatch())
     RunMenuSmokeCase("Restore group and cloak ownership", () => CheckLauncherRestorePresentation())
     RunMenuSmokeCase("Real desktop frame capture", () => CheckExtremeDisplayFrameCoverage())
     if GetLauncherScaleForWorkArea(1920, 1040, 1.0) != 100
@@ -8846,4 +8847,103 @@ CheckExtensionEnvironmentFixture()
         MacroRoot := original, MacroItems := originalItems
         try DeleteLauncherStagingTree(root)
     }
+}
+
+
+; Exercise both the initiating and closing messages through the production
+; OnMessage handlers. Directly calling the close action would miss reentrancy.
+CheckExtensionReviewInputDispatch()
+{
+    global LauncherGui, CharacterPage, ButtonFaces
+    originalLauncher := LauncherGui, originalBook := CharacterPage
+    root := A_Temp "\tes3np-review-input-" NewLauncherFileId()
+    owner := Gui("-Caption -DPIScale", "Extension input fixture")
+    source := 'global FixtureDataDir := A_AppData "\tes3np-review-fixture"' Chr(10)
+    try
+    {
+        LauncherGui := owner, CharacterPage := 0
+        owner.Show("w340 h120")
+        OnMessage(0x0202, ReleaseButton)
+        OnMessage(0x0100, HandleThemedButtonKey)
+        for index, action in ["accept", "resolve", "cancel"]
+        {
+            folder := root "\" index
+            DirCreate(folder)
+            path := folder "\fixture.ahk"
+            FileAppend(source, path, "UTF-8-RAW")
+            state := {Done: false, Result: "", Sent: false, Started: A_TickCount,
+                Caption: action = "accept" ? "Accept Conflict and Continue"
+                    : action = "resolve" ? "Resolve Conflict" : "Cancel Installation",
+                Message: index = 2 ? 0x0100 : 0x0202}
+            button := AddStyledButton(owner, 10, 10, 300, 40, "Review fixture",
+                RunExtensionReviewInputFixture.Bind(folder, state))
+            ButtonFaces[button.Hwnd].DeferredAction := true
+            probe := PollExtensionReviewInputFixture.Bind(state)
+            SetTimer(probe, 25)
+            try
+            {
+                if !DllCall("PostMessageW", "Ptr", button.Hwnd, "UInt", state.Message,
+                    "Ptr", state.Message = 0x0100 ? 0x0D : 0, "Ptr", 0, "Int")
+                    throw Error("Could not post initiating review input.")
+                while !state.Done
+                    Sleep(20)
+                expected := action = "accept" ? "accepted" : action = "resolve" ? "resolved" : false
+                if !state.Sent || state.Result != expected
+                    throw Error("Extension review choice did not return the expected result.")
+                if !DllCall("IsWindowEnabled", "Ptr", owner.Hwnd)
+                    || WinExist("tes3np - Extension Path Review ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
+                    throw Error("Extension review did not release its modal owner.")
+                if action = "resolve"
+                {
+                    if ExtensionScanPaths(folder).Paths.Length
+                        || !InStr(FileRead(path, "UTF-8"), 'A_ScriptDir "\.tes3np-data\redirect-')
+                        throw Error("Resolved source did not use owned storage.")
+                }
+                else if !(FileRead(path, "UTF-8") == source)
+                    throw Error("Accept or cancel unexpectedly changed source.")
+            }
+            finally
+            {
+                SetTimer(probe, 0)
+                DestroyBookControl(button)
+            }
+        }
+        FileAppend("PASS: extension review accept, resolve and cancel return through real mouse/key dispatch." Chr(10), "*")
+    }
+    finally
+    {
+        OnMessage(0x0202, ReleaseButton, 0)
+        OnMessage(0x0100, HandleThemedButtonKey, 0)
+        try DestroyScaledMenu(owner)
+        LauncherGui := originalLauncher, CharacterPage := originalBook
+        try DeleteLauncherStagingTree(root)
+    }
+}
+
+RunExtensionReviewInputFixture(folder, state, *)
+{
+    try state.Result := CheckExtensionPathReview(folder, "Fixture", true)
+    finally state.Done := true
+}
+
+PollExtensionReviewInputFixture(state)
+{
+    global ButtonFaces
+    if state.Done
+        return
+    if A_TickCount - state.Started > 8000
+    {
+        FileAppend("FAIL: extension review input did not return." Chr(10), "**")
+        ExitApp(217)
+    }
+    if state.Sent
+        return
+    for handle, face in ButtonFaces
+        if !face.HasOwnProp("IsLabel") && DllCall("IsWindowVisible", "Ptr", handle)
+            && face.Control.Text = state.Caption && face.Gui.Title = "tes3np - Extension Path Review"
+        {
+            state.Sent := !!DllCall("PostMessageW", "Ptr", handle, "UInt", state.Message,
+                "Ptr", state.Message = 0x0100 ? 0x0D : 0, "Ptr", 0, "Int")
+            break
+        }
 }

@@ -44,6 +44,7 @@ BuildMacroBookPanel()
         SetAccessibleTextFont(rename, "s10 Bold", "Segoe UI Symbol")
         run := AddStyledButton(CharacterPage, 525, y + 29, 111, 24,
             "Run", RunMacroBookRow.Bind(position))
+        ButtonFaces[run.Hwnd].DeferredAction := true
         stop := AddStyledButton(CharacterPage, 646, y + 29, 112, 24,
             "Stop", StopMacroBookRow.Bind(position))
         openFolder := AddStyledButton(CharacterPage, 768, y + 29, 112, 24,
@@ -73,8 +74,10 @@ BuildMacroBookPanel()
     ; Keep the compact Upload action aligned with the introduction.
     MacroImportButton := AddStyledButton(CharacterPage, 525, 188, 150, 29,
         "Upload Extension", ImportMacroPackage)
+    ButtonFaces[MacroImportButton.Hwnd].DeferredAction := true
     CharacterPage.MacroUpdateButton := AddStyledButton(CharacterPage, 685, 188, 150, 29,
         "Update Extensions", UpdateInstalledMacros)
+    ButtonFaces[CharacterPage.MacroUpdateButton.Hwnd].DeferredAction := true
     CharacterPage.MacroUpdateButton.Visible := false
     ; Progress and failure feedback for imports appears under Upload.
     SetAccessibleTextFont(CharacterPage, "s9 Norm c241408", LauncherMorrowindFont)
@@ -1936,7 +1939,7 @@ ChooseExistingMacroSession(item, panelSpec, spec)
 ShowNativeMacroLaunchChoices(heading, message, choices, width)
 {
     global CharacterPage, LauncherGui, ButtonFaces
-    panel := 0
+    panel := 0, owner := 0, ownerDisabled := false
     result := {Value: 0, Closed: false}
     try
     {
@@ -1970,6 +1973,11 @@ ShowNativeMacroLaunchChoices(heading, message, choices, width)
         panel.OnEvent("Escape", FinishNativeMacroLaunchChoice.Bind(panel, result, 0))
         panel.OnEvent("Close", FinishNativeMacroLaunchChoice.Bind(panel, result, 0))
         hwnd := panel.Hwnd
+        if DllCall("IsWindowEnabled", "Ptr", owner)
+        {
+            DllCall("EnableWindow", "Ptr", owner, "Int", 0)
+            ownerDisabled := true
+        }
         ShowGoldNativePrompt(panel)
         WinWaitClose("ahk_id " hwnd)
         return result.Value
@@ -1978,6 +1986,8 @@ ShowNativeMacroLaunchChoices(heading, message, choices, width)
     {
         if IsObject(panel) && !result.Closed
             try CloseGoldNativePrompt(panel)
+        if ownerDisabled && DllCall("IsWindow", "Ptr", owner)
+            DllCall("EnableWindow", "Ptr", owner, "Int", 1)
     }
 }
 
