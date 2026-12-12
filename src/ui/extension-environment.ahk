@@ -1569,8 +1569,8 @@ ExtensionReviewRefreshCore(state)
     finally state.Syncing := false
 }
 
-; Native checkbox changes can outlive or miss queued AHK GUI notifications.
 ; Reconcile only actual differences from the last published group selection.
+; Called by the modal owner loop and immediately before resolving.
 ExtensionReviewReconcile(state, *)
 {
     if state.Closed || state.Syncing || state.Closing || state.CallbackDepth || state.PendingClose != ""
@@ -1588,10 +1588,13 @@ ExtensionReviewReconcileCore(state)
             total += 1
     count := ExtensionEvidenceSelectedCount(state.Review.Files, state.Selected)
     expectedAll := total > 0 && count = total
-    if total && (!!state.All.Value != expectedAll)
+    ; BM_GETCHECK is also used by the external native-state diagnostic.
+    actualAll := DllCall("SendMessageW", "Ptr", state.All.Hwnd, "UInt", 0x00F0,
+        "Ptr", 0, "Ptr", 0, "Ptr") = 1
+    if total && (actualAll != expectedAll)
     {
         state.Selected.Clear()
-        if state.All.Value
+        if actualAll
             for row in state.Rows
                 if row.Group != ""
                     state.Selected[row.Group] := true
@@ -1646,7 +1649,7 @@ ExtensionReviewCheckRowCore(state, control, row, checked)
 {
     if state.Closed || state.Syncing || row < 1 || row > state.Rows.Length
         return
-    ; The live HWND state, not an older queued event argument, is authoritative.
+    ; Direct fixture calls use the same live-state reconciliation.
     ExtensionReviewReconcileCore(state)
 }
 
@@ -1765,7 +1768,7 @@ ExtensionReviewAddAction(panel, y, width, caption, description, action, alternat
 ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite := false)
 {
     global CharacterPage, LauncherGui, ButtonFaces
-    panel := 0, selectionTimer := 0
+    panel := 0
     owner := IsObject(CharacterPage) && DllCall("IsWindowVisible", "Ptr", CharacterPage.Hwnd)
         ? CharacterPage.Hwnd : LauncherGui.Hwnd
     state := {Owner: owner, OwnerDisabled: false, Panel: 0, Closed: false,
@@ -1881,9 +1884,9 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
             ExtensionReviewClose.Bind(state, "cancel"))
         panel.NativePromptHeight := action.NextY + 12
         panel.NativePromptBackground.Move(, , , panel.NativePromptHeight - 4)
-        state.List.OnEvent("ItemCheck", ExtensionReviewCheckRow.Bind(state))
+        ; Selection has a single synchronization path in the modal wait loop.
+        ; Native controls handle their own mouse and keyboard input.
         state.List.OnEvent("ItemSelect", ExtensionReviewSelectRow.Bind(state))
-        state.All.OnEvent("Click", ExtensionReviewToggleAll.Bind(state))
         panel.OnEvent("Escape", ExtensionReviewClose.Bind(state, "cancel"))
         panel.OnEvent("Close", ExtensionReviewClose.Bind(state, "cancel"))
         hwnd := panel.Hwnd
@@ -1913,19 +1916,17 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
             ExtensionReviewSelectRow(state)
         }
         ShowGoldNativePrompt(panel, scale)
-        ; Scoped fallback for notifications lost during modal dispatch.
-        if !state.Closed
+        ; Read the native selection on the review's own thread rather than
+        ; depending on separately dispatched GUI events or timer threads.
+        while !state.Closed && DllCall("IsWindow", "Ptr", hwnd)
         {
-            selectionTimer := ExtensionReviewReconcile.Bind(state)
-            SetTimer(selectionTimer, 100)
+            ExtensionReviewReconcile(state)
+            Sleep(25)
         }
-        WinWaitClose("ahk_id " hwnd)
         return state.Value
     }
     finally
     {
-        if IsObject(selectionTimer)
-            SetTimer(selectionTimer, 0)
         if IsObject(panel) && !state.Closed
         {
             state.Closed := true

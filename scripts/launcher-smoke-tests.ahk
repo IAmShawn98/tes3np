@@ -9318,6 +9318,11 @@ CheckExtensionReviewInputDispatch()
             DirCreate(folder)
             path := folder "\fixture.ahk"
             fixtureSource := source
+            ; Reproduce the one-file review where clearing the last checkbox
+            ; must disable Fix, not merely change the native checkmark.
+            if action = "cancel"
+                fixtureSource := 'global FixtureDataDir := A_AppData "\tes3np-review-fixture-abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"' Chr(10)
+                    . 'FileAppend("a", FixtureDataDir "\settings.ini", "UTF-8-RAW")' Chr(10)
             if action = "many"
             {
                 Loop 10
@@ -9327,7 +9332,7 @@ CheckExtensionReviewInputDispatch()
             }
             FileAppend(fixtureSource, path, "UTF-8-RAW")
             state := {Done: false, Result: "", Failure: 0, Sent: false, Started: A_TickCount,
-                Action: action, Phase: 0, Review: 0, ExpectedFiles: action = "many" ? 12 : 2,
+                Action: action, Phase: 0, Review: 0, ExpectedFiles: action = "many" ? 12 : action = "cancel" ? 1 : 2,
                 Caption: action = "accept" ? "Install Anyway"
                     : action = "resolve" ? "Fix 2 Files and Install"
                     : action = "partial" ? "Fix 1 File and Install" : "Cancel Installation",
@@ -9385,6 +9390,7 @@ CheckExtensionReviewInputDispatch()
         }
         FileAppend("PASS: extension review long paths, full text and action geometry fit at Normal, Large and Extra Large text." Chr(10), "*")
         FileAppend("PASS: extension review accept, resolve, partial acceptance and cancel return through real mouse/key dispatch." Chr(10), "*")
+        FileAppend("PASS: extension review single-file native row and Select All input updates count, caption and enabled state." Chr(10), "*")
         FileAppend("PASS: extension review defers close during active callbacks and ignores disposed notifications." Chr(10), "*")
     }
     finally
@@ -9473,12 +9479,15 @@ PollExtensionReviewInputFixture(state)
         }
         if state.Action = "cancel" && state.Phase < 4
         {
-            ; Verify fallback when a native value changes without a GUI
-            ; callback, then real native master-checkbox clicks both ways.
+            ; The actual row keyboard path must clear the only conflict.
+            ; No selection handler is invoked directly during these phases.
             if state.Phase = 0
             {
                 CheckExtensionReviewVisibleCopy(panel, state.ExpectedFiles)
-                review.All.Value := 0
+                review.List.Modify(1, "Select Focus Vis")
+                review.List.Focus()
+                if !DllCall("PostMessageW", "Ptr", review.List.Hwnd, "UInt", 0x0100, "Ptr", 0x20, "Ptr", 0, "Int")
+                    throw Error("Could not post single-file checkbox input.")
                 state.Phase := 1
                 return
             }
@@ -9489,7 +9498,8 @@ PollExtensionReviewInputFixture(state)
                 || review.Resolve.Enabled != (expectedCount > 0)
                 || review.Resolve.Text != ExtensionReviewActionCaption(expectedCount, "Install")
                 || !!review.All.Value != (expectedCount > 0)
-                || !InStr(review.Count.Text, expectedCount " to fix")
+                || !InStr(review.Count.Text, expectedCount " to fix | " (state.ExpectedFiles - expectedCount) " left unchanged")
+                || !!DllCall("IsWindowEnabled", "Ptr", review.Resolve.Hwnd) != (expectedCount > 0)
                 throw Error("Native Select All did not synchronize the conflict action.")
             for index, row in review.Rows
                 if review.List.GetText(index, 3) != (row.Group = "" ? "Review only" : expectedCount ? "Will fix" : "Leave as is")
