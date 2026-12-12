@@ -1501,12 +1501,12 @@ ExtensionReviewSelectionMatches(state)
         files := base = 0 && state.Review.Files.Length > 0
         length := files ? state.Review.Files.Length : state.Rows.Length - base
         slots := files ? Min(length, 2) : 1
-        if length < 1 || view.Base != base || view.Length != length || view.Cards.Length != slots
+        if length < 1 || view.RowOffset != base || view.Length != length || view.Cards.Length != slots
             || view.First < 1 || view.First > length - slots + 1
             return false
         for slot, card in view.Cards
         {
-            index := view.Base + view.First + slot - 1
+            index := view.RowOffset + view.First + slot - 1
             visible += 1
             if card.Index != index || index < 1 || index > state.Rows.Length
                 || visible > state.Cards.Length || state.Cards[visible] != card
@@ -1678,7 +1678,7 @@ ExtensionReviewBindView(state, view)
 {
     for slot, card in view.Cards
     {
-        index := view.Base + view.First + slot - 1
+        index := view.RowOffset + view.First + slot - 1
         row := state.Rows[index]
         card.Index := index
         card.Check.Text := row.Name
@@ -1803,7 +1803,7 @@ ExtensionReviewCardButton(panel, x, y, width, caption, action, cardSurface := fa
 ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
 {
     panel := state.Panel
-    view := {Base: base, Length: length, First: 1, Cards: [], Position: 0, Previous: 0, Next: 0}
+    view := {RowOffset: base, Length: length, First: 1, Cards: [], Position: 0, Previous: 0, Next: 0}
     x := 28, inner := width - 24
     showActions := files
     Loop length

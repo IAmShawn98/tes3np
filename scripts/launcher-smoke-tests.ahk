@@ -9671,12 +9671,12 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
     if !state.Resolve.Enabled || state.Resolve.Text != ExtensionReviewActionCaption(expectedFiles, "Install")
         || !ExtensionReviewSelectionMatches(state)
         throw Error("Wrong initial resolution selection.")
-    if state.Views[1].Base != 0 || state.Views[1].Length != expectedFiles
+    if state.Views[1].RowOffset != 0 || state.Views[1].Length != expectedFiles
         || state.Views[1].Cards.Length != Min(expectedFiles, 2)
         throw Error("Wrong bounded file-card viewport.")
     if state.Rows.Length > expectedFiles
     {
-        if state.Views.Length != 2 || state.Views[2].Base != expectedFiles
+        if state.Views.Length != 2 || state.Views[2].RowOffset != expectedFiles
             || state.Views[2].Length != state.Rows.Length - expectedFiles || state.Views[2].Cards.Length != 1
             throw Error("Unconfirmed concerns were not separated from files.")
     }
