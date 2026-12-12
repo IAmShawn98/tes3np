@@ -9362,12 +9362,12 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
 ; Paint the actual launcher artwork over deliberately different backgrounds.
 ; Interior pixels must not depend on the backdrop, and the outer top edge
 ; must not jump when a press changes state. Also exercise native enable/disable.
-ButtonArtworkPixelNear(actual, expected)
+ButtonArtworkPixelNear(actual, expected, tolerance := 4)
 {
     if actual = 0xFFFFFFFF
         return false
     for shift in [0, 8, 16]
-        if Abs(((actual >> shift) & 255) - ((expected >> shift) & 255)) > 4
+        if Abs(((actual >> shift) & 255) - ((expected >> shift) & 255)) > tolerance
             return false
     return true
 }
@@ -9467,6 +9467,17 @@ CheckLauncherButtonStateRendering()
                                         throw Error("Disabled button perimeter responds to hover or press.")
                                 }
                                 center := DllCall("GetPixel", "Ptr", dc, "Int", w // 2, "Int", h // 2, "UInt")
+                                ; Verify the warm upper band and bronze lower face
+                                ; without relying on the renderer's palette object.
+                                ; COLORREF is BGR, not the GDI+ ARGB ordering.
+                                if face.Book && w >= 100 && h >= 20 && !contrast && !disabled && state = "normal"
+                                {
+                                    upperColor := DllCall("GetPixel", "Ptr", dc, "Int", w // 2, "Int", Round(h * 0.25), "UInt")
+                                    lowerColor := DllCall("GetPixel", "Ptr", dc, "Int", w // 2, "Int", Round(h * 0.80), "UInt")
+                                    if !ButtonArtworkPixelNear(upperColor, 0x60849F, 14)
+                                        || !ButtonArtworkPixelNear(lowerColor, 0x3A5C77, 14)
+                                        throw Error(Format("Native bronze gradient differs from its reference tones: upper={:06X} lower={:06X}.", upperColor, lowerColor))
+                                }
                                 ; Compare the original control's top edge. A visible
                                 ; face pixel can intentionally change under the overlay.
                                 edgePixel := DllCall("GetPixel", "Ptr", dc, "Int", w // 2, "Int", 0, "UInt")

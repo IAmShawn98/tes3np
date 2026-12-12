@@ -989,13 +989,22 @@ NativeButtonPalette(face, disabled, contrast)
         return {Rim: 0xFF625B4C, Top: 0xFF655F53, Mid: 0xFF514D45, Bottom: 0xFF403D37, Bevel: 0xFFAAA08B}
     if face.HasOwnProp("MacroSelected") && face.MacroSelected
         return {Rim: 0xFFE6C17B, Top: 0xFF87623A, Mid: 0xFF694824, Bottom: 0xFF3C2917, Bevel: 0xFFC5A45C}
-    rim := contrast ? 0xFFC5A45C : 0xFF624729
+    rim := contrast ? 0xFFC5A45C : 0xFF685235
     if face.State = "down"
-        return {Rim: rim, Top: contrast ? 0xFF241508 : 0xFF3B2815, Mid: 0xFF47321B, Bottom: 0xFF594020, Bevel: 0xFF84633C}
+        return {Rim: rim, Top: contrast ? 0xFF241508 : 0xFF6B5132, Mid: contrast ? 0xFF47321B : 0xFF80633E,
+            Bottom: contrast ? 0xFF594020 : 0xFF8D7248, Bevel: contrast ? 0xFF84633C : 0xFFA28A65}
     if face.State = "hover"
-        return {Rim: contrast ? 0xFFE9C875 : 0xFF987447, Top: 0xFF987A4F, Mid: 0xFF79582E, Bottom: 0xFF4F3318, Bevel: 0xFFE0BF83}
-    return {Rim: rim, Top: contrast ? 0xFF594023 : 0xFF806541, Mid: contrast ? 0xFF382514 : 0xFF5A4227,
-        Bottom: contrast ? 0xFF1E1208 : 0xFF392714, Bevel: 0xFFB99A65}
+    {
+        if contrast
+            return {Rim: 0xFFE9C875, Top: 0xFF987A4F, Mid: 0xFF79582E, Bottom: 0xFF4F3318, Bevel: 0xFFE0BF83}
+        return {Rim: 0xFF987447, Top: 0xFFAB906A, Shoulder: 0xFFAF9776, Mid: 0xFF9C8055,
+            Lower: 0xFF856940, Bottom: 0xFF654B2B, Bevel: 0xFFCBB99D}
+    }
+    if contrast
+        return {Rim: rim, Top: 0xFF594023, Mid: 0xFF382514, Bottom: 0xFF1E1208, Bevel: 0xFFB99A65}
+    ; The warm upper band transitions into the darker bronze lower face.
+    return {Rim: rim, Top: 0xFF9E825E, Shoulder: 0xFFA18868, Mid: 0xFF8E7349,
+        Lower: 0xFF775C3A, Bottom: 0xFF584023, Bevel: 0xFFB7A58E}
 }
 
 PaintNativeRoundedButton(graphics, face, body)
@@ -1022,10 +1031,20 @@ PaintNativeRoundedButton(graphics, face, body)
                 "UInt", palette.Bottom, "Int", 1, "Int", 0, "Ptr*", &gradient)
             || DllCall("gdiplus\GdipCreatePen1", "UInt", palette.Bevel, "Float", 0.85, "Int", 2, "Ptr*", &bevel)
             throw Error("Could not create button brushes.")
-        colors := Buffer(12, 0), positions := Buffer(12, 0)
-        NumPut("UInt", palette.Top, "UInt", palette.Mid, "UInt", palette.Bottom, colors)
-        NumPut("Float", 0, "Float", 0.48, "Float", 1, positions)
-        if DllCall("gdiplus\GdipSetLinePresetBlend", "Ptr", gradient, "Ptr", colors, "Ptr", positions, "Int", 3)
+        if palette.HasOwnProp("Shoulder")
+        {
+            colors := Buffer(20, 0), positions := Buffer(20, 0), stops := 5
+            NumPut("UInt", palette.Top, "UInt", palette.Shoulder, "UInt", palette.Mid,
+                "UInt", palette.Lower, "UInt", palette.Bottom, colors)
+            NumPut("Float", 0, "Float", 0.40, "Float", 0.52, "Float", 0.82, "Float", 1, positions)
+        }
+        else
+        {
+            colors := Buffer(12, 0), positions := Buffer(12, 0), stops := 3
+            NumPut("UInt", palette.Top, "UInt", palette.Mid, "UInt", palette.Bottom, colors)
+            NumPut("Float", 0, "Float", 0.48, "Float", 1, positions)
+        }
+        if DllCall("gdiplus\GdipSetLinePresetBlend", "Ptr", gradient, "Ptr", colors, "Ptr", positions, "Int", stops)
             || DllCall("gdiplus\GdipFillPath", "Ptr", graphics, "Ptr", rim, "Ptr", outer)
             || DllCall("gdiplus\GdipFillPath", "Ptr", graphics, "Ptr", gradient, "Ptr", inner)
             throw Error("Could not fill button shape.")
