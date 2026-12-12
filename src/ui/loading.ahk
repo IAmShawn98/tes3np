@@ -282,6 +282,8 @@ CreateLoadingCard(owner, x, y, width, height, message := unset)
         PrepareWindowDisplay(dim)
         card := Gui("-Caption -Border -DPIScale +ToolWindow +E0x08000000 +Owner" dim.Hwnd)
         card.BackColor := "C5A45C"
+        ; Buttons overlay the painted dark panel, not the gold card border.
+        card.ThemedButtonBackground := 0xFF161007
         enlarged := owner.HasOwnProp("NativeMacroLoadingCard") && owner.NativeMacroLoadingCard
         scale := NativeLoadingCardScale(width, height, enlarged)
         cw := Max(1, Round(320 * scale))

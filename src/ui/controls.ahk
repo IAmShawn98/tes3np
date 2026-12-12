@@ -39,6 +39,8 @@ AddStyledButton(gui, x, y, width, height, text, action)
     button := gui.Add("Custom", "ClassButton x" x " y" y " w" width " h" height " +0xB +Tabstop", text)
     DllCall("uxtheme\SetWindowTheme", "Ptr", button.Hwnd, "WStr", "", "WStr", "")
     ButtonFaces[button.Hwnd] := {Control: button, Label: button, Action: action, Y: y, X: x, Gui: gui, Window: gui.Hwnd, Book: true, State: "normal", BaseX: x, BaseWidth: width, BaseHeight: height}
+    if gui.HasOwnProp("ThemedButtonBackground")
+        ButtonFaces[button.Hwnd].SolidBackground := gui.ThemedButtonBackground
     AttachButtonPainter(button.Hwnd)
     return button
 }

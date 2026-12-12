@@ -820,7 +820,7 @@ RenderButtonFace(wParam, lParam, *)
         oldBitmap := DllCall("SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
         bookBounds := 0, nativeSlice := false
         if !isSquareSlot && !isChatTab && !isDiscordName && !isDiscordPortrait && face.HasOwnProp("Book") && face.Book
-            && !face.HasOwnProp("NativeDialogButton") && !face.HasOwnProp("LauncherEdgeButton")
+            && !face.HasOwnProp("SolidBackground") && !face.HasOwnProp("LauncherEdgeButton")
         {
             bookBounds := BookPictureBounds(face.Gui, handle)
             nativeSlice := CopyNativeBookPictureSlice(bookBounds, dc, width, height)
@@ -847,7 +847,7 @@ RenderButtonFace(wParam, lParam, *)
             PaintLauncherBackgroundSlice(graphics, NumGet(origin, 0, "Int") / backdropScale,
                 NumGet(origin, 4, "Int") / backdropScale, backdropScale)
         }
-        else if face.HasOwnProp("NativeDialogButton")
+        else if face.HasOwnProp("SolidBackground")
             DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", face.SolidBackground)
         else if face.Book && !nativeSlice && face.Gui.HasOwnProp("NativePromptBackground")
             DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0xFF171008)

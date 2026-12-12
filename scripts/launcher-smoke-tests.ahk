@@ -876,18 +876,25 @@ CheckExpansionProgressWindow()
     ; Match the real flow: a cloaked owned Discord discovery window exists
     ; before the native download progress overlay is constructed.
     probeDialog := Gui("+Owner" LauncherGui.Hwnd " -MaximizeBox -MinimizeBox", "tes3np")
+    probeDialog.BackColor := "1B140B"
+    probeDialog.ThemedButtonBackground := 0xFF1B140B
+    probeButton := AddStyledButton(probeDialog, 10, 10, 180, 38, "Repair / Install ZIP", (*) => 0)
     TES3MPExpansionCloakDialog(probeDialog, true)
     probeDialog.Show("w660 h627")
     try
     {
+        CheckSolidButtonBackdrop(probeButton, 0x0B141B)
+        DestroyBookControl(probeButton)
         if !TES3MPExpansionBeginNativeProgress()
             throw Error("Native progress card creation returned false.")
         if !IsObject(ExpansionAutoProgressFrame)
             || !IsObject(ExpansionAutoCancelButton)
             || !DllCall("IsWindowVisible", "Ptr", ExpansionAutoCancelButton.Hwnd)
             throw Error("Native Cancel button or card is not visible.")
+        CheckSolidButtonBackdrop(ExpansionAutoCancelButton, 0x071016)
         TES3MPExpansionUpdateNativeProgress("Downloading Expansion Pack... 27%", 27)
         TES3MPExpansionUpdateNativeProgress("Downloading Expansion Pack... 65%", 65)
+        CheckSolidButtonBackdrop(ExpansionAutoCancelButton, 0x071016)
         TES3MPExpansionEndNativeProgress()
         FileAppend("PASS: native Expansion progress card and cancel UI" Chr(10), "*")
         CheckGameRecoveryNoticeWindow()
@@ -918,6 +925,65 @@ CheckExpansionProgressWindow()
         ExitApp(181)
     }
     ExitApp(0)
+}
+
+CheckSolidSurfaceButtonFixtures()
+{
+    ; Resource-aware menu smoke also checks these surfaces without a live download.
+    for colors in [[0xFF161007, 0x071016], [0xFF1B140B, 0x0B141B]]
+    {
+        fixtureGui := Gui("-Caption -Border -DPIScale")
+        try
+        {
+            fixtureGui.ThemedButtonBackground := colors[1]
+            button := AddStyledButton(fixtureGui, 10, 10, 160, 38, "Cancel", (*) => 0)
+            fixtureGui.Show("Hide w180 h58")
+            CheckSolidButtonBackdrop(button, colors[2])
+            button.Enabled := false
+            CheckSolidButtonBackdrop(button, colors[2])
+            button.Enabled := true
+            CheckSolidButtonBackdrop(button, colors[2])
+        }
+        finally fixtureGui.Destroy()
+    }
+}
+
+CheckSolidButtonBackdrop(button, expected)
+{
+    rect := Buffer(16, 0)
+    if !DllCall("GetClientRect", "Ptr", button.Hwnd, "Ptr", rect)
+        throw Error("Could not measure solid-surface button.")
+    width := NumGet(rect, 8, "Int"), height := NumGet(rect, 12, "Int")
+    screen := 0, dc := 0, bitmap := 0, previous := 0
+    try
+    {
+        screen := DllCall("GetDC", "Ptr", 0, "Ptr")
+        dc := DllCall("CreateCompatibleDC", "Ptr", screen, "Ptr")
+        bitmap := DllCall("CreateCompatibleBitmap", "Ptr", screen, "Int", width, "Int", height, "Ptr")
+        if !screen || !dc || !bitmap
+            throw Error("Could not allocate solid-surface button fixture.")
+        previous := DllCall("SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
+        if !previous || previous = -1
+            throw Error("Could not select solid-surface button fixture.")
+        PaintButtonToDC(button.Hwnd, dc)
+        for point in [[0, 0], [width - 1, 0], [0, height - 1], [width - 1, height - 1]]
+        {
+            actual := DllCall("GetPixel", "Ptr", dc, "Int", point[1], "Int", point[2], "UInt")
+            if !ButtonArtworkPixelNear(actual, expected)
+                throw Error("Solid-surface button corner mismatch: " Format("{:06X} / {:06X}", actual, expected))
+        }
+    }
+    finally
+    {
+        if previous && previous != -1
+            DllCall("SelectObject", "Ptr", dc, "Ptr", previous)
+        if bitmap
+            DllCall("DeleteObject", "Ptr", bitmap)
+        if dc
+            DllCall("DeleteDC", "Ptr", dc)
+        if screen
+            DllCall("ReleaseDC", "Ptr", 0, "Ptr", screen)
+    }
 }
 
 ; Exercise the real notice and targeted cancellation without a game, network,
@@ -4768,6 +4834,7 @@ CheckLiveControlPresentation()
         DestroyBookControl(promptButton)
         promptButton := 0
         CheckNativeDialogButtonFace(dc)
+        CheckSolidSurfaceButtonFixtures()
     }
     finally
     {

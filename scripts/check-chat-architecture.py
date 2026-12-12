@@ -4256,6 +4256,20 @@ expect(
     and 'Launcher edge button corner does not match the stone background.' in launcher_smoke_tests,
 )
 expect(
+    "Expansion loading and repair buttons use the shared face over their actual dark surfaces",
+    'card.ThemedButtonBackground := 0xFF161007' in loading_ui
+    and 'FillLoadingRect(dc, 2, 2, width - 2, height - 2, 0x071016)' in protected_loading_paint
+    and 'dialog.BackColor := "1B140B"' in mismatch
+    and 'dialog.ThemedButtonBackground := 0xFF1B140B' in mismatch
+    and 'ButtonFaces[button.Hwnd].SolidBackground := gui.ThemedButtonBackground' in controls
+    and '!face.HasOwnProp("SolidBackground")' in native_renderer
+    and 'else if face.HasOwnProp("SolidBackground")' in native_renderer
+    and 'CheckSolidButtonBackdrop(ExpansionAutoCancelButton, 0x071016)' in launcher_smoke_tests
+    and 'CheckSolidButtonBackdrop(probeButton, 0x0B141B)' in launcher_smoke_tests
+    and 'CheckSolidSurfaceButtonFixtures()' in section_between(launcher_smoke_tests, '\nCheckLiveControlPresentation(', '\nCheck')
+    and 'button.Enabled := false' in section_between(launcher_smoke_tests, '\nCheckSolidSurfaceButtonFixtures(', '\nCheckSolidButtonBackdrop('),
+)
+expect(
     "Native dialog buttons use the shared face without replacing native default-click processing",
     'dialog.Add("Button", "x148 y110 w90 h29 Default", "Confirm")' in characters_ui
     and 'StyleNativeDialogButton(dialog, confirm, 0xFFE2CEA2)' in characters_ui
