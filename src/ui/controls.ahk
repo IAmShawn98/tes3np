@@ -43,6 +43,21 @@ AddStyledButton(gui, x, y, width, height, text, action)
     return button
 }
 
+; Style a real Windows dialog button without replacing its default-button
+; style, BN_CLICKED handler, tab order or keyboard behavior.
+StyleNativeDialogButton(gui, button, background)
+{
+    global ButtonFaces
+    InitButtonPainter()
+    button.GetPos(&x, &y, &width, &height)
+    ButtonFaces[button.Hwnd] := {Control: button, Label: button, Action: 0, X: x, Y: y,
+        Gui: gui, Window: gui.Hwnd, Book: true, State: "normal", BaseX: x, BaseWidth: width,
+        BaseHeight: height, NativeDialogButton: true, SolidBackground: background}
+    DllCall("uxtheme\SetWindowTheme", "Ptr", button.Hwnd, "WStr", "", "WStr", "")
+    AttachButtonPainter(button.Hwnd)
+    return button
+}
+
 AddBookLabel(gui, x, y, width, height, text)
 {
     global ButtonFaces
@@ -252,6 +267,7 @@ PressButton(wParam, lParam, msg, hwnd)
 {
     global ButtonFaces, PressedButton, HoverButton
     if !ButtonFaces.Has(hwnd) || !DllCall("IsWindow", "Ptr", hwnd) || ButtonFaces[hwnd].HasOwnProp("IsLabel") || !ButtonFaces[hwnd].Control.Enabled
+        || ButtonFaces[hwnd].HasOwnProp("NativeDialogButton")
         return
     ; The side panel toggle stays reachable by Tab, but a mouse click should
     ; leave focus where it was so the toggle stops looking hovered on exit.
@@ -288,7 +304,8 @@ ReleaseButton(wParam, lParam, msg, hwnd)
         if ButtonFaces.Has(target) && DllCall("IsWindow", "Ptr", target)
         {
             face := ButtonFaces[target]
-            if !face.HasOwnProp("IsLabel") && face.Control.Enabled && face.Control.Visible
+            if !face.HasOwnProp("IsLabel") && !face.HasOwnProp("NativeDialogButton")
+                && face.Control.Enabled && face.Control.Visible
             {
                 HoverButton := target
                 ShowButtonFace(target)
@@ -332,7 +349,7 @@ ActivateThemedButton(handle)
         return
     }
     face := ButtonFaces[handle]
-    if face.HasOwnProp("IsLabel") || !face.Control.Enabled || !face.Control.Visible
+    if face.HasOwnProp("IsLabel") || face.HasOwnProp("NativeDialogButton") || !face.Control.Enabled || !face.Control.Visible
         return
     ; A blocking choice dialog cannot run inside the same non-reentrant
     ; mouse/key message monitor that must dispatch its own buttons.
@@ -383,6 +400,7 @@ HandleThemedButtonKey(wParam, lParam, msg, hwnd)
         return
     }
     if !ButtonFaces.Has(hwnd) || !DllCall("IsWindow", "Ptr", hwnd) || ButtonFaces[hwnd].HasOwnProp("IsLabel")
+        || ButtonFaces[hwnd].HasOwnProp("NativeDialogButton")
         return
     if wParam = 0x0D || wParam = 0x20
     {

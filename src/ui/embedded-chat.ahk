@@ -507,21 +507,6 @@ GetLauncherMapCaptionBaseline(h, mapAdvance, shift)
 PaintLauncherChatTab(dc, w, h, label, labelColor, shift, mirrored := false)
 {
     global LauncherScale, LauncherChatOpen, LauncherMapOpen, AccessibilityTextSize
-    ; Join the two one-pixel frame strokes: no exposed strip between
-    ; the rim and button face, including at reduced launcher sizes.
-    frame := DllCall("gdi32\CreateSolidBrush", "UInt", 0x00FFFFFF, "Ptr")
-    if frame
-    {
-        try
-        {
-            rect := Buffer(16, 0)
-            NumPut("Int", 0, "Int", 0, "Int", w, "Int", h, rect)
-            DllCall("user32\FrameRect", "Ptr", dc, "Ptr", rect, "Ptr", frame)
-            NumPut("Int", 1, "Int", 1, "Int", w - 1, "Int", h - 1, rect)
-            DllCall("user32\FrameRect", "Ptr", dc, "Ptr", rect, "Ptr", frame)
-        }
-        finally DllCall("gdi32\DeleteObject", "Ptr", frame)
-    }
     ; Keep the original caption baseline in Normal. Enlarged modes use
     ; measured native tab bounds and separate arrow/caption lanes.
     ; A rotated font's advance runs along the tab's height, so measure that
@@ -603,6 +588,23 @@ PaintLauncherChatTab(dc, w, h, label, labelColor, shift, mirrored := false)
     DllCall("gdi32\LineTo", "Ptr", dc, "Int", cx, "Int", cy + arrowHeight)
     DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", oldPen, "Ptr")
     DllCall("gdi32\DeleteObject", "Ptr", pen)
+    ; Draw the continuous white frame last so neither rotated text nor the
+    ; arrow can overwrite it at narrow or enlarged-accessibility sizes.
+    ; Join the two one-pixel frame strokes: no exposed strip between
+    ; the rim and button face, including at reduced launcher sizes.
+    frame := DllCall("gdi32\CreateSolidBrush", "UInt", 0x00FFFFFF, "Ptr")
+    if frame
+    {
+        try
+        {
+            rect := Buffer(16, 0)
+            NumPut("Int", 0, "Int", 0, "Int", w, "Int", h, rect)
+            DllCall("user32\FrameRect", "Ptr", dc, "Ptr", rect, "Ptr", frame)
+            NumPut("Int", 1, "Int", 1, "Int", w - 1, "Int", h - 1, rect)
+            DllCall("user32\FrameRect", "Ptr", dc, "Ptr", rect, "Ptr", frame)
+        }
+        finally DllCall("gdi32\DeleteObject", "Ptr", frame)
+    }
 }
 
 ToggleLauncherChat(*)

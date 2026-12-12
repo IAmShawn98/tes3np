@@ -3583,9 +3583,9 @@ AssertLauncherFaceBitmapReleased(entry)
 CheckLauncherFaceReuse()
 {
     global LauncherGui, LauncherScale, AccessibilityTextSize, EnhancedReadability
-    global ButtonFaces, LauncherFaceCache, LauncherChatOpen
+    global ButtonFaces, LauncherFaceCache, LauncherChatOpen, LauncherMapOpen
     savedGui := LauncherGui, savedScale := LauncherScale, savedText := AccessibilityTextSize
-    savedContrast := EnhancedReadability, savedChat := LauncherChatOpen
+    savedContrast := EnhancedReadability, savedChat := LauncherChatOpen, savedMap := LauncherMapOpen
     panel := Gui("-DPIScale")
     dc := 0, bitmap := 0, oldBitmap := 0, screen := 0
     controls := []
@@ -3600,6 +3600,10 @@ CheckLauncherFaceReuse()
         chat := AddStyledButton(panel, 0, 294, 45, 112, "Game Chat", (*) => 0)
         controls.Push(chat)
         ButtonFaces[chat.Hwnd].IsChatTab := true
+        mapTab := AddStyledButton(panel, 915, 294, 45, 112, "Server Map", (*) => 0)
+        controls.Push(mapTab)
+        ButtonFaces[mapTab.Hwnd].IsChatTab := true
+        ButtonFaces[mapTab.Hwnd].IsMapTab := true
         if LauncherFaceCacheEligible({Window: savedGui.Hwnd})
             throw Error("Face cache included an unrelated owner.")
         screen := DllCall("GetDC", "Ptr", 0, "Ptr")
@@ -3619,6 +3623,7 @@ CheckLauncherFaceReuse()
             action.Move(0, 0, Round(220 * ratio), Round(48 * ratio))
             card.Move(0, 0, Round(280 * ratio), Round(220 * ratio))
             chat.Move(0, 0, Round(45 * ratio), Round(112 * ratio))
+            mapTab.Move(0, 0, Round(45 * ratio), Round(112 * ratio))
             if DllCall("IsWindowVisible", "Ptr", panel.Hwnd)
                 throw Error("Initial face preparation fixture must start hidden.")
             if !PrepareInitialLauncherFaces() || DllCall("IsWindowVisible", "Ptr", panel.Hwnd)
@@ -3692,27 +3697,102 @@ CheckLauncherFaceReuse()
             if LauncherFaceCache[action.Hwnd]["normal"] = before
                 throw Error("Contrast change retained stale bitmap.")
             AssertLauncherFaceBitmapReleased(before)
-            ; Probe the actual painted rim at each size and interaction state.
-            for state in ["normal", "hover", "down"]
+            ; Preserve the two-pixel native white frame on both tabs.
+            for sideTab in [chat, mapTab]
             {
-                ButtonFaces[chat.Hwnd].State := state
-                PaintButtonToDC(chat.Hwnd, dc)
                 bounds := Buffer(16, 0)
-                DllCall("GetClientRect", "Ptr", chat.Hwnd, "Ptr", bounds)
+                DllCall("GetClientRect", "Ptr", sideTab.Hwnd, "Ptr", bounds)
                 cw := NumGet(bounds, 8, "Int"), ch := NumGet(bounds, 12, "Int")
-                for px in [cw // 4, cw // 2, 3 * cw // 4]
-                    for py in [0, 1, ch - 2, ch - 1]
-                        if DllCall("GetPixel", "Ptr", dc, "Int", px, "Int", py, "UInt") != 0xFFFFFF
-                            throw Error("Game Chat rim must have no exposed gap.")
+                for enabled in [true, false]
+                {
+                    sideTab.Enabled := enabled
+                    for state in ["normal", "hover", "down"]
+                    {
+                        ButtonFaces[sideTab.Hwnd].State := state
+                        PaintButtonToDC(sideTab.Hwnd, dc)
+                        for px in [cw // 4, cw // 2, 3 * cw // 4]
+                            for py in [0, 1, ch - 2, ch - 1]
+                                if DllCall("GetPixel", "Ptr", dc, "Int", px, "Int", py, "UInt") != 0xFFFFFF
+                                    throw Error("Game Chat rim must have no exposed gap.")
+                        for py in [ch // 4, ch // 2, 3 * ch // 4]
+                            for px in [0, 1, cw - 2, cw - 1]
+                                if DllCall("GetPixel", "Ptr", dc, "Int", px, "Int", py, "UInt") != 0xFFFFFF
+                                    throw Error("Side-tab vertical frame has a gap.")
+                    }
+                }
+                sideTab.Enabled := true
+                ButtonFaces[sideTab.Hwnd].State := "normal"
+                PaintButtonToDC(sideTab.Hwnd, dc)
+                before := LauncherFaceCache[sideTab.Hwnd]["normal"]
+                if sideTab = chat
+                    LauncherChatOpen := !LauncherChatOpen
+                else
+                    LauncherMapOpen := !LauncherMapOpen
+                PaintButtonToDC(sideTab.Hwnd, dc)
+                if LauncherFaceCache[sideTab.Hwnd]["normal"] = before
+                    throw Error("Side-tab direction retained stale bitmap.")
+                AssertLauncherFaceBitmapReleased(before)
+                ; Use the actual face painter without overlaid rotated glyphs.
+                ; Both orientations must share the bronze gradient, with an
+                ; opaque face over contrasting background colors.
+                face := ButtonFaces[sideTab.Hwnd], previousContrast := EnhancedReadability
+                EnhancedReadability := false
+                try
+                {
+                    for enabled in [true, false]
+                    {
+                        sideTab.Enabled := enabled
+                        disabledPixel := -1, normalPixel := -1
+                        for state in ["normal", "hover", "down"]
+                        {
+                            face.State := state, samples := []
+                            for backdrop in [0xFFBE1834, 0xFFE8D4A3]
+                            {
+                                graphics := 0
+                                if DllCall("gdiplus\GdipCreateFromHDC", "Ptr", dc, "Ptr*", &graphics)
+                                    throw Error("Could not create side-tab test graphics.")
+                                try
+                                {
+                                    DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", backdrop)
+                                    PaintButtonArtwork(graphics, face, cw, ch, 0)
+                                }
+                                finally DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
+                                upper := DllCall("GetPixel", "Ptr", dc, "Int", cw // 2, "Int", Round(ch * 0.25), "UInt")
+                                lower := DllCall("GetPixel", "Ptr", dc, "Int", cw // 2, "Int", Round(ch * 0.80), "UInt")
+                                if upper = 0xFFFFFFFF || lower = 0xFFFFFFFF || upper = lower
+                                    throw Error("Side-tab gradient is missing.")
+                                if samples.Length && (upper != samples[1] || lower != samples[2])
+                                    throw Error("Side-tab face is not opaque.")
+                                if !samples.Length
+                                    samples := [upper, lower]
+                            }
+                            if enabled && state = "normal"
+                            {
+                                normalPixel := upper
+                                if !ButtonArtworkPixelNear(upper, 0x60849F, 14)
+                                    || !ButtonArtworkPixelNear(lower, 0x3A5C77, 14)
+                                    throw Error("Side-tab face differs from shared bronze gradient.")
+                            }
+                            else if enabled && upper = normalPixel
+                                throw Error("Side-tab interaction feedback is missing.")
+                            if !enabled
+                            {
+                                if state = "normal"
+                                    disabledPixel := upper
+                                else if upper != disabledPixel
+                                    throw Error("Disabled side tab responds to pointer state.")
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    sideTab.Enabled := true
+                    face.State := "normal"
+                    EnhancedReadability := previousContrast
+                }
+                PaintButtonToDC(sideTab.Hwnd, dc)
             }
-            ButtonFaces[chat.Hwnd].State := "normal"
-            PaintButtonToDC(chat.Hwnd, dc)
-            before := LauncherFaceCache[chat.Hwnd]["normal"]
-            LauncherChatOpen := !LauncherChatOpen
-            PaintButtonToDC(chat.Hwnd, dc)
-            if LauncherFaceCache[chat.Hwnd]["normal"] = before
-                throw Error("Chat direction retained stale bitmap.")
-            AssertLauncherFaceBitmapReleased(before)
         }
         for control in controls
         {
@@ -3744,7 +3824,7 @@ CheckLauncherFaceReuse()
         if screen
             DllCall("ReleaseDC", "Ptr", 0, "Ptr", screen)
         LauncherGui := savedGui, LauncherScale := savedScale, AccessibilityTextSize := savedText
-        EnhancedReadability := savedContrast, LauncherChatOpen := savedChat
+        EnhancedReadability := savedContrast, LauncherChatOpen := savedChat, LauncherMapOpen := savedMap
     }
 }
 
@@ -4508,6 +4588,45 @@ CheckLauncherRestorePresentation()
     FileAppend("PASS: restore group isolation and cloak ownership" Chr(10), "*")
 }
 
+CheckNativeDialogButtonFace(dc)
+{
+    global ButtonFaces
+    dialog := Gui("-Caption -Border -DPIScale")
+    dialog.BackColor := "E2CEA2"
+    try
+    {
+        button := dialog.Add("Button", "x10 y10 w160 h40 Default", "")
+        StyleNativeDialogButton(dialog, button, 0xFFE2CEA2)
+        dialog.Show("Hide w180 h60")
+        handle := button.Hwnd
+        if (DllCall("GetWindowLongW", "Ptr", handle, "Int", -16, "UInt") & 0xF) != 1
+            throw Error("Themed native button lost its default pushbutton style.")
+        if LauncherFaceCacheEligible(ButtonFaces[handle])
+            throw Error("Native default button incorrectly caches native press state.")
+        PaintButtonToDC(handle, dc)
+        if !ButtonArtworkPixelNear(DllCall("GetPixel", "Ptr", dc, "Int", 0, "Int", 0, "UInt"), 0xA2CEE2)
+            throw Error("Native dialog button corner does not match its background.")
+        normal := DllCall("GetPixel", "Ptr", dc, "Int", 80, "Int", 20, "UInt")
+        DllCall("SendMessageW", "Ptr", handle, "UInt", 0x00F3, "Ptr", 1, "Ptr", 0)
+        PaintButtonToDC(handle, dc)
+        pressed := DllCall("GetPixel", "Ptr", dc, "Int", 80, "Int", 20, "UInt")
+        if normal = pressed || pressed = 0xFFFFFFFF
+            throw Error("Native dialog button lost its native pressed feedback.")
+        DllCall("SendMessageW", "Ptr", handle, "UInt", 0x00F3, "Ptr", 0, "Ptr", 0)
+        PaintButtonToDC(handle, dc)
+        if DllCall("GetPixel", "Ptr", dc, "Int", 80, "Int", 20, "UInt") != normal
+            throw Error("Native dialog button did not restore its normal face.")
+        if PressButton(0, 0, 0x0201, handle) != ""
+            || HandleThemedButtonKey(0x0D, 0, 0x0100, handle) != ""
+            throw Error("Native dialog button input was intercepted by themed dispatch.")
+        button.Enabled := false
+        PaintButtonToDC(handle, dc)
+        if DllCall("GetPixel", "Ptr", dc, "Int", 80, "Int", 20, "UInt") = normal
+            throw Error("Native dialog button lost its disabled appearance.")
+    }
+    finally dialog.Destroy()
+}
+
 CheckLiveControlPresentation()
 {
     global SettingsParchmentFrames, BundledResourceRoot
@@ -4610,6 +4729,7 @@ CheckLiveControlPresentation()
             throw Error("Gold prompt button corner does not match its dark interior.")
         DestroyBookControl(promptButton)
         promptButton := 0
+        CheckNativeDialogButtonFace(dc)
     }
     finally
     {

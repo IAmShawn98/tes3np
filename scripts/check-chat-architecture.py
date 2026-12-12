@@ -4030,7 +4030,7 @@ expect(
     and "scale := (A_ScreenDPI / 96) * LauncherScale / 100" in front_layout,
 )
 expect(
-    "Game Chat uses the same upright artwork and hover renderer as other buttons",
+    "Game Chat and Server Map share the native button gradient and continuous upright frame",
     '#Include src\\ui\\embedded-chat.ahk' in entry_script
     and "CreateLauncherChatToggle()" in bootstrap
     and 'AddStyledButton(LauncherGui, 0, 294, 45, 112, "Game Chat", ToggleLauncherChat)' in embedded_chat
@@ -4043,8 +4043,14 @@ expect(
     and section_between(embedded_chat, '\nPaintLauncherChatTab(', '\nToggleLauncherChat(').count(
         'DllCall("user32\\FrameRect"') == 2
     and 'NumPut("Int", 1, "Int", 1, "Int", w - 1, "Int", h - 1, rect)' in embedded_chat
-    and '0xFF8F7855' in native_renderer
+    and 'return PaintNativeRoundedButton(graphics, face, body)' in native_renderer
+    and 'tab := face.HasOwnProp("IsChatTab")' in native_renderer
+    and 'GdipFillRectangle' in section_between(native_renderer, '\nPaintNativeRoundedButton(', '\nPaintButtonArtwork(')
+    and 'ButtonPaint.Artwork' not in native_renderer
+    and 'controls\\button.png' not in native_renderer
     and 'Game Chat rim must have no exposed gap.' in launcher_smoke_tests
+    and 'Side-tab vertical frame has a gap.' in launcher_smoke_tests
+    and 'Side-tab face differs from shared bronze gradient.' in launcher_smoke_tests
     and 'SetLauncherHandCursor()' in section_between(native_renderer, 'ButtonWindowProc(handle,', '\nSetLauncherHandCursor()')
     and "requestedHeight := Max(9, Round(AccessibilityFontSize(21) * paintScale))" in embedded_chat
     and "availableAdvance := Max(1, baselineY - Max(2, Round(h * 0.06)))" in embedded_chat
@@ -4239,6 +4245,21 @@ expect(
     and 'LauncherGui.Show("Hide w960 h716")' in launcher_return
     and "if placement.Scale = LauncherCachedScale && DllCall" in launcher_return
     and "LauncherCachedScale := LauncherScale" in launcher_scale_apply,
+)
+expect(
+    "Native dialog buttons use the shared face without replacing native default-click processing",
+    'dialog.Add("Button", "x148 y110 w90 h29 Default", "Confirm")' in characters_ui
+    and 'StyleNativeDialogButton(dialog, confirm, 0xFFE2CEA2)' in characters_ui
+    and 'StyleNativeDialogButton(dialog, cancel, 0xFFE2CEA2)' in characters_ui
+    and 'confirm.OnEvent("Click", ConfirmOriginalCharacterSpecies.Bind(dialog, selected, outcome))' in characters_ui
+    and 'cancel.OnEvent("Click", CloseOriginalCharacterSpeciesDialog.Bind(dialog))' in characters_ui
+    and 'NativeDialogButton: true, SolidBackground: background' in controls
+    and 'NativeDialogButton' in section_between(controls, '\nPressButton(', '\nReleaseButton(')
+    and 'NativeDialogButton' in section_between(controls, '\nReleaseButton(', '\nActivateThemedButton(')
+    and 'NativeDialogButton' in section_between(controls, '\nHandleThemedButtonKey(', '\nHandleThemedButtonFocus(')
+    and '0x00F2' in section_between(native_renderer, '\nRenderButtonFace(', '\nGetSharedButtonArtworkBounds(')
+    and 'CheckNativeDialogButtonFace(dc)' in launcher_smoke_tests
+    and 'Themed native button lost its default pushbutton style.' in launcher_smoke_tests,
 )
 expect(
     "Themed click recovery verifies the child under the actual pointer",

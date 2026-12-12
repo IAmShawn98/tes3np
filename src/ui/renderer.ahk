@@ -56,6 +56,18 @@ ButtonWindowProc(handle, message, wParam, lParam, subclassID, reference)
         PaintButtonToDC(handle, wParam)
         return 0
     }
+    ; Standard dialog buttons retain native click/default-key processing.
+    ; Invalidate after native state transitions rather than dispatching twice.
+    if ButtonFaces.Has(handle) && ButtonFaces[handle].HasOwnProp("NativeDialogButton")
+        && (message = 0x0201 || message = 0x0202 || message = 0x0100 || message = 0x0101
+            || message = 0x00F3 || message = 0x0007 || message = 0x0008 || message = 0x0215)
+    {
+        result := DllCall("comctl32\DefSubclassProc", "Ptr", handle, "UInt", message,
+            "Ptr", wParam, "Ptr", lParam, "Ptr")
+        if DllCall("IsWindow", "Ptr", handle)
+            DllCall("InvalidateRect", "Ptr", handle, "Ptr", 0, "Int", 0)
+        return result
+    }
     return DllCall("comctl32\DefSubclassProc", "Ptr", handle, "UInt", message, "Ptr", wParam, "Ptr", lParam, "Ptr")
 }
 
@@ -104,15 +116,14 @@ InitButtonPainter()
         DllCall("FreeLibrary", "Ptr", module)
         throw Error("Could not initialize the graphics library.")
     }
-    artwork := 0, parchment := 0, book := 0, background := 0, quest := 0, together := 0, discordLogo := 0
-    DllCall("gdiplus\GdipLoadImageFromFile", "WStr", A_ScriptDir "\assets\controls\button.png", "Ptr*", &artwork)
+    parchment := 0, book := 0, background := 0, quest := 0, together := 0, discordLogo := 0
     DllCall("gdiplus\GdipLoadImageFromFile", "WStr", A_ScriptDir "\assets\controls\scroll-panel.png", "Ptr*", &parchment)
     DllCall("gdiplus\GdipLoadImageFromFile", "WStr", A_ScriptDir "\assets\backgrounds\character-book.png", "Ptr*", &book)
     DllCall("gdiplus\GdipLoadImageFromFile", "WStr", A_ScriptDir "\assets\backgrounds\launcher.png", "Ptr*", &background)
     DllCall("gdiplus\GdipLoadImageFromFile", "WStr", A_ScriptDir "\assets\headings\quest.png", "Ptr*", &quest)
     DllCall("gdiplus\GdipLoadImageFromFile", "WStr", A_ScriptDir "\assets\headings\together.png", "Ptr*", &together)
     DllCall("gdiplus\GdipLoadImageFromFile", "WStr", A_ScriptDir "\assets\icons\discord.png", "Ptr*", &discordLogo)
-    ButtonPaint := {Background: background, Headings: Map("Quest", quest, "Together", together), Module: module, Disposed: false, Token: token, Artwork: artwork, Parchment: parchment, Book: book, BookExtended: 0, DiscordLogo: discordLogo}
+    ButtonPaint := {Background: background, Headings: Map("Quest", quest, "Together", together), Module: module, Disposed: false, Token: token, Parchment: parchment, Book: book, BookExtended: 0, DiscordLogo: discordLogo}
     OnMessage(0x002B, PaintButton)
     OnMessage(0x0014, KeepButtonBackground)
     OnMessage(0x0020, HandleNativeClickableCursor)
@@ -473,6 +484,8 @@ CharacterBookFaceCacheEligible(face)
 LauncherFaceCacheEligible(face)
 {
     global LauncherGui
+    if face.HasOwnProp("NativeDialogButton")
+        return false
     if CharacterBookFaceCacheEligible(face)
         return true
     if !IsSet(LauncherGui) || !IsObject(LauncherGui) || face.Window != LauncherGui.Hwnd
@@ -752,6 +765,12 @@ RenderButtonFace(wParam, lParam, *)
             return
         }
         face := ButtonFaces[handle]
+        if face.HasOwnProp("NativeDialogButton")
+        {
+            face := face.Clone()
+            if DllCall("SendMessageW", "Ptr", handle, "UInt", 0x00F2, "Ptr", 0, "Ptr", 0, "Ptr") & 4
+                face.State := "down"
+        }
         target := NumGet(lParam, A_PtrSize = 8 ? 32 : 24, "Ptr")
         rectOffset := A_PtrSize = 8 ? 40 : 28
         width := NumGet(lParam, rectOffset + 8, "Int") - NumGet(lParam, rectOffset, "Int")
@@ -800,6 +819,7 @@ RenderButtonFace(wParam, lParam, *)
         oldBitmap := DllCall("SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
         bookBounds := 0, nativeSlice := false
         if !isSquareSlot && !isChatTab && !isDiscordName && !isDiscordPortrait && face.HasOwnProp("Book") && face.Book
+            && !face.HasOwnProp("NativeDialogButton")
         {
             bookBounds := BookPictureBounds(face.Gui, handle)
             nativeSlice := CopyNativeBookPictureSlice(bookBounds, dc, width, height)
@@ -815,6 +835,8 @@ RenderButtonFace(wParam, lParam, *)
             DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0xFF10100E)
         else if isChatTab || isDiscordName || isDiscordPortrait
             PaintLauncherBackgroundSlice(graphics, face.X, face.Y, (A_ScreenDPI / 96) * LauncherScale / 100)
+        else if face.HasOwnProp("NativeDialogButton")
+            DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", face.SolidBackground)
         else if face.Book && !nativeSlice && face.Gui.HasOwnProp("NativePromptBackground")
             DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0xFF171008)
         else if face.Book && !nativeSlice
@@ -952,8 +974,8 @@ GetSharedButtonArtworkBounds(face, width, height)
     return {X: x, Y: y, W: right - x, H: bottom - y}
 }
 
-; Draw ordinary launcher buttons with native GDI+ paths and gradients.
-; Keep the original bitmap painter for the specialized upright side tabs.
+; Draw launcher button faces with native GDI+ paths and gradients.
+; Upright side tabs share the palette but retain their rectangular rim.
 ; The control, caption, accessibility and input lifecycle are unchanged.
 CreateNativeButtonPath(left, top, width, height, radius)
 {
@@ -1011,10 +1033,11 @@ PaintNativeRoundedButton(graphics, face, body)
 {
     global EnhancedReadability
     palette := NativeButtonPalette(face, !face.Control.Enabled, EnhancedReadability)
-    ; Fixed silhouette at all states; reserve actual transparent corners.
-    x := body.X + 0.65, y := body.Y + 0.65
-    w := Max(1, body.W - 1.3), h := Max(1, body.H - 1.3)
-    radius := Min(w / 2, h / 2, Max(3, Min(7, h * 0.23)))
+    ; Fixed silhouette at all states; side tabs have a continuous frame.
+    tab := face.HasOwnProp("IsChatTab")
+    x := body.X + (tab ? 0 : 0.65), y := body.Y + (tab ? 0 : 0.65)
+    w := Max(1, body.W - (tab ? 0 : 1.3)), h := Max(1, body.H - (tab ? 0 : 1.3))
+    radius := tab ? 0 : Min(w / 2, h / 2, Max(3, Min(7, h * 0.23)))
     inset := Min(1.35, w / 4, h / 4)
     outer := 0, inner := 0, rim := 0, gradient := 0, bevel := 0, saved := 0
     if DllCall("gdiplus\GdipSaveGraphics", "Ptr", graphics, "UInt*", &saved)
@@ -1022,8 +1045,11 @@ PaintNativeRoundedButton(graphics, face, body)
     try
     {
         DllCall("gdiplus\GdipSetSmoothingMode", "Ptr", graphics, "Int", 4)
-        outer := CreateNativeButtonPath(x, y, w, h, radius)
-        inner := CreateNativeButtonPath(x + inset, y + inset, w - 2 * inset, h - 2 * inset, Max(0.5, radius - inset))
+        if !tab
+        {
+            outer := CreateNativeButtonPath(x, y, w, h, radius)
+            inner := CreateNativeButtonPath(x + inset, y + inset, w - 2 * inset, h - 2 * inset, Max(0.5, radius - inset))
+        }
         rect := Buffer(16, 0)
         NumPut("Float", x + inset, "Float", y + inset, "Float", w - 2 * inset, "Float", h - 2 * inset, rect)
         if DllCall("gdiplus\GdipCreateSolidFill", "UInt", palette.Rim, "Ptr*", &rim)
@@ -1045,11 +1071,21 @@ PaintNativeRoundedButton(graphics, face, body)
             NumPut("Float", 0, "Float", 0.48, "Float", 1, positions)
         }
         if DllCall("gdiplus\GdipSetLinePresetBlend", "Ptr", gradient, "Ptr", colors, "Ptr", positions, "Int", stops)
-            || DllCall("gdiplus\GdipFillPath", "Ptr", graphics, "Ptr", rim, "Ptr", outer)
+            throw Error("Could not set button gradient.")
+        if tab
+        {
+            if DllCall("gdiplus\GdipFillRectangle", "Ptr", graphics, "Ptr", rim,
+                "Float", x, "Float", y, "Float", w, "Float", h)
+                || DllCall("gdiplus\GdipFillRectangle", "Ptr", graphics, "Ptr", gradient,
+                    "Float", x + inset, "Float", y + inset, "Float", w - 2 * inset, "Float", h - 2 * inset)
+                throw Error("Could not fill side tab.")
+        }
+        else if DllCall("gdiplus\GdipFillPath", "Ptr", graphics, "Ptr", rim, "Ptr", outer)
             || DllCall("gdiplus\GdipFillPath", "Ptr", graphics, "Ptr", gradient, "Ptr", inner)
             throw Error("Could not fill button shape.")
         ; A short highlight remains within the rounded top bevel.
-        if w > 2 * radius + 2
+        ; The vertical tabs' existing white frame is drawn with the caption.
+        if !tab && w > 2 * radius + 2
             DllCall("gdiplus\GdipDrawLine", "Ptr", graphics, "Ptr", bevel,
                 "Float", x + radius, "Float", y + inset + 0.6,
                 "Float", x + w - radius, "Float", y + inset + 0.6)
@@ -1072,42 +1108,11 @@ PaintNativeRoundedButton(graphics, face, body)
 
 PaintButtonArtwork(graphics, face, width, height, shift)
 {
-    global ButtonPaint, EnhancedReadability
     if face.HasOwnProp("SquareSlot")
         return PaintSquareSlotArtwork(graphics, face, width, height)
-    if !face.HasOwnProp("IsChatTab")
-        return PaintNativeRoundedButton(graphics, face, GetSharedButtonArtworkBounds(face, width, height))
-
-    ; Upright Game Chat and Server Map tabs retain their existing geometry
-    ; and continuous bronze rim. They are not ordinary horizontal buttons.
-    scale := width / 220
-    disabled := !face.Control.Enabled
-    shift := 0
-    tabBrush := 0
-    if !DllCall("gdiplus\GdipCreateSolidFill", "UInt", 0xFF8F7855, "Ptr*", &tabBrush)
-    {
-        DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", tabBrush, "Int", 0, "Int", 0, "Int", width, "Int", height)
-        DllCall("gdiplus\GdipDeleteBrush", "Ptr", tabBrush)
-    }
-    DllCall("gdiplus\GdipDrawImageRectRectI", "Ptr", graphics, "Ptr", ButtonPaint.Artwork, "Int", 0, "Int", shift, "Int", width, "Int", height, "Int", 44, "Int", 171, "Int", 2086, "Int", 390, "Int", 2, "Ptr", 0, "Ptr", 0, "Ptr", 0)
-    overlay := disabled ? 0xE84B4842 : EnhancedReadability ? (face.State = "down" ? 0xE0100803 : face.State = "hover" ? 0xB06A4518 : 0xC0180C04) : (face.State = "down" ? 0xA02B190A : face.State = "hover" ? 0x802B190A : 0x602B190A)
-    selectedMacro := !disabled && face.HasOwnProp("MacroSelected") && face.MacroSelected
-    if selectedMacro
-        overlay := 0xA0583719
-    brush := 0
-    DllCall("gdiplus\GdipCreateSolidFill", "UInt", overlay, "Ptr*", &brush)
-    DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", brush,
-        "Int", 1, "Int", 1, "Int", Max(1, width - 2), "Int", Max(1, height - 4))
-    DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
-    if selectedMacro || (!disabled && EnhancedReadability && face.State = "hover")
-    {
-        pen := 0
-        DllCall("gdiplus\GdipCreatePen1", "UInt", selectedMacro ? 0xFFE6C17B : 0xFFE9C875,
-            "Float", selectedMacro ? 1.4 : 2.0, "Int", 2, "Ptr*", &pen)
-        DllCall("gdiplus\GdipDrawRectangleI", "Ptr", graphics, "Ptr", pen,
-            "Int", 1, "Int", 1, "Int", Max(1, width - 3), "Int", Max(1, height - 4))
-        DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
-    }
+    body := face.HasOwnProp("IsChatTab") ? {X: 0, Y: 0, W: width, H: height}
+        : GetSharedButtonArtworkBounds(face, width, height)
+    return PaintNativeRoundedButton(graphics, face, body)
 }
 
 ; Dark square with a thin gold rim, using the same buffered button painter
@@ -1729,7 +1734,7 @@ DisposeButtonPainter(*)
                 DllCall("comctl32\RemoveWindowSubclass", "Ptr", handle, "Ptr", ButtonPaintCallback, "UPtr", 1)
         CallbackFree(ButtonPaintCallback)
     }
-    for image in [ButtonPaint.Artwork, ButtonPaint.Parchment, ButtonPaint.Book, ButtonPaint.BookExtended, ButtonPaint.Background, ButtonPaint.DiscordLogo]
+    for image in [ButtonPaint.Parchment, ButtonPaint.Book, ButtonPaint.BookExtended, ButtonPaint.Background, ButtonPaint.DiscordLogo]
         if image
             DllCall("gdiplus\GdipDisposeImage", "Ptr", image)
     for heading in ButtonPaint.Headings
