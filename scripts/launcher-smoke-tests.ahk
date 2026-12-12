@@ -1250,6 +1250,8 @@ CheckOwnedMenuScaling()
             try FileAppend(detail, A_Args[2], "UTF-8-RAW")
         ExitApp(217)
     }
+    ; Exit code alone does not prove all native callbacks completed.
+    WriteMenuSmokeProgress("COMPLETE | Compiled menu smoke test")
     ExitApp(0)
 }
 

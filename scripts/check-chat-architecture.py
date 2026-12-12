@@ -3570,6 +3570,17 @@ expect(
     and "menu-smoke-failure.txt" in windows_build
     and 'Get-Content -LiteralPath $menuReceipt -Raw -Encoding UTF8' in windows_build,
 )
+expect(
+    "Compiled menu smoke requires positive completion before further desktop checks or packaging",
+    in_order(native_menu_dispatch, 'CheckNativeListV2Window()', 'ExitApp(217)',
+             'WriteMenuSmokeProgress("COMPLETE | Compiled menu smoke test")', 'ExitApp(0)')
+    and in_order(windows_build, 'Compiled menu smoke receipt must start absent.',
+                 "'Compiled menu smoke test' 30000", 'if ($menuCode -ne 0)',
+                 'Compiled menu smoke test did not produce a completion receipt.',
+                 "$menuLines[-1] -cne 'COMPLETE | Compiled menu smoke test'",
+                 'Compiled menu smoke completion receipt verified.', "'--check-chat-owner-visibility'",
+                 "Step 'Packaging standalone executable'")
+)
 chat_typography = (chat_root / "GameChatTypography.cs").read_text(encoding="utf-8-sig")
 chat_web_loader = (chat_root / "GameChatWeb.cs").read_text(encoding="utf-8-sig")
 updates_html = (chat_web / "server-updates.html").read_text(encoding="utf-8-sig")
