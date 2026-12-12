@@ -9358,10 +9358,8 @@ CheckExtensionReviewInputDispatch()
                     throw Error("Review callbacks did not finish before disposal.")
                 ; Exercise late notifications with the actual disposed review state.
                 ExtensionReviewRefresh(state.Review)
-                ExtensionReviewCheckRow(state.Review, 0, 1, true)
-                ExtensionReviewToggleAll(state.Review, 0)
-                ExtensionReviewSelectRow(state.Review)
-                ExtensionReviewCopyPath(state.Review)
+                ExtensionReviewScroll(state.Review, 0, 1)
+                ExtensionReviewCopyPath(state.Review, 0)
                 ExtensionReviewReconcile(state.Review)
                 ExtensionReviewClose(state.Review, "accept")
                 if !DllCall("IsWindowEnabled", "Ptr", owner.Hwnd)
@@ -9391,6 +9389,7 @@ CheckExtensionReviewInputDispatch()
         FileAppend("PASS: extension review long paths, full text and action geometry fit at Normal, Large and Extra Large text." Chr(10), "*")
         FileAppend("PASS: extension review accept, resolve, partial acceptance and cancel return through real mouse/key dispatch." Chr(10), "*")
         FileAppend("PASS: extension review single-file native row and Select All input updates count, caption and enabled state." Chr(10), "*")
+        FileAppend("PASS: extension review native card navigation preserves off-screen selection and complete path access." Chr(10), "*")
         FileAppend("PASS: extension review defers close during active callbacks and ignores disposed notifications." Chr(10), "*")
     }
     finally
@@ -9447,10 +9446,11 @@ PollExtensionReviewInputFixture(state)
             if state.Phase = 0 && review.Review.Files.Length = 2
             {
                 CheckExtensionReviewVisibleCopy(panel, 2)
-                review.List.Modify(1, "Select Focus")
-                review.List.Focus()
-                ; Exercise native ListView keyboard checkbox handling.
-                if !DllCall("PostMessageW", "Ptr", review.List.Hwnd, "UInt", 0x0100, "Ptr", 0x20, "Ptr", 0, "Int")
+                check := review.Views[1].Cards[1].Check
+                check.Focus()
+                ; Exercise native checkbox keyboard input, including release.
+                if !DllCall("PostMessageW", "Ptr", check.Hwnd, "UInt", 0x0100, "Ptr", 0x20, "Ptr", 0, "Int")
+                    || !DllCall("PostMessageW", "Ptr", check.Hwnd, "UInt", 0x0101, "Ptr", 0x20, "Ptr", 0, "Int")
                     throw Error("Could not post checkbox input.")
                 state.Phase := 1
                 return
@@ -9477,6 +9477,61 @@ PollExtensionReviewInputFixture(state)
             }
             continue
         }
+        if state.Action = "many" && state.Phase < 5
+        {
+            view := review.Views[1]
+            count := ExtensionEvidenceSelectedCount(review.Review.Files, review.Selected)
+            firstCard := view.Cards[1]
+            if state.Phase = 0
+            {
+                if !ExtensionReviewSelectionMatches(review)
+                    throw Error("Initial scroll selection does not match native cards.")
+                if !DllCall("PostMessageW", "Ptr", firstCard.Check.Hwnd, "UInt", 0x00F5, "Ptr", 0, "Ptr", 0, "Int")
+                    throw Error("Could not deselect the first file before scrolling.")
+                state.Phase := 1
+                return
+            }
+            if state.Phase = 1
+            {
+                if count != state.ExpectedFiles - 1
+                    return
+                if ExtensionReviewNativeCheck(firstCard.Check) || !view.Next.Enabled
+                    throw Error("First file did not deselect before scrolling.")
+                if !DllCall("PostMessageW", "Ptr", view.Next.Hwnd, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int")
+                    throw Error("Could not post Next card input.")
+                state.Phase := 2
+                return
+            }
+            if state.Phase = 2
+            {
+                if view.First != 2
+                    return
+                if count != state.ExpectedFiles - 1 || !ExtensionReviewSelectionMatches(review)
+                    || !ExtensionReviewNativeCheck(firstCard.Check) || !view.Previous.Enabled
+                    throw Error("Scrolling changed the off-screen selection.")
+                if !DllCall("PostMessageW", "Ptr", view.Previous.Hwnd, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int")
+                    throw Error("Could not post Previous card input.")
+                state.Phase := 3
+                return
+            }
+            if state.Phase = 3
+            {
+                if view.First != 1
+                    return
+                if count != state.ExpectedFiles - 1 || ExtensionReviewNativeCheck(firstCard.Check)
+                    || !ExtensionReviewSelectionMatches(review)
+                    throw Error("Returning to the first file lost its deselection.")
+                if !DllCall("PostMessageW", "Ptr", review.All.Hwnd, "UInt", 0x00F5, "Ptr", 0, "Ptr", 0, "Int")
+                    throw Error("Could not restore all files after scrolling.")
+                state.Phase := 4
+                return
+            }
+            if count != state.ExpectedFiles
+                return
+            if !ExtensionReviewSelectionMatches(review) || !ExtensionReviewNativeCheck(firstCard.Check)
+                throw Error("Restoring all files did not include the recycled cards.")
+            state.Phase := 5
+        }
         if state.Action = "cancel" && state.Phase < 4
         {
             ; The actual row keyboard path must clear the only conflict.
@@ -9484,9 +9539,8 @@ PollExtensionReviewInputFixture(state)
             if state.Phase = 0
             {
                 CheckExtensionReviewVisibleCopy(panel, state.ExpectedFiles)
-                review.List.Modify(1, "Select Focus Vis")
-                review.List.Focus()
-                if !DllCall("PostMessageW", "Ptr", review.List.Hwnd, "UInt", 0x0100, "Ptr", 0x20, "Ptr", 0, "Int")
+                check := review.Views[1].Cards[1].Check
+                if !DllCall("PostMessageW", "Ptr", check.Hwnd, "UInt", 0x00F5, "Ptr", 0, "Ptr", 0, "Int")
                     throw Error("Could not post single-file checkbox input.")
                 state.Phase := 1
                 return
@@ -9498,12 +9552,12 @@ PollExtensionReviewInputFixture(state)
                 || review.Resolve.Enabled != (expectedCount > 0)
                 || review.Resolve.Text != ExtensionReviewActionCaption(expectedCount, "Install")
                 || !!review.All.Value != (expectedCount > 0)
-                || !InStr(review.Count.Text, expectedCount " to fix | " (state.ExpectedFiles - expectedCount) " left unchanged")
+                || !InStr(review.Count.Text, expectedCount " of " state.ExpectedFiles " selected | " (state.ExpectedFiles - expectedCount) " left unchanged")
                 || !!DllCall("IsWindowEnabled", "Ptr", review.Resolve.Hwnd) != (expectedCount > 0)
                 throw Error("Native Select All did not synchronize the conflict action.")
-            for index, row in review.Rows
-                if review.List.GetText(index, 3) != (row.Group = "" ? "Review only" : expectedCount ? "Will fix" : "Leave as is")
-                    throw Error("Native Select All did not synchronize row status.")
+            for card in review.Cards
+                if card.Status.Text != ExtensionReviewCardStatus(review.Rows[card.Index], review.Selected)
+                    throw Error("Native Select All did not synchronize card status.")
             ; BM_CLICK uses the actual checkbox control's click path.
             if !DllCall("PostMessageW", "Ptr", review.All.Hwnd, "UInt", 0x00F5, "Ptr", 0, "Ptr", 0, "Int")
                 throw Error("Could not post native Select All click.")
@@ -9562,11 +9616,13 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
     rectangles := [], actions := 0
     for control in panel
     {
-        if control = panel.NativePromptBackground || control = state.Frame
+        if control = panel.NativePromptBackground || !control.Visible
             continue
         control.GetPos(&x, &y, &w, &h)
         if x < 2 || y < 2 || x + w > width - 2 || y + h > height - 2
             throw Error("Control outside the gold frame.")
+        if control.HasOwnProp("ExtensionReviewDecoration")
+            continue
         rectangles.Push({Id: control.Hwnd, X: x, Y: y, Width: w, Height: h})
         if control.HasOwnProp("ChoiceCopySource")
         {
@@ -9591,59 +9647,86 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
             }
         }
     }
-    if actions != 4
+    if actions < 3 || !state.Resolve.Visible || !state.Accept.Visible || !state.Cancel.Visible
         throw Error("Missing review actions.")
+    for card in state.Cards
+    {
+        card.Frame.GetPos(&fx, &fy, &fw, &fh)
+        for control in [card.Check, card.Title, card.Body, card.Copy, card.Status]
+        {
+            if !control.Visible
+                continue
+            control.GetPos(&cx, &cy, &cw, &ch)
+            if cx < fx || cy < fy || cx + cw > fx + fw || cy + ch > fy + fh
+                throw Error("A conflict card control extends outside its frame.")
+        }
+        if card.Status.Visible
+        {
+            card.Status.GetPos(, , &sw, &sh)
+            for caption in ["Review only", "Files will be kept separate", "Files will remain shared"]
+                if MeasureAccessibleWrappedText(card.Status, caption, Max(1, sw - 4)) > sh
+                    throw Error("Card selection status does not fit.")
+        }
+    }
     if !state.Resolve.Enabled || state.Resolve.Text != ExtensionReviewActionCaption(expectedFiles, "Install")
         || !ExtensionReviewSelectionMatches(state)
         throw Error("Wrong initial resolution selection.")
-    listBounds := Buffer(16, 0)
-    DllCall("GetClientRect", "Ptr", state.List.Hwnd, "Ptr", listBounds)
-    columnTotal := 0
-    Loop 4
+    if state.Views[1].Base != 0 || state.Views[1].Length != expectedFiles
+        || state.Views[1].Cards.Length != Min(expectedFiles, 2)
+        throw Error("Wrong bounded file-card viewport.")
+    if state.Rows.Length > expectedFiles
     {
-        columnWidth := DllCall("SendMessageW", "Ptr", state.List.Hwnd, "UInt", 0x101D, "Ptr", A_Index - 1, "Ptr", 0, "Ptr")
-        if A_Index = 4 && columnWidth != 0
-            throw Error("Full path should be shown in details, not a wide table column.")
-        columnTotal += columnWidth
+        if state.Views.Length != 2 || state.Views[2].Base != expectedFiles
+            || state.Views[2].Length != state.Rows.Length - expectedFiles || state.Views[2].Cards.Length != 1
+            throw Error("Unconfirmed concerns were not separated from files.")
     }
-    if columnTotal > NumGet(listBounds, 8, "Int")
-        throw Error("Conflict list requires horizontal scrolling.")
-    for index, row in state.Rows
-    {
-        if state.List.GetText(index, 4) != row.Path
-            throw Error("Full path lost in native list.")
-        if state.List.GetText(index, 3) != (row.Group = "" ? "Review only" : "Will fix")
-            throw Error("Conflict list does not show the initial selection in plain language.")
-    }
-    state.List.Modify(expectedFiles, "Select Focus Vis")
-    ExtensionReviewSelectRow(state)
-    if !InStr(state.Detail.Value, state.Rows[expectedFiles].Path)
-        throw Error("Full selected path not available.")
-    if expectedFiles > 10
-    {
-        top := DllCall("SendMessageW", "Ptr", state.List.Hwnd, "UInt", 0x1027, "Ptr", 0, "Ptr", 0, "Ptr")
-        if top < 1
-            throw Error("Large list did not scroll to its final conflict.")
-    }
-    ; Copy only fixture data, then restore the user's clipboard.
+    ; Traverse every card, including off-screen paths and independent concerns.
     clipboard := ClipboardAll()
     try
     {
-        ExtensionReviewCopyPath(state)
-        if !(A_Clipboard == state.Rows[expectedFiles].Path)
-            throw Error("Copied conflict path differs from the full path.")
+        for view in state.Views
+        {
+            ExtensionReviewScroll(state, view, 1 - view.First)
+            seen := Map()
+            Loop
+            {
+                for card in view.Cards
+                {
+                    row := state.Rows[card.Index]
+                    seen[card.Index] := true
+                    if !(StrReplace(card.Body.Value, Chr(13)) == StrReplace(ExtensionReviewCardText(row), Chr(13)))
+                        throw Error("Full card text or path lost.")
+                    if card.Status.Text != ExtensionReviewCardStatus(row, state.Selected)
+                        throw Error("Card selection status is stale.")
+                    if row.Path != ""
+                    {
+                        if !card.Copy.Visible || !card.Copy.Enabled
+                            throw Error("Copy Path is unavailable.")
+                        ExtensionReviewCopyPath(state, card)
+                        if !(A_Clipboard == row.Path)
+                            throw Error("Copied conflict path differs from the full path.")
+                    }
+                    else if card.Copy.Visible
+                        throw Error("A pathless concern offers a fake Copy Path action.")
+                }
+                if !ExtensionReviewScroll(state, view, 1)
+                    break
+            }
+            if seen.Count != view.Length
+                throw Error("Card scrolling did not expose every finding.")
+            ExtensionReviewScroll(state, view, 1 - view.First)
+        }
     }
     finally A_Clipboard := clipboard
-    state.List.Modify(1, "Select Focus Vis")
     state.All.Value := 0
-    ExtensionReviewToggleAll(state, state.All)
+    ExtensionReviewReconcile(state)
     if state.Resolve.Enabled || state.Resolve.Text != "Fix 0 Files and Install"
         throw Error("Zero selection must leave resolve visibly disabled.")
-    for index, row in state.Rows
-        if state.List.GetText(index, 3) != (row.Group = "" ? "Review only" : "Leave as is")
-            throw Error("Conflict list did not show cleared selections.")
+    for card in state.Cards
+        if card.Status.Text != ExtensionReviewCardStatus(state.Rows[card.Index], state.Selected)
+            throw Error("Conflict cards did not show cleared selections.")
     state.All.Value := 1
-    ExtensionReviewToggleAll(state, state.All)
+    ExtensionReviewReconcile(state)
     if !state.Resolve.Enabled || state.Resolve.Text != ExtensionReviewActionCaption(expectedFiles, "Install")
         || !ExtensionReviewSelectionMatches(state)
         throw Error("Select all did not restore resolution.")

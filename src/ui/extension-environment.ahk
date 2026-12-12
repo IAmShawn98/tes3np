@@ -1469,42 +1469,80 @@ ExtensionReviewAcceptCaption(count, verb)
     return verb " Anyway"
 }
 
-ExtensionReviewSetRowCheck(list, row, checked, eligible)
+ExtensionReviewNativeCheck(control)
 {
-    ; LVS_EX_CHECKBOXES uses state image indices 1/2. Index zero removes
-    ; the state image from ineligible rows rather than offering a fake option.
-    desired := eligible ? (checked ? 0x2000 : 0x1000) : 0
-    if ExtensionReviewRowCheck(list, row) = desired
-        return
-    item := Buffer(A_PtrSize = 8 ? 88 : 60, 0)
-    NumPut("UInt", 0xF000, item, 16)
-    NumPut("UInt", desired, item, 12)
-    if !DllCall("SendMessageW", "Ptr", list.Hwnd, "UInt", 0x102B, "Ptr", row - 1, "Ptr", item, "Ptr")
-        throw Error("Conflict selection could not be updated.")
+    return DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x00F0,
+        "Ptr", 0, "Ptr", 0, "Ptr") = 1
 }
 
-ExtensionReviewRowCheck(list, row)
+ExtensionReviewCardText(row)
 {
-    return DllCall("SendMessageW", "Ptr", list.Hwnd, "UInt", 0x102C,
-        "Ptr", row - 1, "Ptr", 0xF000, "Ptr") & 0xF000
+    return row.Detail (row.Path = "" ? "" : Chr(13) Chr(10) "File location:" Chr(13) Chr(10) row.Path)
+}
+
+ExtensionReviewCardStatus(row, selected)
+{
+    return row.Group = "" ? "Review only" : selected.Has(row.Group)
+        ? "Files will be kept separate" : "Files will remain shared"
 }
 
 ExtensionReviewSelectionMatches(state)
 {
-    if state.List.GetCount() != state.Rows.Length
-        return false
-    for index, row in state.Rows
+    eligible := ExtensionEvidenceMap()
+    for row in state.Rows
+        if row.Group != ""
+            eligible[row.Group] := true
+    for group, chosen in state.Selected
+        if !chosen || !eligible.Has(group)
+            return false
+    base := 0, visible := 0
+    for view in state.Views
     {
-        if !(state.List.GetText(index, 1) == row.Name) || !(state.List.GetText(index, 4) == row.Path)
+        files := base = 0 && state.Review.Files.Length > 0
+        length := files ? state.Review.Files.Length : state.Rows.Length - base
+        slots := files ? Min(length, 2) : 1
+        if length < 1 || view.Base != base || view.Length != length || view.Cards.Length != slots
+            || view.First < 1 || view.First > length - slots + 1
             return false
-        expected := row.Group = "" ? 0 : state.Selected.Has(row.Group) ? 0x2000 : 0x1000
-        if ExtensionReviewRowCheck(state.List, index) != expected
-            return false
+        for slot, card in view.Cards
+        {
+            index := view.Base + view.First + slot - 1
+            visible += 1
+            if card.Index != index || index < 1 || index > state.Rows.Length
+                || visible > state.Cards.Length || state.Cards[visible] != card
+                return false
+            row := state.Rows[index]
+            if !(StrReplace(card.Body.Value, Chr(13)) == StrReplace(ExtensionReviewCardText(row), Chr(13)))
+                return false
+            if !(card.Check.Text == row.Name) || !(card.Title.Text == row.Name)
+                return false
+            if card.Check.Visible != (row.Group != "") || card.Title.Visible != (row.Group = "")
+                || card.Check.Enabled != (row.Group != "")
+                || card.Copy.Visible != (row.Path != "") || card.Copy.Enabled != (row.Path != "")
+                || card.Status.Text != ExtensionReviewCardStatus(row, state.Selected)
+                return false
+            if ExtensionReviewNativeCheck(card.Check) != (row.Group != "" && state.Selected.Has(row.Group))
+                return false
+        }
+        base += view.Length
     }
-    return true
+    if base != state.Rows.Length || visible != state.Cards.Length
+        return false
+    count := ExtensionEvidenceSelectedCount(state.Review.Files, state.Selected)
+    total := 0
+    for row in state.Rows
+        if row.Group != ""
+            total += 1
+    if IsObject(state.All) && ExtensionReviewNativeCheck(state.All) != (total > 0 && count = total)
+        return false
+    if IsObject(state.Count) && state.Count.Text != count " of " state.Review.Files.Length " selected | "
+        . (state.Review.Files.Length - count) " left unchanged"
+        return false
+    return state.Resolve.Text = ExtensionReviewActionCaption(count, state.Verb)
+        && state.Resolve.Enabled = (count > 0)
 }
 
-; Native ListView notifications may be interrupted by a close action.
+; Native review callbacks may be interrupted by a close action.
 ; Keep the controls alive until every active review callback has returned.
 ExtensionReviewRun(state, callback, args*)
 {
@@ -1542,28 +1580,30 @@ ExtensionReviewRefreshCore(state)
     state.Syncing := true
     try
     {
-        for index, row in state.Rows
+        for card in state.Cards
         {
+            row := state.Rows[card.Index]
             eligible := row.Group != ""
             checked := eligible && state.Selected.Has(row.Group)
-            ExtensionReviewSetRowCheck(state.List, index, checked, eligible)
-            status := !eligible ? "Review only" : checked ? "Will fix" : "Leave as is"
-            if state.List.GetText(index, 3) != status
-                state.List.Modify(index, "Col3", status)
+            if ExtensionReviewNativeCheck(card.Check) != checked
+                card.Check.Value := checked ? 1 : 0
+            card.Status.Text := ExtensionReviewCardStatus(row, state.Selected)
         }
         count := ExtensionEvidenceSelectedCount(state.Review.Files, state.Selected)
-        state.Count.Text := count " to fix | " (state.Review.Files.Length - count) " left unchanged"
-        other := state.Rows.Length - state.Review.Files.Length
-        if other
-            state.Count.Text .= Chr(10) other (other = 1 ? " other concern to review" : " other concerns to review")
+        if IsObject(state.Count)
+            state.Count.Text := count " of " state.Review.Files.Length " selected | "
+                . (state.Review.Files.Length - count) " left unchanged"
         state.Resolve.Text := ExtensionReviewActionCaption(count, state.Verb)
         state.Resolve.Enabled := count > 0
         total := 0
         for row in state.Rows
             if row.Group != ""
                 total += 1
-        state.All.Enabled := total > 0
-        state.All.Value := total > 0 && count = total ? 1 : 0
+        if IsObject(state.All)
+        {
+            state.All.Enabled := total > 0
+            state.All.Value := total > 0 && count = total ? 1 : 0
+        }
         DllCall("RedrawWindow", "Ptr", state.Resolve.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x0121)
     }
     finally state.Syncing := false
@@ -1588,9 +1628,8 @@ ExtensionReviewReconcileCore(state)
             total += 1
     count := ExtensionEvidenceSelectedCount(state.Review.Files, state.Selected)
     expectedAll := total > 0 && count = total
-    ; BM_GETCHECK is also used by the external native-state diagnostic.
-    actualAll := DllCall("SendMessageW", "Ptr", state.All.Hwnd, "UInt", 0x00F0,
-        "Ptr", 0, "Ptr", 0, "Ptr") = 1
+    ; Read actual native checkbox values on the modal owner thread.
+    actualAll := IsObject(state.All) && ExtensionReviewNativeCheck(state.All)
     if total && (actualAll != expectedAll)
     {
         state.Selected.Clear()
@@ -1603,27 +1642,22 @@ ExtensionReviewReconcileCore(state)
     }
     changes := ExtensionEvidenceMap()
     repair := false
-    for index, row in state.Rows
+    for card in state.Cards
     {
-        actual := ExtensionReviewRowCheck(state.List, index)
+        row := state.Rows[card.Index]
+        actual := ExtensionReviewNativeCheck(card.Check)
         if row.Group = ""
         {
             if actual
                 repair := true
             continue
         }
-        expected := state.Selected.Has(row.Group) ? 0x2000 : 0x1000
+        expected := state.Selected.Has(row.Group)
         if actual = expected
             continue
-        if actual != 0x1000 && actual != 0x2000
-        {
-            repair := true
-            continue
-        }
-        ; A linked group follows the changed row, not its unchanged peers.
-        ; If simultaneous changes disagree, favor leaving the files unchanged.
-        checked := actual = 0x2000
-        changes[row.Group] := checked && (!changes.Has(row.Group) || changes[row.Group])
+        ; A linked group follows a changed visible card, not unchanged peers.
+        ; If simultaneous changes disagree, leave the files unchanged.
+        changes[row.Group] := actual && (!changes.Has(row.Group) || changes[row.Group])
     }
     for group, checked in changes
     {
@@ -1640,63 +1674,198 @@ ExtensionReviewReconcileCore(state)
     return false
 }
 
-ExtensionReviewCheckRow(state, control, row, checked)
+ExtensionReviewBindView(state, view)
 {
-    return ExtensionReviewRun(state, ExtensionReviewCheckRowCore, control, row, checked)
-}
-
-ExtensionReviewCheckRowCore(state, control, row, checked)
-{
-    if state.Closed || state.Syncing || row < 1 || row > state.Rows.Length
-        return
-    ; Direct fixture calls use the same live-state reconciliation.
-    ExtensionReviewReconcileCore(state)
-}
-
-ExtensionReviewToggleAll(state, control, *)
-{
-    return ExtensionReviewRun(state, ExtensionReviewToggleAllCore, control)
-}
-
-ExtensionReviewToggleAllCore(state, control)
-{
-    if state.Closed || state.Syncing
-        return
-    ExtensionReviewReconcileCore(state)
-}
-
-ExtensionReviewSelectRow(state, *)
-{
-    return ExtensionReviewRun(state, ExtensionReviewSelectRowCore)
-}
-
-ExtensionReviewSelectRowCore(state)
-{
-    if state.Closed
-        return
-    index := state.List.GetNext()
-    if !index || index > state.Rows.Length
+    for slot, card in view.Cards
     {
-        state.Detail.Value := "", state.Copy.Enabled := false
-        return
+        index := view.Base + view.First + slot - 1
+        row := state.Rows[index]
+        card.Index := index
+        card.Check.Text := row.Name
+        card.Title.Text := row.Name
+        eligible := row.Group != ""
+        card.Check.Enabled := eligible
+        card.Check.Visible := eligible
+        card.Title.Visible := !eligible
+        card.Body.Value := ExtensionReviewCardText(row)
+        ; Start the field at its first line after changing cards.
+        DllCall("SendMessageW", "Ptr", card.Body.Hwnd, "UInt", 0x00B1, "Ptr", 0, "Ptr", 0)
+        DllCall("SendMessageW", "Ptr", card.Body.Hwnd, "UInt", 0x00B7, "Ptr", 0, "Ptr", 0)
+        card.Copy.Visible := row.Path != ""
+        card.Copy.Enabled := row.Path != ""
     }
-    row := state.Rows[index]
-    state.Detail.Value := row.Detail (row.Path = "" ? "" : Chr(13) Chr(10) Chr(13) Chr(10) "File path:" Chr(13) Chr(10) row.Path)
-    state.Copy.Enabled := row.Path != ""
+    if IsObject(view.Position)
+    {
+        view.Position.Text := view.First "-" (view.First + view.Cards.Length - 1) " of " view.Length
+        view.Previous.Enabled := view.First > 1
+        view.Next.Enabled := view.First + view.Cards.Length - 1 < view.Length
+    }
 }
 
-ExtensionReviewCopyPath(state, *)
+ExtensionReviewScroll(state, view, delta, *)
 {
-    return ExtensionReviewRun(state, ExtensionReviewCopyPathCore)
+    return ExtensionReviewRun(state, ExtensionReviewScrollCore, view, delta)
 }
 
-ExtensionReviewCopyPathCore(state)
+ExtensionReviewScrollCore(state, view, delta)
 {
-    if state.Closed
+    if state.Closed || state.Syncing || state.Closing || state.CallbackDepth > 1
+        || state.PendingClose != "" || !IsObject(view)
+        return false
+    ; Publish visible edits before reusing card HWNDs.
+    ExtensionReviewReconcileCore(state)
+    first := Max(1, Min(view.Length - view.Cards.Length + 1, view.First + delta))
+    if first = view.First
+        return false
+    state.Syncing := true
+    try
+    {
+        view.First := first
+        ExtensionReviewBindView(state, view)
+    }
+    finally state.Syncing := false
+    ExtensionReviewRefreshCore(state)
+    return true
+}
+
+ExtensionReviewWheel(state, wParam, lParam, message, hwnd)
+{
+    if state.Closed || state.Syncing || state.Closing || state.CallbackDepth
+        || !IsObject(state.Panel)
         return
-    index := state.List.GetNext()
-    if index && index <= state.Rows.Length && state.Rows[index].Path != ""
-        A_Clipboard := state.Rows[index].Path
+    root := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr")
+    if hwnd != state.Panel.Hwnd && root != state.Panel.Hwnd
+        return
+    MouseGetPos(&x, &y, , &pointer, 2)
+    rect := Buffer(16, 0)
+    for view in state.Views
+    {
+        if view.Length <= view.Cards.Length
+            continue
+        for card in view.Cards
+        {
+            ; A long path can also be scrolled within its read-only field.
+            if pointer = card.Body.Hwnd
+                return
+            if !DllCall("GetWindowRect", "Ptr", card.Frame.Hwnd, "Ptr", rect)
+                continue
+            if x < NumGet(rect, 0, "Int") || x >= NumGet(rect, 8, "Int")
+                || y < NumGet(rect, 4, "Int") || y >= NumGet(rect, 12, "Int")
+                continue
+            delta := (wParam >> 16) << 48 >> 48
+            if delta && ExtensionReviewScroll(state, view, delta > 0 ? -1 : 1)
+                return 0
+            return
+        }
+    }
+}
+
+ExtensionReviewCopyPath(state, card, *)
+{
+    return ExtensionReviewRun(state, ExtensionReviewCopyPathCore, card)
+}
+
+ExtensionReviewCopyPathCore(state, card)
+{
+    if state.Closed || state.Syncing || state.Closing || !IsObject(card)
+        || card.Index < 1 || card.Index > state.Rows.Length
+        return
+    row := state.Rows[card.Index]
+    if row.Path != ""
+        A_Clipboard := row.Path
+}
+
+ExtensionReviewCardButton(panel, x, y, width, caption, action, cardSurface := false)
+{
+    global ButtonFaces
+    if cardSurface
+    {
+        hadBackground := panel.HasOwnProp("ThemedButtonBackground")
+        previous := hadBackground ? panel.ThemedButtonBackground : 0
+        panel.ThemedButtonBackground := 0xFF241B10
+        try button := AddStyledButton(panel, x, y, width, 40, caption, action)
+        finally
+        {
+            if hadBackground
+                panel.ThemedButtonBackground := previous
+            else
+                panel.DeleteProp("ThemedButtonBackground")
+        }
+    }
+    else
+        button := AddStyledButton(panel, x, y, width, 40, caption, action)
+    ButtonFaces[button.Hwnd].AccessibleWrappedButton := true
+    height := Max(40, MeasureAccessibleWrappedText(button, caption, Max(1, width - 24)) + 20)
+    MoveStyledButton(button, x, y, width, height)
+    return {Control: button, Height: height}
+}
+
+ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
+{
+    panel := state.Panel
+    view := {Base: base, Length: length, First: 1, Cards: [], Position: 0, Previous: 0, Next: 0}
+    x := 28, inner := width - 24
+    showActions := files
+    Loop length
+        if state.Rows[base + A_Index].Path != ""
+            showActions := true
+    Loop Min(length, slots)
+    {
+        card := {Index: 0}
+        card.Frame := panel.Add("Text", "x" x " y" y " w" width " h100 BackgroundC5A45C")
+        card.Frame.ExtensionReviewDecoration := true
+        card.Surface := panel.Add("Text", "x" (x + 1) " y" (y + 1) " w" (width - 2) " h98 Background241B10")
+        card.Surface.ExtensionReviewDecoration := true
+        top := y + 9, left := x + 12
+        SetAccessibleTextFont(panel, "s12 Bold cE5C477", LauncherThemeFont())
+        card.Check := panel.Add("CheckBox", "x" left " y" top " w" inner " h32 cE5C477 Background241B10", "")
+        card.Title := AddGoldPromptText(panel, "x" left " y" top " w" inner " h32 Background241B10 +0x4000", "")
+        headingHeight := Max(32, MeasureAccessibleWrappedText(card.Check, "File name", inner - 32) + 12)
+        card.Check.Move(, , , headingHeight)
+        card.Title.Move(, , , headingHeight)
+        top += headingHeight + 4
+        SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+        ; The integrated read-only field preserves complete, copyable paths.
+        card.Body := panel.Add("Edit", "x" left " y" top " w" inner " h90 ReadOnly Multi +VScroll -Border -E0x200 Background241B10 cEDE1C9", "")
+        bodySample := files ? "Also used by: Extension" Chr(10) "These files must be fixed together." Chr(10)
+            . "File location:" Chr(10) "A long file path" : "The launcher could not check every operation or file path. This is not a confirmed conflict."
+        bodyHeight := Max(files ? 90 : 54, MeasureAccessibleWrappedText(card.Body, bodySample, inner - 30) + 12)
+        card.Body.Move(, , , bodyHeight)
+        top += bodyHeight + 5
+        copyWidth := Max(155, Floor(inner / 4))
+        copy := ExtensionReviewCardButton(panel, left + inner - copyWidth, top, copyWidth, "Copy Path",
+            ExtensionReviewCopyPath.Bind(state, card), true)
+        card.Copy := copy.Control
+        SetAccessibleTextFont(panel, "s10 Norm cD0C0A4", LauncherThemeFont())
+        statusWidth := inner - copyWidth - 10
+        card.Status := AddGoldPromptText(panel, "x" left " y" top " w" statusWidth " h40 Background241B10 +Wrap", "")
+        statusHeight := Max(40, MeasureAccessibleWrappedText(card.Status, "Files will be kept separate", statusWidth - 8) + 8,
+            MeasureAccessibleWrappedText(card.Status, "Files will remain shared", statusWidth - 8) + 8)
+        card.Status.Move(, , , statusHeight)
+        if !showActions
+            card.Status.Visible := false
+        bottom := top + (showActions ? Max(statusHeight, copy.Height) : 0) + 9
+        card.Frame.Move(, , , bottom - y)
+        card.Surface.Move(, , , bottom - y - 2)
+        state.Cards.Push(card)
+        view.Cards.Push(card)
+        y := bottom + 7
+    }
+    if length > view.Cards.Length
+    {
+        navWidth := Max(155, Floor(width / 4))
+        previous := ExtensionReviewCardButton(panel, x, y, navWidth, "Previous", ExtensionReviewScroll.Bind(state, view, -1))
+        next := ExtensionReviewCardButton(panel, x + width - navWidth, y, navWidth, "Next", ExtensionReviewScroll.Bind(state, view, 1))
+        view.Previous := previous.Control, view.Next := next.Control
+        navHeight := Max(previous.Height, next.Height)
+        SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+        view.Position := AddGoldPromptText(panel, "x" (x + navWidth + 8) " y" y " w" (width - 2 * navWidth - 16)
+            " h" navHeight " BackgroundTrans +Wrap", "", true)
+        y += navHeight + 7
+    }
+    state.Views.Push(view)
+    ExtensionReviewBindView(state, view)
+    return y
 }
 
 ExtensionReviewClose(state, action, *)
@@ -1768,12 +1937,12 @@ ExtensionReviewAddAction(panel, y, width, caption, description, action, alternat
 ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite := false)
 {
     global CharacterPage, LauncherGui, ButtonFaces
-    panel := 0
+    panel := 0, wheel := 0
     owner := IsObject(CharacterPage) && DllCall("IsWindowVisible", "Ptr", CharacterPage.Hwnd)
         ? CharacterPage.Hwnd : LauncherGui.Hwnd
     state := {Owner: owner, OwnerDisabled: false, Panel: 0, Closed: false,
-        Value: 0, Review: review, Verb: verb, Rows: [], Selected: ExtensionEvidenceMap(), Syncing: true,
-        CallbackDepth: 0, PendingClose: "", Closing: false}
+        Value: 0, Review: review, Verb: verb, Rows: [], Cards: [], Views: [], All: 0, Count: 0,
+        Selected: ExtensionEvidenceMap(), Syncing: true, CallbackDepth: 0, PendingClose: "", Closing: false}
     try
     {
         width := 820, contentWidth := width - 56
@@ -1821,52 +1990,46 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         if review.Files.Length
             warning .= allowRewrite ? " We recommend keeping their files separate." : " The launcher cannot fix these files automatically."
         y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 36, warning, true) + 8
-        SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
-        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26,
-            (review.Files.Length ? "Conflicting Files (" review.Files.Length ")" : "Other Concerns"), true) + 4
-        ; A single scrollable native list has bounded HWND usage, regardless
-        ; of the number of findings. The separate read-only field exposes
-        ; the complete path/details and the exact clipboard value.
-        SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-        state.Frame := panel.Add("Text", "x28 y" y " w" contentWidth " h170 BackgroundC5A45C")
-        state.List := panel.Add("ListView", "x30 y" (y + 2) " w" (contentWidth - 4) " h166 -Multi Checked NoSort NoSortHdr -LV0x10 ReadOnly Background171008 cEDE1C9",
-            ["File / concern", "Also used by", "Action", "Full path"])
         state.Rows := ExtensionReviewRows(review)
         for row in state.Rows
         {
             if !allowRewrite && row.Group != ""
             {
                 row.Group := ""
-                row.Resolution := "Review only"
                 row.Detail := "Also used by: " row.Peer Chr(13) Chr(10) "The launcher cannot separate this file automatically."
             }
             if row.Group != ""
                 state.Selected[row.Group] := true
-            state.List.Add("", row.Name, row.Peer, row.Group = "" ? "Review only" : row.Resolution, row.Path)
         }
-        y += 176
-        ; Native checkboxes do not support transparent backgrounds.
-        state.All := panel.Add("CheckBox", "x28 y" y " w150 h30 cEDE1C9 Background171008", "Select All")
-        state.Count := AddGoldPromptText(panel, "x188 y" y " w" (contentWidth - 160) " h30 Right BackgroundTrans +Wrap", "")
-        countSample := "256 to fix | 256 left unchanged" Chr(10) "999 other concerns to review"
-        countHeight := Max(30, MeasureAccessibleWrappedText(state.Count, countSample, contentWidth - 168) + 8)
-        state.Count.Move(188, y, contentWidth - 160, countHeight)
-        y += countHeight + 6
-        ; Copy Path is a themed action too. Measure its actual accessible
-        ; font instead of assuming a fixed 110-by-38 pixel button fits.
-        state.Copy := AddStyledButton(panel, 28 + contentWidth - 160, y, 160, 48, "Copy Path",
-            ExtensionReviewCopyPath.Bind(state))
-        ButtonFaces[state.Copy.Hwnd].AccessibleWrappedButton := true
-        copyWidth := Min(Floor(contentWidth / 3), Max(160,
-            MeasureAccessibleSingleLineText(state.Copy, "Copy Path").Width + 32))
-        copyHeight := Max(48, MeasureAccessibleWrappedText(state.Copy, "Copy Path", copyWidth - 24) + 20)
-        MoveStyledButton(state.Copy, 28 + contentWidth - copyWidth, y, copyWidth, copyHeight)
-        state.Copy.Enabled := false
-        detailHeight := Max(112, copyHeight)
-        SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-        state.Detail := panel.Add("Edit", "x28 y" y " w" (contentWidth - copyWidth - 6)
-            . " h" detailHeight " ReadOnly Multi +VScroll Background171008 cEDE1C9", "")
-        y += detailHeight + 8
+        if review.Files.Length
+        {
+            SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
+            y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26,
+                "Conflicting Files (" review.Files.Length ")", true) + 3
+            SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+            if allowRewrite
+                y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 20,
+                    "Select the files you want the launcher to keep separate.", true) + 4
+            allWidth := Max(155, Floor(contentWidth / 3))
+            state.All := panel.Add("CheckBox", "x28 y" y " w" allWidth " h30 cEDE1C9 Background171008", "Select All")
+            state.Count := AddGoldPromptText(panel, "x" (36 + allWidth) " y" y " w" (contentWidth - allWidth - 8)
+                " h30 Right BackgroundTrans +Wrap", "")
+            countHeight := Max(30, MeasureAccessibleWrappedText(state.Count, "256 of 256 selected | 256 left unchanged",
+                contentWidth - allWidth - 16) + 8, MeasureAccessibleWrappedText(state.All, "Select All", allWidth - 32) + 12)
+            state.All.Move(, , , countHeight)
+            state.Count.Move(, , , countHeight)
+            y += countHeight + 6
+            ; Reuse two file cards at most, with Previous/Next and wheel.
+            y := ExtensionReviewBuildView(state, y, contentWidth, 0, review.Files.Length, 2)
+        }
+        other := state.Rows.Length - review.Files.Length
+        if other
+        {
+            SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
+            y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26,
+                "Additional Information (" other ")", true) + 4
+            y := ExtensionReviewBuildView(state, y, contentWidth, review.Files.Length, other, 1, false)
+        }
         resolveCaptions := []
         for count in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
             resolveCaptions.Push(ExtensionReviewActionCaption(count, verb))
@@ -1878,15 +2041,18 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         action := ExtensionReviewAddAction(panel, y, contentWidth, ExtensionReviewAcceptCaption(review.Files.Length, verb),
             "Continue without fixing the concerns above. Your data may be at risk.",
             ExtensionReviewClose.Bind(state, "accept"))
+        state.Accept := action.Button
         y := action.NextY
         action := ExtensionReviewAddAction(panel, y, contentWidth, verb = "Install" ? "Cancel Installation" : "Cancel",
             "",
             ExtensionReviewClose.Bind(state, "cancel"))
+        state.Cancel := action.Button
         panel.NativePromptHeight := action.NextY + 12
         panel.NativePromptBackground.Move(, , , panel.NativePromptHeight - 4)
         ; Selection has a single synchronization path in the modal wait loop.
         ; Native controls handle their own mouse and keyboard input.
-        state.List.OnEvent("ItemSelect", ExtensionReviewSelectRow.Bind(state))
+        wheel := ExtensionReviewWheel.Bind(state)
+        OnMessage(0x020A, wheel)
         panel.OnEvent("Escape", ExtensionReviewClose.Bind(state, "cancel"))
         panel.OnEvent("Close", ExtensionReviewClose.Bind(state, "cancel"))
         hwnd := panel.Hwnd
@@ -1899,22 +2065,6 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         scale := Min(GetOwnedMenuScale(), GetOwnedMenuFitScale(panel.NativePromptBackdrop,
             panel.NativePromptWidth, panel.NativePromptHeight))
         ScaleOwnedMenuContent(panel, scale)
-        ; Measure actual client pixels after scaling. The full path remains
-        ; in the row for selection validation, but is read in the detail box.
-        listBounds := Buffer(16, 0)
-        if !DllCall("GetClientRect", "Ptr", state.List.Hwnd, "Ptr", listBounds)
-            throw Error("Could not measure conflict list.")
-        listWidth := Max(3, NumGet(listBounds, 8, "Int") - 20)
-        first := Floor(listWidth * 0.43), second := Floor(listWidth * 0.35)
-        for index, columnWidth in [first, second, listWidth - first - second, 0]
-            if !DllCall("SendMessageW", "Ptr", state.List.Hwnd, "UInt", 0x101E,
-                "Ptr", index - 1, "Ptr", columnWidth, "Ptr")
-                throw Error("Could not size conflict list column.")
-        if state.Rows.Length
-        {
-            state.List.Modify(1, "Select Focus")
-            ExtensionReviewSelectRow(state)
-        }
         ShowGoldNativePrompt(panel, scale)
         ; Read the native selection on the review's own thread rather than
         ; depending on separately dispatched GUI events or timer threads.
@@ -1927,6 +2077,8 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
     }
     finally
     {
+        if IsObject(wheel)
+            OnMessage(0x020A, wheel, 0)
         if IsObject(panel) && !state.Closed
         {
             state.Closed := true
@@ -1938,7 +2090,8 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         if IsObject(panel)
             panel.ExtensionReviewState := 0
         state.Panel := 0
-        for property in ["List", "Frame", "Detail", "Copy", "Resolve", "Count", "All"]
+        state.Cards := [], state.Views := []
+        for property in ["Resolve", "Accept", "Cancel", "Count", "All"]
             if state.HasOwnProp(property)
                 state.%property% := 0
     }
