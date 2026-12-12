@@ -9374,7 +9374,7 @@ ButtonArtworkPixelNear(actual, expected)
 
 CheckLauncherButtonStateRendering()
 {
-    global LauncherGui, LauncherScale, ButtonFaces, EnhancedReadability, ButtonPaint
+    global LauncherGui, LauncherScale, ButtonFaces, EnhancedReadability
     savedGui := LauncherGui, savedScale := LauncherScale, savedContrast := EnhancedReadability
     panel := Gui("-DPIScale")
     screen := 0, dc := 0, bitmap := 0, oldBitmap := 0, graphics := 0
@@ -9423,30 +9423,11 @@ CheckLauncherButtonStateRendering()
                         for fy in [0.18, 0.33, 0.5, 0.67, 0.82]
                             points.Push({X: left + Round((right - left) * fx),
                                 Y: top + Round((bottom - top) * fy)})
-                    ; Establish transparent corner probes from the untouched
-                    ; original PNG at the same size, not the corrected painter.
-                    if DllCall("gdiplus\GdipCreateFromHDC", "Ptr", dc, "Ptr*", &graphics)
-                        throw Error("Could not create artwork reference graphics.")
-                    try
-                    {
-                        DllCall("gdiplus\GdipSetInterpolationMode", "Ptr", graphics, "Int", 7)
-                        DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0xFFBE1834)
-                        DllCall("gdiplus\GdipDrawImageRectRectI", "Ptr", graphics, "Ptr", ButtonPaint.Artwork,
-                            "Int", left, "Int", top, "Int", right - left + 1, "Int", bottom - top + 1,
-                            "Int", 44, "Int", 171, "Int", 2086, "Int", 390, "Int", 2,
-                            "Ptr", 0, "Ptr", 0, "Ptr", 0)
-                    }
-                    finally
-                    {
-                        DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
-                        graphics := 0
-                    }
+                    ; Native rounded buttons must leave all four bounding
+                    ; corners transparent, independent of the old image.
                     for px in [left, right]
                         for py in [top, bottom]
-                            if DllCall("GetPixel", "Ptr", dc, "Int", px, "Int", py, "UInt") = 0x3418BE
-                                transparent.Push({X: px, Y: py})
-                    if control = wide && !transparent.Length
-                        throw Error("Wide artwork reference did not expose any transparent corners.")
+                            transparent.Push({X: px, Y: py})
                     ; Opaque interior remains invariant across both backdrops;
                     ; actual transparent corners must not acquire a dark box.
                     for disabled in [false, true]
@@ -9556,7 +9537,7 @@ CheckLauncherButtonStateRendering()
                 }
             }
         }
-        FileAppend("PASS: fixed button artwork, opaque interior, transparent original corners, disabled appearance and enabled restoration at 50 and 100 percent; narrow/wide edges at 70 percent." Chr(10), "*")
+        FileAppend("PASS: native rounded buttons, opaque interior, transparent corners, disabled appearance and enabled restoration at 50 and 100 percent; narrow/wide edges at 70 percent." Chr(10), "*")
     }
     finally
     {

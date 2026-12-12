@@ -952,29 +952,103 @@ GetSharedButtonArtworkBounds(face, width, height)
     return {X: x, Y: y, W: right - x, H: bottom - y}
 }
 
-; Tint the actual PNG coverage, rather than filling its bounding box.
-; A constant RGB color and scaled source alpha preserve transparent corners.
-PaintSharedButtonMask(graphics, artwork, body, color, alphaScale)
+; Draw ordinary launcher buttons with native GDI+ paths and gradients.
+; Keep the original bitmap painter for the specialized upright side tabs.
+; The control, caption, accessibility and input lifecycle are unchanged.
+CreateNativeButtonPath(left, top, width, height, radius)
 {
-    attrs := 0
-    if DllCall("gdiplus\GdipCreateImageAttributes", "Ptr*", &attrs)
-        throw Error("Could not prepare button artwork mask.")
+    path := 0
+    if DllCall("gdiplus\GdipCreatePath", "Int", 0, "Ptr*", &path)
+        throw Error("Could not create button shape.")
     try
     {
-        matrix := Buffer(100, 0)
-        NumPut("Float", alphaScale, matrix, 72)
-        NumPut("Float", ((color >> 16) & 255) / 255,
-            "Float", ((color >> 8) & 255) / 255,
-            "Float", (color & 255) / 255, "Float", 0, "Float", 1, matrix, 80)
-        if DllCall("gdiplus\GdipSetImageAttributesColorMatrix", "Ptr", attrs,
-            "Int", 1, "Int", 1, "Ptr", matrix, "Ptr", 0, "Int", 0)
-            || DllCall("gdiplus\GdipDrawImageRectRectI", "Ptr", graphics, "Ptr", artwork,
-                "Int", body.X, "Int", body.Y, "Int", body.W, "Int", body.H,
-                "Int", 44, "Int", 171, "Int", 2086, "Int", 390, "Int", 2,
-                "Ptr", attrs, "Ptr", 0, "Ptr", 0)
-            throw Error("Could not composite button artwork mask.")
+        diameter := Min(width, height, 2 * radius)
+        if DllCall("gdiplus\GdipAddPathArc", "Ptr", path, "Float", left, "Float", top,
+            "Float", diameter, "Float", diameter, "Float", 180, "Float", 90)
+            || DllCall("gdiplus\GdipAddPathArc", "Ptr", path, "Float", left + width - diameter, "Float", top,
+                "Float", diameter, "Float", diameter, "Float", 270, "Float", 90)
+            || DllCall("gdiplus\GdipAddPathArc", "Ptr", path, "Float", left + width - diameter, "Float", top + height - diameter,
+                "Float", diameter, "Float", diameter, "Float", 0, "Float", 90)
+            || DllCall("gdiplus\GdipAddPathArc", "Ptr", path, "Float", left, "Float", top + height - diameter,
+                "Float", diameter, "Float", diameter, "Float", 90, "Float", 90)
+            || DllCall("gdiplus\GdipClosePathFigure", "Ptr", path)
+            throw Error("Could not define rounded button shape.")
+        return path
     }
-    finally DllCall("gdiplus\GdipDisposeImageAttributes", "Ptr", attrs)
+    catch
+    {
+        DllCall("gdiplus\GdipDeletePath", "Ptr", path)
+        throw
+    }
+}
+
+NativeButtonPalette(face, disabled, contrast)
+{
+    ; Opaque bronze/ivory palette; no bitmap tint or rectangular backing.
+    if disabled
+        return {Rim: 0xFF625B4C, Top: 0xFF655F53, Mid: 0xFF514D45, Bottom: 0xFF403D37, Bevel: 0xFFAAA08B}
+    if face.HasOwnProp("MacroSelected") && face.MacroSelected
+        return {Rim: 0xFFE6C17B, Top: 0xFF87623A, Mid: 0xFF694824, Bottom: 0xFF3C2917, Bevel: 0xFFC5A45C}
+    rim := contrast ? 0xFFC5A45C : 0xFF624729
+    if face.State = "down"
+        return {Rim: rim, Top: contrast ? 0xFF241508 : 0xFF3B2815, Mid: 0xFF47321B, Bottom: 0xFF594020, Bevel: 0xFF84633C}
+    if face.State = "hover"
+        return {Rim: contrast ? 0xFFE9C875 : 0xFF987447, Top: 0xFF987A4F, Mid: 0xFF79582E, Bottom: 0xFF4F3318, Bevel: 0xFFE0BF83}
+    return {Rim: rim, Top: contrast ? 0xFF594023 : 0xFF806541, Mid: contrast ? 0xFF382514 : 0xFF5A4227,
+        Bottom: contrast ? 0xFF1E1208 : 0xFF392714, Bevel: 0xFFB99A65}
+}
+
+PaintNativeRoundedButton(graphics, face, body)
+{
+    global EnhancedReadability
+    palette := NativeButtonPalette(face, !face.Control.Enabled, EnhancedReadability)
+    ; Fixed silhouette at all states; reserve actual transparent corners.
+    x := body.X + 0.65, y := body.Y + 0.65
+    w := Max(1, body.W - 1.3), h := Max(1, body.H - 1.3)
+    radius := Min(w / 2, h / 2, Max(3, Min(7, h * 0.23)))
+    inset := Min(1.35, w / 4, h / 4)
+    outer := 0, inner := 0, rim := 0, gradient := 0, bevel := 0, saved := 0
+    if DllCall("gdiplus\GdipSaveGraphics", "Ptr", graphics, "UInt*", &saved)
+        throw Error("Could not save button graphics.")
+    try
+    {
+        DllCall("gdiplus\GdipSetSmoothingMode", "Ptr", graphics, "Int", 4)
+        outer := CreateNativeButtonPath(x, y, w, h, radius)
+        inner := CreateNativeButtonPath(x + inset, y + inset, w - 2 * inset, h - 2 * inset, Max(0.5, radius - inset))
+        rect := Buffer(16, 0)
+        NumPut("Float", x + inset, "Float", y + inset, "Float", w - 2 * inset, "Float", h - 2 * inset, rect)
+        if DllCall("gdiplus\GdipCreateSolidFill", "UInt", palette.Rim, "Ptr*", &rim)
+            || DllCall("gdiplus\GdipCreateLineBrushFromRect", "Ptr", rect, "UInt", palette.Top,
+                "UInt", palette.Bottom, "Int", 1, "Int", 0, "Ptr*", &gradient)
+            || DllCall("gdiplus\GdipCreatePen1", "UInt", palette.Bevel, "Float", 0.85, "Int", 2, "Ptr*", &bevel)
+            throw Error("Could not create button brushes.")
+        colors := Buffer(12, 0), positions := Buffer(12, 0)
+        NumPut("UInt", palette.Top, "UInt", palette.Mid, "UInt", palette.Bottom, colors)
+        NumPut("Float", 0, "Float", 0.48, "Float", 1, positions)
+        if DllCall("gdiplus\GdipSetLinePresetBlend", "Ptr", gradient, "Ptr", colors, "Ptr", positions, "Int", 3)
+            || DllCall("gdiplus\GdipFillPath", "Ptr", graphics, "Ptr", rim, "Ptr", outer)
+            || DllCall("gdiplus\GdipFillPath", "Ptr", graphics, "Ptr", gradient, "Ptr", inner)
+            throw Error("Could not fill button shape.")
+        ; A short highlight remains within the rounded top bevel.
+        if w > 2 * radius + 2
+            DllCall("gdiplus\GdipDrawLine", "Ptr", graphics, "Ptr", bevel,
+                "Float", x + radius, "Float", y + inset + 0.6,
+                "Float", x + w - radius, "Float", y + inset + 0.6)
+    }
+    finally
+    {
+        if bevel
+            DllCall("gdiplus\GdipDeletePen", "Ptr", bevel)
+        if gradient
+            DllCall("gdiplus\GdipDeleteBrush", "Ptr", gradient)
+        if rim
+            DllCall("gdiplus\GdipDeleteBrush", "Ptr", rim)
+        if inner
+            DllCall("gdiplus\GdipDeletePath", "Ptr", inner)
+        if outer
+            DllCall("gdiplus\GdipDeletePath", "Ptr", outer)
+        DllCall("gdiplus\GdipRestoreGraphics", "Ptr", graphics, "UInt", saved)
+    }
 }
 
 PaintButtonArtwork(graphics, face, width, height, shift)
@@ -982,94 +1056,37 @@ PaintButtonArtwork(graphics, face, width, height, shift)
     global ButtonPaint, EnhancedReadability
     if face.HasOwnProp("SquareSlot")
         return PaintSquareSlotArtwork(graphics, face, width, height)
+    if !face.HasOwnProp("IsChatTab")
+        return PaintNativeRoundedButton(graphics, face, GetSharedButtonArtworkBounds(face, width, height))
+
+    ; Upright Game Chat and Server Map tabs retain their existing geometry
+    ; and continuous bronze rim. They are not ordinary horizontal buttons.
     scale := width / 220
     disabled := !face.Control.Enabled
-    ; Only the caption moves on a press. Keep the complete artwork at the
-    ; same origin so the underlying Book/parchment cannot show through a gap.
     shift := 0
-    body := GetSharedButtonArtworkBounds(face, width, height)
-    innerX := face.Book ? 1 : Round(5 * scale)
-    innerY := face.Book ? 1 : Round(12 * scale)
-    innerW := Max(1, face.Book ? width - 2 : Round(210 * scale))
-    innerH := Max(1, face.Book ? height - 4 : Round(24 * scale))
-    if face.HasOwnProp("IsChatTab")
+    tabBrush := 0
+    if !DllCall("gdiplus\GdipCreateSolidFill", "UInt", 0xFF8F7855, "Ptr*", &tabBrush)
     {
-        ; Keep the transparent tab edges filled with the matching bronze.
-        tabBrush := 0
-        if !DllCall("gdiplus\GdipCreateSolidFill", "UInt", 0xFF8F7855, "Ptr*", &tabBrush)
-        {
-            DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", tabBrush, "Int", 0, "Int", 0, "Int", width, "Int", height)
-            DllCall("gdiplus\GdipDeleteBrush", "Ptr", tabBrush)
-        }
+        DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", tabBrush, "Int", 0, "Int", 0, "Int", width, "Int", height)
+        DllCall("gdiplus\GdipDeleteBrush", "Ptr", tabBrush)
     }
-    else
-    {
-        ; The source's high-coverage body needs an opaque foundation, but
-        ; its transparent rounded corners must reveal the real background.
-        ; Doubling source alpha saturates the interior without a square fill.
-        PaintSharedButtonMask(graphics, ButtonPaint.Artwork, body, 0x382817, 2.0)
-        ; Preserve the approved interior state overlay and keep it inside
-        ; the visible face even at very small or rounded scaled dimensions.
-        innerX := Min(body.X + body.W - 1, Max(body.X, innerX))
-        innerY := Min(body.Y + body.H - 1, Max(body.Y, innerY))
-        innerW := Max(1, Min(innerW, body.X + body.W - innerX))
-        innerH := Max(1, Min(innerH, body.Y + body.H - innerY))
-    }
-    if face.HasOwnProp("IsChatTab")
-        DllCall("gdiplus\GdipDrawImageRectRectI", "Ptr", graphics, "Ptr", ButtonPaint.Artwork, "Int", 0, "Int", shift, "Int", width, "Int", height, "Int", 44, "Int", 171, "Int", 2086, "Int", 390, "Int", 2, "Ptr", 0, "Ptr", 0, "Ptr", 0)
-    else
-        DllCall("gdiplus\GdipDrawImageRectRectI", "Ptr", graphics, "Ptr", ButtonPaint.Artwork,
-            "Int", body.X, "Int", body.Y, "Int", body.W, "Int", body.H,
-            "Int", 44, "Int", 171, "Int", 2086, "Int", 390, "Int", 2, "Ptr", 0, "Ptr", 0, "Ptr", 0)
+    DllCall("gdiplus\GdipDrawImageRectRectI", "Ptr", graphics, "Ptr", ButtonPaint.Artwork, "Int", 0, "Int", shift, "Int", width, "Int", height, "Int", 44, "Int", 171, "Int", 2086, "Int", 390, "Int", 2, "Ptr", 0, "Ptr", 0, "Ptr", 0)
     overlay := disabled ? 0xE84B4842 : EnhancedReadability ? (face.State = "down" ? 0xE0100803 : face.State = "hover" ? 0xB06A4518 : 0xC0180C04) : (face.State = "down" ? 0xA02B190A : face.State = "hover" ? 0x802B190A : 0x602B190A)
     selectedMacro := !disabled && face.HasOwnProp("MacroSelected") && face.MacroSelected
     if selectedMacro
         overlay := 0xA0583719
-    if face.HasOwnProp("IsChatTab")
-    {
-        brush := 0
-        DllCall("gdiplus\GdipCreateSolidFill", "UInt", overlay, "Ptr*", &brush)
-        DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", brush,
-            "Int", innerX, "Int", innerY, "Int", innerW, "Int", innerH)
-        DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
-        outline := {X: 0, Y: 0, W: width, H: height}
-    }
-    else
-    {
-        saved := 0
-        if DllCall("gdiplus\GdipSaveGraphics", "Ptr", graphics, "UInt*", &saved)
-            throw Error("Could not save button graphics state.")
-        try
-        {
-            if DllCall("gdiplus\GdipSetClipRectI", "Ptr", graphics,
-                "Int", innerX, "Int", innerY, "Int", innerW, "Int", innerH, "Int", 1)
-                throw Error("Could not clip button overlay.")
-            PaintSharedButtonMask(graphics, ButtonPaint.Artwork, body, overlay & 0xFFFFFF,
-                ((overlay >> 24) & 255) / 255)
-        }
-        finally DllCall("gdiplus\GdipRestoreGraphics", "Ptr", graphics, "UInt", saved)
-        ; Keep the state outline safely inside the original rounded bevel.
-        insetX := Max(1, Ceil(body.W * 0.025)), insetY := Max(1, Ceil(body.H * 0.06))
-        outline := {X: body.X + insetX, Y: body.Y + insetY,
-            W: Max(3, body.W - 2 * insetX), H: Max(4, body.H - 2 * insetY)}
-    }
-    if selectedMacro
-    {
-        selectionPen := 0
-        DllCall("gdiplus\GdipCreatePen1", "UInt", 0xFFE6C17B,
-            "Float", 1.4, "Int", 2, "Ptr*", &selectionPen)
-        DllCall("gdiplus\GdipDrawRectangleI", "Ptr", graphics,
-            "Ptr", selectionPen, "Int", outline.X + 1, "Int", outline.Y + 1,
-            "Int", Max(1, outline.W - 3), "Int", Max(1, outline.H - 4))
-        DllCall("gdiplus\GdipDeletePen", "Ptr", selectionPen)
-    }
-    if !disabled && EnhancedReadability && face.State = "hover"
+    brush := 0
+    DllCall("gdiplus\GdipCreateSolidFill", "UInt", overlay, "Ptr*", &brush)
+    DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", brush,
+        "Int", 1, "Int", 1, "Int", Max(1, width - 2), "Int", Max(1, height - 4))
+    DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
+    if selectedMacro || (!disabled && EnhancedReadability && face.State = "hover")
     {
         pen := 0
-        DllCall("gdiplus\GdipCreatePen1", "UInt", 0xFFE9C875, "Float", 2.0, "Int", 2, "Ptr*", &pen)
+        DllCall("gdiplus\GdipCreatePen1", "UInt", selectedMacro ? 0xFFE6C17B : 0xFFE9C875,
+            "Float", selectedMacro ? 1.4 : 2.0, "Int", 2, "Ptr*", &pen)
         DllCall("gdiplus\GdipDrawRectangleI", "Ptr", graphics, "Ptr", pen,
-            "Int", outline.X + 1, "Int", outline.Y + 1,
-            "Int", Max(1, outline.W - 3), "Int", Max(1, outline.H - 4))
+            "Int", 1, "Int", 1, "Int", Max(1, width - 3), "Int", Max(1, height - 4))
         DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
     }
 }
