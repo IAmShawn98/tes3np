@@ -3604,6 +3604,13 @@ CheckLauncherFaceReuse()
         controls.Push(mapTab)
         ButtonFaces[mapTab.Hwnd].IsChatTab := true
         ButtonFaces[mapTab.Hwnd].IsMapTab := true
+        settingsEdge := AddStyledButton(panel, 820, 684, 140, 32, "Launcher Settings", (*) => 0)
+        expansionEdge := AddStyledButton(panel, 0, 0, 190, 27, "Expansion Pack: Disabled", (*) => 0)
+        for edge in [settingsEdge, expansionEdge]
+        {
+            controls.Push(edge)
+            ButtonFaces[edge.Hwnd].LauncherEdgeButton := true
+        }
         if LauncherFaceCacheEligible({Window: savedGui.Hwnd})
             throw Error("Face cache included an unrelated owner.")
         screen := DllCall("GetDC", "Ptr", 0, "Ptr")
@@ -3624,6 +3631,8 @@ CheckLauncherFaceReuse()
             card.Move(0, 0, Round(280 * ratio), Round(220 * ratio))
             chat.Move(0, 0, Round(45 * ratio), Round(112 * ratio))
             mapTab.Move(0, 0, Round(45 * ratio), Round(112 * ratio))
+            settingsEdge.Move(Round(820 * ratio), Round(684 * ratio), Round(140 * ratio), Round(32 * ratio))
+            expansionEdge.Move(0, 0, Round(190 * ratio), Round(27 * ratio))
             if DllCall("IsWindowVisible", "Ptr", panel.Hwnd)
                 throw Error("Initial face preparation fixture must start hidden.")
             if !PrepareInitialLauncherFaces() || DllCall("IsWindowVisible", "Ptr", panel.Hwnd)
@@ -3671,6 +3680,35 @@ CheckLauncherFaceReuse()
                     if sample.Color = 0xFFFFFFFF || sample.Color != DllCall("GetPixel", "Ptr", dc,
                         "Int", sample.X, "Int", sample.Y, "UInt")
                         throw Error("Reused face differed from original pixels.")
+            }
+            ; Compare actual edge-button corners with the launcher slice,
+            ; independently of the button renderer and without live toggles.
+            for edge in [settingsEdge, expansionEdge]
+            {
+                origin := Buffer(8, 0), rect := Buffer(16, 0)
+                DllCall("MapWindowPoints", "Ptr", edge.Hwnd, "Ptr", panel.Hwnd, "Ptr", origin, "UInt", 1)
+                DllCall("GetClientRect", "Ptr", edge.Hwnd, "Ptr", rect)
+                ew := NumGet(rect, 8, "Int"), eh := NumGet(rect, 12, "Int")
+                backdropScale := (A_ScreenDPI / 96) * ratio
+                graphics := 0
+                if DllCall("gdiplus\GdipCreateFromHDC", "Ptr", dc, "Ptr*", &graphics)
+                    throw Error("Could not create launcher edge test graphics.")
+                try
+                {
+                    DllCall("gdiplus\GdipSetInterpolationMode", "Ptr", graphics, "Int", 7)
+                    DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0xFFC6A369)
+                    PaintLauncherBackgroundSlice(graphics, NumGet(origin, 0, "Int") / backdropScale,
+                        NumGet(origin, 4, "Int") / backdropScale, backdropScale)
+                }
+                finally DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
+                corners := []
+                for px in [0, ew - 1]
+                    for py in [0, eh - 1]
+                        corners.Push({X: px, Y: py, Color: DllCall("GetPixel", "Ptr", dc, "Int", px, "Int", py, "UInt")})
+                PaintButtonToDC(edge.Hwnd, dc)
+                for corner in corners
+                    if !ButtonArtworkPixelNear(DllCall("GetPixel", "Ptr", dc, "Int", corner.X, "Int", corner.Y, "UInt"), corner.Color)
+                        throw Error("Launcher edge button corner does not match the stone background.")
             }
             before := LauncherFaceCache[action.Hwnd]["normal"]
             action.Text := "Returning Fetcher " percent

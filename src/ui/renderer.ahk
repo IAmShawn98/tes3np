@@ -534,6 +534,7 @@ LauncherFaceCacheKey(handle, face, width, height)
         . "|" face.State "|" face.Y "|" (face.HasOwnProp("X") ? face.X : 0)
         . "|" x "|" y "|" logicalWidth "|" logicalHeight "|" face.Control.Enabled
         . "|" face.HasOwnProp("IsInfo") "|" face.HasOwnProp("IsChatTab")
+        . "|" face.HasOwnProp("LauncherEdgeButton")
         . "|" (face.HasOwnProp("NoAccessibleDownfit") ? face.NoAccessibleDownfit : 0)
         . "|" (face.HasOwnProp("Book") ? face.Book : 0)
         . "|" (face.HasOwnProp("BaseWidth") ? face.BaseWidth : 0)
@@ -819,7 +820,7 @@ RenderButtonFace(wParam, lParam, *)
         oldBitmap := DllCall("SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
         bookBounds := 0, nativeSlice := false
         if !isSquareSlot && !isChatTab && !isDiscordName && !isDiscordPortrait && face.HasOwnProp("Book") && face.Book
-            && !face.HasOwnProp("NativeDialogButton")
+            && !face.HasOwnProp("NativeDialogButton") && !face.HasOwnProp("LauncherEdgeButton")
         {
             bookBounds := BookPictureBounds(face.Gui, handle)
             nativeSlice := CopyNativeBookPictureSlice(bookBounds, dc, width, height)
@@ -835,6 +836,17 @@ RenderButtonFace(wParam, lParam, *)
             DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0xFF10100E)
         else if isChatTab || isDiscordName || isDiscordPortrait
             PaintLauncherBackgroundSlice(graphics, face.X, face.Y, (A_ScreenDPI / 96) * LauncherScale / 100)
+        else if face.HasOwnProp("LauncherEdgeButton")
+        {
+            ; These full-face controls sit on the stone launcher, not the
+            ; Character Book. Use their actual physical child origin so
+            ; rounded corners match even after accessibility scaling.
+            origin := Buffer(8, 0)
+            DllCall("MapWindowPoints", "Ptr", handle, "Ptr", face.Window, "Ptr", origin, "UInt", 1)
+            backdropScale := (A_ScreenDPI / 96) * LauncherScale / 100
+            PaintLauncherBackgroundSlice(graphics, NumGet(origin, 0, "Int") / backdropScale,
+                NumGet(origin, 4, "Int") / backdropScale, backdropScale)
+        }
         else if face.HasOwnProp("NativeDialogButton")
             DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", face.SolidBackground)
         else if face.Book && !nativeSlice && face.Gui.HasOwnProp("NativePromptBackground")

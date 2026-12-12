@@ -4247,6 +4247,15 @@ expect(
     and "LauncherCachedScale := LauncherScale" in launcher_scale_apply,
 )
 expect(
+    "Launcher Settings and Expansion Pack use the native face over the actual launcher background",
+    'settingsButton := AddStyledButton(LauncherGui, 820, 684, 140, 32, "Launcher Settings", OpenLauncherSettingsV016)' in bootstrap
+    and 'ButtonFaces[settingsButton.Hwnd].LauncherEdgeButton := true' in bootstrap
+    and 'ButtonFaces[LauncherExpansionToggle.Hwnd].LauncherEdgeButton := true' in bootstrap
+    and 'else if face.HasOwnProp("LauncherEdgeButton")' in native_renderer
+    and 'DllCall("MapWindowPoints", "Ptr", handle, "Ptr", face.Window' in native_renderer
+    and 'Launcher edge button corner does not match the stone background.' in launcher_smoke_tests,
+)
+expect(
     "Native dialog buttons use the shared face without replacing native default-click processing",
     'dialog.Add("Button", "x148 y110 w90 h29 Default", "Confirm")' in characters_ui
     and 'StyleNativeDialogButton(dialog, confirm, 0xFFE2CEA2)' in characters_ui

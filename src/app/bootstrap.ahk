@@ -65,7 +65,7 @@ ConfigureLauncherTrayMenu()
 
 BuildLauncherWindow()
 {
-    global LauncherGui, LauncherExpansionToggle
+    global LauncherGui, LauncherExpansionToggle, ButtonFaces
 
     LauncherGui := CreateAccessibleLayoutGui("-Caption -Border", A_IconTip)
     ; WS_CLIPCHILDREN keeps launcher repaints from drawing over the embedded chat window.
@@ -77,8 +77,10 @@ BuildLauncherWindow()
     SetWindowIcons()
     BuildFrontPage()
     CreateLauncherVersionLabel()
-    AddStyledButton(LauncherGui, 820, 684, 140, 32, "Launcher Settings", OpenLauncherSettingsV016)
+    settingsButton := AddStyledButton(LauncherGui, 820, 684, 140, 32, "Launcher Settings", OpenLauncherSettingsV016)
     LauncherExpansionToggle := AddStyledButton(LauncherGui, 0, 0, 190, 27, "Expansion Pack: Disabled", ToggleExpansionPack)
+    ButtonFaces[settingsButton.Hwnd].LauncherEdgeButton := true
+    ButtonFaces[LauncherExpansionToggle.Hwnd].LauncherEdgeButton := true
     RefreshExpansionPackToggle()
     CreateLauncherUpdateBadge()
     CreateLauncherChatToggle()
