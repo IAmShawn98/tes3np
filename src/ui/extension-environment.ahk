@@ -1569,6 +1569,74 @@ ExtensionReviewRefreshCore(state)
     finally state.Syncing := false
 }
 
+; Native checkbox changes can outlive or miss queued AHK GUI notifications.
+; Reconcile only actual differences from the last published group selection.
+ExtensionReviewReconcile(state, *)
+{
+    if state.Closed || state.Syncing || state.Closing || state.CallbackDepth || state.PendingClose != ""
+        return false
+    return ExtensionReviewRun(state, ExtensionReviewReconcileCore)
+}
+
+ExtensionReviewReconcileCore(state)
+{
+    if state.Closed || state.Syncing || state.Closing
+        return false
+    total := 0
+    for row in state.Rows
+        if row.Group != ""
+            total += 1
+    count := ExtensionEvidenceSelectedCount(state.Review.Files, state.Selected)
+    expectedAll := total > 0 && count = total
+    if total && (!!state.All.Value != expectedAll)
+    {
+        state.Selected.Clear()
+        if state.All.Value
+            for row in state.Rows
+                if row.Group != ""
+                    state.Selected[row.Group] := true
+        ExtensionReviewRefresh(state)
+        return true
+    }
+    changes := ExtensionEvidenceMap()
+    repair := false
+    for index, row in state.Rows
+    {
+        actual := ExtensionReviewRowCheck(state.List, index)
+        if row.Group = ""
+        {
+            if actual
+                repair := true
+            continue
+        }
+        expected := state.Selected.Has(row.Group) ? 0x2000 : 0x1000
+        if actual = expected
+            continue
+        if actual != 0x1000 && actual != 0x2000
+        {
+            repair := true
+            continue
+        }
+        ; A linked group follows the changed row, not its unchanged peers.
+        ; If simultaneous changes disagree, favor leaving the files unchanged.
+        checked := actual = 0x2000
+        changes[row.Group] := checked && (!changes.Has(row.Group) || changes[row.Group])
+    }
+    for group, checked in changes
+    {
+        if checked
+            state.Selected[group] := true
+        else if state.Selected.Has(group)
+            state.Selected.Delete(group)
+    }
+    if changes.Count || repair
+    {
+        ExtensionReviewRefresh(state)
+        return true
+    }
+    return false
+}
+
 ExtensionReviewCheckRow(state, control, row, checked)
 {
     return ExtensionReviewRun(state, ExtensionReviewCheckRowCore, control, row, checked)
@@ -1578,18 +1646,8 @@ ExtensionReviewCheckRowCore(state, control, row, checked)
 {
     if state.Closed || state.Syncing || row < 1 || row > state.Rows.Length
         return
-    id := state.Rows[row].Group
-    if id != ""
-    {
-        ; Ignore a stale notification generated before a linked refresh.
-        if ExtensionReviewRowCheck(control, row) != (checked ? 0x2000 : 0x1000)
-            return
-        if checked
-            state.Selected[id] := true
-        else if state.Selected.Has(id)
-            state.Selected.Delete(id)
-    }
-    ExtensionReviewRefresh(state)
+    ; The live HWND state, not an older queued event argument, is authoritative.
+    ExtensionReviewReconcileCore(state)
 }
 
 ExtensionReviewToggleAll(state, control, *)
@@ -1601,12 +1659,7 @@ ExtensionReviewToggleAllCore(state, control)
 {
     if state.Closed || state.Syncing
         return
-    state.Selected.Clear()
-    if control.Value
-        for row in state.Rows
-            if row.Group != ""
-                state.Selected[row.Group] := true
-    ExtensionReviewRefresh(state)
+    ExtensionReviewReconcileCore(state)
 }
 
 ExtensionReviewSelectRow(state, *)
@@ -1660,6 +1713,10 @@ ExtensionReviewClose(state, action, *)
                 state.PendingClose := action
             return
         }
+        ; If the native selection changed before this click was dispatched,
+        ; refresh it and require a fresh confirmation of the updated count.
+        if action = "resolve" && ExtensionReviewReconcileCore(state)
+            return
         state.Closing := true
         try
         {
@@ -1708,7 +1765,7 @@ ExtensionReviewAddAction(panel, y, width, caption, description, action, alternat
 ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite := false)
 {
     global CharacterPage, LauncherGui, ButtonFaces
-    panel := 0
+    panel := 0, selectionTimer := 0
     owner := IsObject(CharacterPage) && DllCall("IsWindowVisible", "Ptr", CharacterPage.Hwnd)
         ? CharacterPage.Hwnd : LauncherGui.Hwnd
     state := {Owner: owner, OwnerDisabled: false, Panel: 0, Closed: false,
@@ -1856,11 +1913,19 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
             ExtensionReviewSelectRow(state)
         }
         ShowGoldNativePrompt(panel, scale)
+        ; Scoped fallback for notifications lost during modal dispatch.
+        if !state.Closed
+        {
+            selectionTimer := ExtensionReviewReconcile.Bind(state)
+            SetTimer(selectionTimer, 100)
+        }
         WinWaitClose("ahk_id " hwnd)
         return state.Value
     }
     finally
     {
+        if IsObject(selectionTimer)
+            SetTimer(selectionTimer, 0)
         if IsObject(panel) && !state.Closed
         {
             state.Closed := true

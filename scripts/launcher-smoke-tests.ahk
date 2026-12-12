@@ -9357,6 +9357,7 @@ CheckExtensionReviewInputDispatch()
                 ExtensionReviewToggleAll(state.Review, 0)
                 ExtensionReviewSelectRow(state.Review)
                 ExtensionReviewCopyPath(state.Review)
+                ExtensionReviewReconcile(state.Review)
                 ExtensionReviewClose(state.Review, "accept")
                 if !DllCall("IsWindowEnabled", "Ptr", owner.Hwnd)
                     || WinExist("tes3np - Extension Conflict Detected ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
@@ -9469,6 +9470,45 @@ PollExtensionReviewInputFixture(state)
                 return
             }
             continue
+        }
+        if state.Action = "cancel" && state.Phase < 4
+        {
+            ; Verify fallback when a native value changes without a GUI
+            ; callback, then real native master-checkbox clicks both ways.
+            if state.Phase = 0
+            {
+                CheckExtensionReviewVisibleCopy(panel, state.ExpectedFiles)
+                review.All.Value := 0
+                state.Phase := 1
+                return
+            }
+            expectedCount := Mod(state.Phase, 2) ? 0 : state.ExpectedFiles
+            if ExtensionEvidenceSelectedCount(review.Review.Files, review.Selected) != expectedCount
+                return
+            if !ExtensionReviewSelectionMatches(review)
+                || review.Resolve.Enabled != (expectedCount > 0)
+                || review.Resolve.Text != ExtensionReviewActionCaption(expectedCount, "Install")
+                || !!review.All.Value != (expectedCount > 0)
+                || !InStr(review.Count.Text, expectedCount " to fix")
+                throw Error("Native Select All did not synchronize the conflict action.")
+            for index, row in review.Rows
+                if review.List.GetText(index, 3) != (row.Group = "" ? "Review only" : expectedCount ? "Will fix" : "Leave as is")
+                    throw Error("Native Select All did not synchronize row status.")
+            ; BM_CLICK uses the actual checkbox control's click path.
+            if !DllCall("PostMessageW", "Ptr", review.All.Hwnd, "UInt", 0x00F5, "Ptr", 0, "Ptr", 0, "Int")
+                throw Error("Could not post native Select All click.")
+            state.Phase += 1
+            return
+        }
+        if state.Action = "cancel" && state.Phase = 4
+        {
+            if ExtensionEvidenceSelectedCount(review.Review.Files, review.Selected) != state.ExpectedFiles
+                return
+            if !ExtensionReviewSelectionMatches(review) || !review.Resolve.Enabled
+                || review.Resolve.Text != ExtensionReviewActionCaption(state.ExpectedFiles, "Install")
+                || !review.All.Value
+                throw Error("Native Select All did not restore the selected action.")
+            state.Phase := 5
         }
         if face.Control.Text != state.Caption
             continue
