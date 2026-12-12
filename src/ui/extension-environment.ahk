@@ -1490,7 +1490,38 @@ ExtensionReviewSelectionMatches(state)
     return true
 }
 
+; Native ListView notifications may be interrupted by a close action.
+; Keep the controls alive until every active review callback has returned.
+ExtensionReviewRun(state, callback, args*)
+{
+    previousCritical := A_IsCritical
+    Critical("On")
+    try
+    {
+        if state.Closed
+            return
+        state.CallbackDepth += 1
+        try return callback.Call(state, args*)
+        finally
+        {
+            state.CallbackDepth -= 1
+            if !state.CallbackDepth && state.PendingClose != "" && !state.Closed
+            {
+                action := state.PendingClose
+                state.PendingClose := ""
+                SetTimer(ExtensionReviewClose.Bind(state, action), -1)
+            }
+        }
+    }
+    finally Critical(previousCritical)
+}
+
 ExtensionReviewRefresh(state)
+{
+    return ExtensionReviewRun(state, ExtensionReviewRefreshCore)
+}
+
+ExtensionReviewRefreshCore(state)
 {
     if state.Closed
         return
@@ -1522,6 +1553,11 @@ ExtensionReviewRefresh(state)
 
 ExtensionReviewCheckRow(state, control, row, checked)
 {
+    return ExtensionReviewRun(state, ExtensionReviewCheckRowCore, control, row, checked)
+}
+
+ExtensionReviewCheckRowCore(state, control, row, checked)
+{
     if state.Closed || state.Syncing || row < 1 || row > state.Rows.Length
         return
     id := state.Rows[row].Group
@@ -1540,6 +1576,11 @@ ExtensionReviewCheckRow(state, control, row, checked)
 
 ExtensionReviewToggleAll(state, control, *)
 {
+    return ExtensionReviewRun(state, ExtensionReviewToggleAllCore, control)
+}
+
+ExtensionReviewToggleAllCore(state, control)
+{
     if state.Closed || state.Syncing
         return
     state.Selected.Clear()
@@ -1551,6 +1592,11 @@ ExtensionReviewToggleAll(state, control, *)
 }
 
 ExtensionReviewSelectRow(state, *)
+{
+    return ExtensionReviewRun(state, ExtensionReviewSelectRowCore)
+}
+
+ExtensionReviewSelectRowCore(state)
 {
     if state.Closed
         return
@@ -1567,6 +1613,11 @@ ExtensionReviewSelectRow(state, *)
 
 ExtensionReviewCopyPath(state, *)
 {
+    return ExtensionReviewRun(state, ExtensionReviewCopyPathCore)
+}
+
+ExtensionReviewCopyPathCore(state)
+{
     if state.Closed
         return
     index := state.List.GetNext()
@@ -1576,22 +1627,44 @@ ExtensionReviewCopyPath(state, *)
 
 ExtensionReviewClose(state, action, *)
 {
-    if state.Closed
-        return
-    if action = "resolve"
+    previousCritical := A_IsCritical
+    Critical("On")
+    try
     {
-        if ExtensionEvidenceSelectedCount(state.Review.Files, state.Selected) = 0
+        if state.Closed || state.Closing
             return
-        if !ExtensionReviewSelectionMatches(state)
+        ; Critical buffers ordinary GUI events and timers, but native message
+        ; callbacks can still interrupt. Never destroy controls in a callback
+        ; that another active review callback is still using.
+        if state.CallbackDepth
         {
-            ExtensionReviewRefresh(state)
+            if state.PendingClose = "" || action = "cancel"
+                state.PendingClose := action
             return
         }
+        state.Closing := true
+        try
+        {
+            if action = "resolve"
+            {
+                if ExtensionEvidenceSelectedCount(state.Review.Files, state.Selected) = 0
+                    return
+                if !ExtensionReviewSelectionMatches(state)
+                {
+                    ExtensionReviewRefresh(state)
+                    return
+                }
+            }
+            state.Value := action = "cancel" ? 0 : {Action: action, Selected: state.Selected.Clone()}
+            state.Closed := true
+            state.PendingClose := ""
+            CloseGoldNativePrompt(state.Panel)
+        }
+        finally state.Closing := false
     }
-    state.Value := action = "cancel" ? 0 : {Action: action, Selected: state.Selected.Clone()}
-    state.Closed := true
-    CloseGoldNativePrompt(state.Panel)
+    finally Critical(previousCritical)
 }
+
 
 ExtensionReviewAddAction(panel, y, width, caption, description, action, alternatives := unset)
 {
@@ -1618,7 +1691,8 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
     owner := IsObject(CharacterPage) && DllCall("IsWindowVisible", "Ptr", CharacterPage.Hwnd)
         ? CharacterPage.Hwnd : LauncherGui.Hwnd
     state := {Owner: owner, OwnerDisabled: false, Panel: 0, Closed: false,
-        Value: 0, Review: review, Verb: verb, Rows: [], Selected: ExtensionEvidenceMap(), Syncing: true}
+        Value: 0, Review: review, Verb: verb, Rows: [], Selected: ExtensionEvidenceMap(), Syncing: true,
+        CallbackDepth: 0, PendingClose: "", Closing: false}
     try
     {
         width := 740, contentWidth := width - 56
@@ -1760,6 +1834,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         if IsObject(panel) && !state.Closed
         {
             state.Closed := true
+            state.PendingClose := ""
             try CloseGoldNativePrompt(panel)
         }
         if state.OwnerDisabled && DllCall("IsWindow", "Ptr", owner)

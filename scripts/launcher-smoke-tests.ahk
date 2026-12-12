@@ -9041,7 +9041,7 @@ CheckExtensionReviewInputDispatch()
         owner.Show("w340 h120")
         OnMessage(0x0202, ReleaseButton)
         OnMessage(0x0100, HandleThemedButtonKey)
-        for index, action in ["accept", "resolve", "cancel", "partial", "many"]
+        for index, action in ["accept", "resolve", "cancel", "partial", "many", "deferred-cancel"]
         {
             LauncherScale := index = 2 ? 50 : index = 4 ? 70 : 100
             AccessibilityTextSize := index = 1 ? "Normal" : index = 2 ? "Large" : "Extra Large"
@@ -9058,7 +9058,7 @@ CheckExtensionReviewInputDispatch()
             }
             FileAppend(fixtureSource, path, "UTF-8-RAW")
             state := {Done: false, Result: "", Failure: 0, Sent: false, Started: A_TickCount,
-                Action: action, Phase: 0, ExpectedFiles: action = "many" ? 12 : 2,
+                Action: action, Phase: 0, Review: 0, ExpectedFiles: action = "many" ? 12 : 2,
                 Caption: action = "accept" ? "Accept All Conflicts and Install"
                     : action = "resolve" ? "Resolve 2 Conflicts and Install"
                     : action = "partial" ? "Resolve 1 Conflict and Install" : "Cancel Installation",
@@ -9080,6 +9080,15 @@ CheckExtensionReviewInputDispatch()
                 expected := action = "accept" || action = "partial" ? "accepted" : action = "resolve" ? "resolved" : false
                 if !state.Sent || state.Result != expected
                     throw Error("Extension review choice did not return the expected result.")
+                if !IsObject(state.Review) || !state.Review.Closed || state.Review.CallbackDepth
+                    throw Error("Review callbacks did not finish before disposal.")
+                ; Exercise late notifications with the actual disposed review state.
+                ExtensionReviewRefresh(state.Review)
+                ExtensionReviewCheckRow(state.Review, 0, 1, true)
+                ExtensionReviewToggleAll(state.Review, 0)
+                ExtensionReviewSelectRow(state.Review)
+                ExtensionReviewCopyPath(state.Review)
+                ExtensionReviewClose(state.Review, "accept")
                 if !DllCall("IsWindowEnabled", "Ptr", owner.Hwnd)
                     || WinExist("tes3np - Extension Conflict Detected ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
                     throw Error("Extension review did not release its modal owner.")
@@ -9106,6 +9115,7 @@ CheckExtensionReviewInputDispatch()
         }
         FileAppend("PASS: extension review long paths, full text and action geometry fit at Normal, Large and Extra Large text." Chr(10), "*")
         FileAppend("PASS: extension review accept, resolve, partial acceptance and cancel return through real mouse/key dispatch." Chr(10), "*")
+        FileAppend("PASS: extension review defers close during active callbacks and ignores disposed notifications." Chr(10), "*")
     }
     finally
     {
@@ -9146,6 +9156,16 @@ PollExtensionReviewInputFixture(state)
             continue
         panel := face.Gui
         review := panel.ExtensionReviewState
+        if !IsObject(review) || review.Closed || review.CallbackDepth
+            continue
+        state.Review := review
+        if state.Action = "deferred-cancel"
+        {
+            CheckExtensionReviewVisibleCopy(panel, state.ExpectedFiles)
+            ExtensionReviewRun(review, CheckExtensionReviewDeferredClose)
+            state.Sent := true
+            return
+        }
         if state.Action = "partial"
         {
             if state.Phase = 0 && review.Review.Files.Length = 2
@@ -9195,6 +9215,19 @@ PollExtensionReviewInputFixture(state)
     }
 }
 
+
+; Simulate a close arriving synchronously inside an active native callback.
+CheckExtensionReviewDeferredClose(state)
+{
+    hwnd := state.Resolve.Hwnd
+    ExtensionReviewClose(state, "cancel")
+    if state.Closed || state.PendingClose != "cancel"
+        || !DllCall("IsWindow", "Ptr", hwnd)
+        throw Error("Review destroyed controls during an active callback.")
+    ExtensionReviewRefresh(state)
+    if !state.Resolve.Enabled || !DllCall("IsWindow", "Ptr", hwnd)
+        throw Error("Deferred close interrupted selection refresh.")
+}
 
 ; Validate the visible, scaled production dialog, not its unscaled draft.
 CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
