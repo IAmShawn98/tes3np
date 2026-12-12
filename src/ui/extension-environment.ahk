@@ -1683,7 +1683,8 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
             state.List.Add("", row.Name, row.Peer, row.Group = "" ? "Review only" : row.Resolution, row.Path)
         }
         y += 176
-        state.All := panel.Add("CheckBox", "x28 y" y " w150 h30 cEDE1C9 BackgroundTrans", "Select All")
+        ; Native checkboxes do not support transparent backgrounds.
+        state.All := panel.Add("CheckBox", "x28 y" y " w150 h30 cEDE1C9 Background171008", "Select All")
         state.Count := AddGoldPromptText(panel, "x188 y" y " w" (contentWidth - 160) " h30 Right BackgroundTrans +Wrap", "")
         countSample := "256 selected | 256 file conflicts remaining" Chr(10) "999 other finding(s) require review"
         countHeight := Max(30, MeasureAccessibleWrappedText(state.Count, countSample, contentWidth - 168) + 8)

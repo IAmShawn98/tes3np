@@ -9055,7 +9055,7 @@ CheckExtensionReviewInputDispatch()
                 ExtensionWriteText(peer "\fixture.ahk", fixtureSource, "UTF-8-RAW")
             }
             FileAppend(fixtureSource, path, "UTF-8-RAW")
-            state := {Done: false, Result: "", Sent: false, Started: A_TickCount,
+            state := {Done: false, Result: "", Failure: 0, Sent: false, Started: A_TickCount,
                 Action: action, Phase: 0, ExpectedFiles: action = "many" ? 12 : 2,
                 Caption: action = "accept" ? "Accept All Conflicts and Install"
                     : action = "resolve" ? "Resolve 2 Conflicts and Install"
@@ -9073,6 +9073,8 @@ CheckExtensionReviewInputDispatch()
                     throw Error("Could not post initiating review input.")
                 while !state.Done
                     Sleep(20)
+                if IsObject(state.Failure)
+                    throw state.Failure
                 expected := action = "accept" || action = "partial" ? "accepted" : action = "resolve" ? "resolved" : false
                 if !state.Sent || state.Result != expected
                     throw Error("Extension review choice did not return the expected result.")
@@ -9118,6 +9120,8 @@ CheckExtensionReviewInputDispatch()
 RunExtensionReviewInputFixture(folder, state, *)
 {
     try state.Result := CheckExtensionPathReview(folder, "Conflict review fixture with a deliberately long extension display name", true)
+    catch Error as err
+        state.Failure := err
     finally state.Done := true
 }
 
