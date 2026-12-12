@@ -8862,6 +8862,10 @@ CheckExtensionReviewInputDispatch()
     try
     {
         LauncherGui := owner, CharacterPage := 0
+        ; The input dispatcher must tolerate a launcher without a built viewport.
+        if ReleaseMenuScroll()
+            throw Error("Unexpected active menu drag before extension input fixture.")
+        ResetThemedPointerState()
         owner.Show("w340 h120")
         OnMessage(0x0202, ReleaseButton)
         OnMessage(0x0100, HandleThemedButtonKey)

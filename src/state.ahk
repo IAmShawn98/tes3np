@@ -25,6 +25,8 @@ global LauncherGui, DragStrip, LauncherHeading
 global ButtonFaces := Map()
 global HoverButton := 0
 global PressedButton := 0
+; Mouse release dispatch is also used before the front-page viewport exists.
+global ScrollDragging := false
 global IconHandles := []
 global HoverTimer := UpdateButtonHover
 
