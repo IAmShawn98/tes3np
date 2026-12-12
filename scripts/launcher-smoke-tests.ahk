@@ -9297,14 +9297,16 @@ CheckLauncherButtonStateRendering()
         LauncherGui := panel
         main := AddLauncherButton(447, "", (*) => actions.Count += 1)
         book := AddStyledButton(panel, 0, 0, 220, 44, "", (*) => actions.Count += 1)
-        controls.Push(main, book)
+        wide := AddStyledButton(panel, 0, 0, 480, 38, "", (*) => actions.Count += 1)
+        compact := AddStyledButton(panel, 0, 0, 55, 22, "", (*) => actions.Count += 1)
+        controls.Push(main, book, wide, compact)
         screen := DllCall("GetDC", "Ptr", 0, "Ptr")
         dc := DllCall("CreateCompatibleDC", "Ptr", screen, "Ptr")
-        bitmap := DllCall("CreateCompatibleBitmap", "Ptr", screen, "Int", 300, "Int", 100, "Ptr")
+        bitmap := DllCall("CreateCompatibleBitmap", "Ptr", screen, "Int", 600, "Int", 100, "Ptr")
         oldBitmap := DllCall("SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
         if !screen || !dc || !bitmap || !oldBitmap || oldBitmap = -1
             throw Error("Could not allocate button state test surface.")
-        for percent in [50, 100]
+        for percent in [50, 70, 100]
         {
             LauncherScale := percent
             for contrast in [false, true]
@@ -9312,48 +9314,91 @@ CheckLauncherButtonStateRendering()
                 EnhancedReadability := contrast
                 for control in controls
                 {
+                    ; Keep existing 50/100 percent production checks.
+                    ; Add narrow/wide edge coverage at the intermediate scale.
+                    extra := control = wide || control = compact
+                    if (percent = 70) != extra
+                        continue
                     face := ButtonFaces[control.Hwnd]
-                    w := Round(220 * percent / 100)
-                    h := Round((face.Book ? 44 : 48) * percent / 100)
+                    w := Round(face.BaseWidth * percent / 100)
+                    h := Round(face.BaseHeight * percent / 100)
                     control.Move(0, 0, w, h)
-                    ; Paint just the shared artwork for the backdrop invariance
-                    ; check; exercise the full production renderer below.
-                    edge := -1, normal := -1
-                    for state in ["normal", "down"]
+                    ; Independently derive the expected visible rectangle
+                    ; from the original art dimensions, not the painter helper.
+                    left := face.Book ? 0 : Round(w * 44 / 2172)
+                    right := face.Book ? w - 1 : Round(w * 2130 / 2172) - 1
+                    top := face.Book ? 0 : Round(h * 171 / 724)
+                    bottom := face.Book ? h - 1 : Round(h * 561 / 724) - 1
+                    points := []
+                    for px in [left, left + 1, (left + right) // 2, right - 1, right]
+                        for py in [top, top + 1, (top + bottom) // 2, bottom - 1, bottom]
+                            points.Push({X: px, Y: py})
+                    ; Probe every corner, the bevel, edge midpoints and the
+                    ; center against two different underlying backgrounds.
+                    ; Disabled faces must remain opaque in every pointer state.
+                    for disabled in [false, true]
                     {
-                        face.State := state
-                        for background in [0xFFBE1834, 0xFFE8D4A3]
+                        control.Enabled := !disabled
+                        normal := -1, edge := -1, disabledSamples := []
+                        for state in ["normal", "down", "hover"]
                         {
-                            if DllCall("gdiplus\GdipCreateFromHDC", "Ptr", dc, "Ptr*", &graphics)
-                                throw Error("Could not create button test graphics.")
-                            try
+                            face.State := state
+                            first := []
+                            for background in [0xFFBE1834, 0xFFE8D4A3]
                             {
-                                DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", background)
-                                PaintButtonArtwork(graphics, face, w, h, state = "down" ? 2 : 0)
+                                if DllCall("gdiplus\GdipCreateFromHDC", "Ptr", dc, "Ptr*", &graphics)
+                                    throw Error("Could not create button test graphics.")
+                                try
+                                {
+                                    DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", background)
+                                    PaintButtonArtwork(graphics, face, w, h, state = "down" ? 2 : 0)
+                                }
+                                finally
+                                {
+                                    DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
+                                    graphics := 0
+                                }
+                                samples := []
+                                for index, point in points
+                                {
+                                    pixel := DllCall("GetPixel", "Ptr", dc, "Int", point.X, "Int", point.Y, "UInt")
+                                    if pixel = 0xFFFFFFFF
+                                        throw Error("Invalid native button pixel.")
+                                    samples.Push(pixel)
+                                    if first.Length && pixel != first[index]
+                                        throw Error("Backdrop bleeds into visible button perimeter or interior.")
+                                    if disabled && disabledSamples.Length && pixel != disabledSamples[index]
+                                        throw Error("Disabled button perimeter responds to hover or press.")
+                                }
+                                center := DllCall("GetPixel", "Ptr", dc, "Int", w // 2, "Int", h // 2, "UInt")
+                                ; Compare the original control's top edge. A visible
+                                ; face pixel can intentionally change under the overlay.
+                                edgePixel := DllCall("GetPixel", "Ptr", dc, "Int", w // 2, "Int", 0, "UInt")
+                                if !first.Length
+                                {
+                                    first := samples
+                                    if state = "normal"
+                                        edge := edgePixel, normal := center
+                                    else if state = "down" && edge != edgePixel
+                                        throw Error("Button artwork edge moved on press.")
+                                }
+                                if !face.Book
+                                {
+                                    expectedBackdrop := background = 0xFFBE1834 ? 0x3418BE : 0xA3D4E8
+                                    if DllCall("GetPixel", "Ptr", dc, "Int", w // 2, "Int", 0, "UInt") != expectedBackdrop
+                                        || DllCall("GetPixel", "Ptr", dc, "Int", w // 2, "Int", h - 1, "UInt") != expectedBackdrop
+                                        throw Error("Main launcher button lost intentional exterior spacing.")
+                                }
                             }
-                            finally
-                            {
-                                DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
-                                graphics := 0
-                            }
-                            center := DllCall("GetPixel", "Ptr", dc, "Int", w // 2, "Int", h // 2, "UInt")
-                            top := DllCall("GetPixel", "Ptr", dc, "Int", w // 2, "Int", 0, "UInt")
-                            if center = 0xFFFFFFFF || top = 0xFFFFFFFF
-                                throw Error("Invalid native artwork pixel.")
-                            if background = 0xFFBE1834
-                            {
-                                first := center
-                                if state = "normal"
-                                    edge := top, normal := center
-                                else if edge != top
-                                    throw Error("Button artwork edge moved on press.")
-                            }
-                            else if first != center
-                                throw Error("Backdrop bleeds into button interior.")
+                            if disabled && state = "normal"
+                                disabledSamples := first
+                            if !disabled && state = "down" && normal = center
+                                throw Error("Pressed face lost its visual feedback.")
                         }
-                        if state = "down" && normal = center
-                            throw Error("Pressed face lost its visual feedback.")
                     }
+                    control.Enabled := true
+                    if extra
+                        continue
                     face.State := "normal"
                     PaintButtonToDC(control.Hwnd, dc)
                     enabledPixel := DllCall("GetPixel", "Ptr", dc, "Int", w // 2, "Int", h // 2, "UInt")
@@ -9382,7 +9427,7 @@ CheckLauncherButtonStateRendering()
                 }
             }
         }
-        FileAppend("PASS: fixed button artwork, opaque interior, disabled appearance and enabled restoration at 50 and 100 percent." Chr(10), "*")
+        FileAppend("PASS: fixed button artwork, opaque interior and perimeter, disabled appearance and enabled restoration at 50 and 100 percent; narrow/wide edges at 70 percent." Chr(10), "*")
     }
     finally
     {

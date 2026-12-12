@@ -934,6 +934,20 @@ RenderButtonFace(wParam, lParam, *)
     finally Critical(previousCritical)
 }
 
+GetSharedButtonArtworkBounds(face, width, height)
+{
+    ; The 2172x724 source has a 2086x390 visible face at (44,171).
+    ; Book and prompt buttons already use this crop across their full HWND.
+    ; Main launcher rows deliberately retain the original exterior spacing.
+    if face.Book
+        return {X: 0, Y: 0, W: width, H: height}
+    x := Min(width - 1, Round(width * 44 / 2172))
+    y := Min(height - 1, Round(height * 171 / 724))
+    right := Min(width, Max(x + 1, Round(width * 2130 / 2172)))
+    bottom := Min(height, Max(y + 1, Round(height * 561 / 724)))
+    return {X: x, Y: y, W: right - x, H: bottom - y}
+}
+
 PaintButtonArtwork(graphics, face, width, height, shift)
 {
     global ButtonPaint, EnhancedReadability
@@ -944,6 +958,7 @@ PaintButtonArtwork(graphics, face, width, height, shift)
     ; Only the caption moves on a press. Keep the complete artwork at the
     ; same origin so the underlying Book/parchment cannot show through a gap.
     shift := 0
+    body := GetSharedButtonArtworkBounds(face, width, height)
     innerX := face.Book ? 1 : Round(5 * scale)
     innerY := face.Book ? 1 : Round(12 * scale)
     innerW := Max(1, face.Book ? width - 2 : Round(210 * scale))
@@ -960,20 +975,30 @@ PaintButtonArtwork(graphics, face, width, height, shift)
     }
     else
     {
-        ; The face interior is opaque even when the artwork has translucent
-        ; pixels. Preserve the intentional transparent exterior margins.
+        ; The PNG has alpha across almost the entire cropped face, including
+        ; its bevel and rounded corners. Composite all of that artwork over
+        ; one opaque bronze foundation, never the sampled Book/parchment.
+        ; Keep only the main launcher row's intentional exterior spacing.
         backing := 0
         if !DllCall("gdiplus\GdipCreateSolidFill", "UInt", 0xFF382817, "Ptr*", &backing)
         {
-            DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", backing,
-                "Int", innerX, "Int", innerY, "Int", innerW, "Int", innerH)
-            DllCall("gdiplus\GdipDeleteBrush", "Ptr", backing)
+            try DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", backing,
+                "Int", body.X, "Int", body.Y, "Int", body.W, "Int", body.H)
+            finally DllCall("gdiplus\GdipDeleteBrush", "Ptr", backing)
         }
+        ; Preserve the approved interior state overlay and keep it inside
+        ; the visible face even at very small or rounded scaled dimensions.
+        innerX := Min(body.X + body.W - 1, Max(body.X, innerX))
+        innerY := Min(body.Y + body.H - 1, Max(body.Y, innerY))
+        innerW := Max(1, Min(innerW, body.X + body.W - innerX))
+        innerH := Max(1, Min(innerH, body.Y + body.H - innerY))
     }
-    if face.Book
+    if face.HasOwnProp("IsChatTab")
         DllCall("gdiplus\GdipDrawImageRectRectI", "Ptr", graphics, "Ptr", ButtonPaint.Artwork, "Int", 0, "Int", shift, "Int", width, "Int", height, "Int", 44, "Int", 171, "Int", 2086, "Int", 390, "Int", 2, "Ptr", 0, "Ptr", 0, "Ptr", 0)
     else
-        DllCall("gdiplus\GdipDrawImageRectI", "Ptr", graphics, "Ptr", ButtonPaint.Artwork, "Int", 0, "Int", shift, "Int", width, "Int", height)
+        DllCall("gdiplus\GdipDrawImageRectRectI", "Ptr", graphics, "Ptr", ButtonPaint.Artwork,
+            "Int", body.X, "Int", body.Y, "Int", body.W, "Int", body.H,
+            "Int", 44, "Int", 171, "Int", 2086, "Int", 390, "Int", 2, "Ptr", 0, "Ptr", 0, "Ptr", 0)
     overlay := disabled ? 0xE84B4842 : EnhancedReadability ? (face.State = "down" ? 0xE0100803 : face.State = "hover" ? 0xB06A4518 : 0xC0180C04) : (face.State = "down" ? 0xA02B190A : face.State = "hover" ? 0x802B190A : 0x602B190A)
     selectedMacro := !disabled && face.HasOwnProp("MacroSelected") && face.MacroSelected
     if selectedMacro
