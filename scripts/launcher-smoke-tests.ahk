@@ -8854,11 +8854,13 @@ CheckExtensionEnvironmentFixture()
 ; OnMessage handlers. Directly calling the close action would miss reentrancy.
 CheckExtensionReviewInputDispatch()
 {
-    global LauncherGui, CharacterPage, ButtonFaces
+    global LauncherGui, CharacterPage, ButtonFaces, LauncherScale, AccessibilityTextSize
     originalLauncher := LauncherGui, originalBook := CharacterPage
+    originalScale := LauncherScale, originalTextSize := AccessibilityTextSize
     root := A_Temp "\tes3np-review-input-" NewLauncherFileId()
     owner := Gui("-Caption -DPIScale", "Extension input fixture")
-    source := 'global FixtureDataDir := A_AppData "\tes3np-review-fixture"' Chr(10)
+    source := 'global FixtureDataDir := A_AppData "\tes3np-review-fixture-abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"' Chr(10)
+        . 'global FixtureLogDir := A_AppData "\tes3np-review-logs-abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"' Chr(10)
     try
     {
         LauncherGui := owner, CharacterPage := 0
@@ -8871,6 +8873,8 @@ CheckExtensionReviewInputDispatch()
         OnMessage(0x0100, HandleThemedButtonKey)
         for index, action in ["accept", "resolve", "cancel"]
         {
+            LauncherScale := index = 2 ? 50 : 100
+            AccessibilityTextSize := index = 1 ? "Normal" : index = 2 ? "Large" : "Extra Large"
             folder := root "\" index
             DirCreate(folder)
             path := folder "\fixture.ahk"
@@ -8920,13 +8924,14 @@ CheckExtensionReviewInputDispatch()
         OnMessage(0x0100, HandleThemedButtonKey, 0)
         try DestroyScaledMenu(owner)
         LauncherGui := originalLauncher, CharacterPage := originalBook
+        LauncherScale := originalScale, AccessibilityTextSize := originalTextSize
         try DeleteLauncherStagingTree(root)
     }
 }
 
 RunExtensionReviewInputFixture(folder, state, *)
 {
-    try state.Result := CheckExtensionPathReview(folder, "Fixture", true)
+    try state.Result := CheckExtensionPathReview(folder, "Conflict review fixture with a deliberately long extension display name", true)
     finally state.Done := true
 }
 
@@ -8946,8 +8951,62 @@ PollExtensionReviewInputFixture(state)
         if !face.HasOwnProp("IsLabel") && DllCall("IsWindowVisible", "Ptr", handle)
             && face.Control.Text = state.Caption && face.Gui.Title = "tes3np - Extension Path Review"
         {
+            try CheckExtensionReviewVisibleCopy(face.Gui)
+            catch Error as err
+            {
+                FileAppend("FAIL: extension review text layout: " err.Message Chr(10), "**")
+                ExitApp(217)
+            }
             state.Sent := !!DllCall("PostMessageW", "Ptr", handle, "UInt", state.Message,
                 "Ptr", state.Message = 0x0100 ? 0x0D : 0, "Ptr", 0, "Int")
             break
         }
+}
+
+
+; Validate the visible, scaled production dialog, not its unscaled draft.
+CheckExtensionReviewVisibleCopy(panel)
+{
+    global ButtonFaces
+    bounds := Buffer(16, 0)
+    if !DllCall("GetClientRect", "Ptr", panel.Hwnd, "Ptr", bounds)
+        throw Error("Review client bounds unavailable.")
+    width := NumGet(bounds, 8, "Int"), height := NumGet(bounds, 12, "Int")
+    rectangles := [], bodyCount := 0, buttonCount := 0, sawLongPath := false
+    for control in panel
+    {
+        if control = panel.NativePromptBackground
+            continue
+        control.GetPos(&x, &y, &w, &h)
+        if x < 2 || y < 2 || x + w > width - 2 || y + h > height - 2
+            throw Error("Control outside the gold frame.")
+        rectangles.Push({Id: control.Hwnd, X: x, Y: y, Width: w, Height: h})
+        if control.HasOwnProp("ChoiceCopySource")
+        {
+            bodyCount += 1
+            source := control.ChoiceCopySource
+            if !(StrReplace(control.Text, Chr(10)) == StrReplace(source, Chr(10)))
+                throw Error("Warning copy was lost during wrapping.")
+            if InStr(source, "tes3np-review-fixture-")
+            {
+                sawLongPath := true
+                if (DllCall("GetWindowLongW", "Ptr", control.Hwnd, "Int", -16, "UInt") & 0x1F) != 0
+                    throw Error("Review details are not left aligned.")
+                if !InStr(control.Text, Chr(10))
+                    throw Error("Long path did not wrap.")
+            }
+            for token in StrSplit(RegExReplace(control.Text, "\s+", " "), " ")
+                if token != "" && MeasureAccessibleSingleLineText(control, token).Width > w - 2
+                    throw Error("Unbroken warning text exceeds its native control.")
+            if MeasureAccessibleWrappedText(control, control.Text, w) > h
+                throw Error("Warning text exceeds its native height.")
+        }
+        else if ButtonFaces.Has(control.Hwnd) && !ButtonFaces[control.Hwnd].HasOwnProp("IsLabel")
+            buttonCount += 1
+    }
+    if bodyCount < 5 || buttonCount != 3 || !sawLongPath
+        throw Error("Missing review text or actions.")
+    check := ValidateAccessibleControlRectangles(rectangles, width, height)
+    if check.Errors.Length
+        throw Error("Review controls overlap.")
 }

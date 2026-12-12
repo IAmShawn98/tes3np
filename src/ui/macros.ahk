@@ -1936,6 +1936,22 @@ ChooseExistingMacroSession(item, panelSpec, spec)
     return {Action: picked.Action, Id: picked.Id, Claim: picked.Action = "attach" ? claim : 0}
 }
 
+AddBoundedMacroChoiceCopy(panel, x, y, width, minimumHeight, source, centered := false)
+{
+    ; Explicit dimensions prevent native Static autosizing from widening the
+    ; entire paragraph when a path contains an unbroken filename or token.
+    label := AddGoldPromptText(panel, "x" x " y" y " w" width " h" minimumHeight
+        " BackgroundTrans +Wrap +0x80", "", centered)
+    ; Retain source copy; break oversized tokens using the current native font.
+    ; The inner measurement margin also accommodates scaled-font rounding.
+    display := PrepareAccessibleBookName(label, source, Max(1, width - 24))
+    label.Text := display
+    height := Max(minimumHeight, MeasureAccessibleWrappedText(label, display, Max(1, width - 16)) + 10)
+    label.Move(x, y, width, height)
+    label.ChoiceCopySource := source
+    return height
+}
+
 ShowNativeMacroLaunchChoices(heading, message, choices, width)
 {
     global CharacterPage, LauncherGui, ButtonFaces
@@ -1947,11 +1963,18 @@ ShowNativeMacroLaunchChoices(heading, message, choices, width)
             ? CharacterPage.Hwnd : LauncherGui.Hwnd
         panel := CreateGoldNativePrompt(owner, "tes3np - " heading, width, 400)
         contentWidth := width - 56
+        boundedCopy := heading = "Extension Path Review" || heading = "Extension Data"
         y := 22
         SetAccessibleTextFont(panel, "s17 Bold cC5A45C", LauncherThemeFont())
-        y += 34 + AddGoldPromptCopy(panel, 28, y, contentWidth, 34, heading, true) + 8
+        if boundedCopy
+            y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 34, heading, true) + 8
+        else
+            y += 34 + AddGoldPromptCopy(panel, 28, y, contentWidth, 34, heading, true) + 8
         SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
-        y += 24 + AddGoldPromptCopy(panel, 28, y, contentWidth, 24, message, true) + 16
+        if boundedCopy
+            y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 24, message) + 16
+        else
+            y += 24 + AddGoldPromptCopy(panel, 28, y, contentWidth, 24, message, true) + 16
         for choice in choices
         {
             button := AddStyledButton(panel, 28, y, contentWidth, 44, choice.Caption,
@@ -1964,7 +1987,10 @@ ShowNativeMacroLaunchChoices(heading, message, choices, width)
             if choice.Description != ""
             {
                 SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-                y += 20 + AddGoldPromptCopy(panel, 28, y, contentWidth, 20, choice.Description, true)
+                if boundedCopy
+                    y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 20, choice.Description, true)
+                else
+                    y += 20 + AddGoldPromptCopy(panel, 28, y, contentWidth, 20, choice.Description, true)
             }
             y += 12
         }
