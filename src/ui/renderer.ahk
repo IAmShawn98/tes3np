@@ -1008,21 +1008,26 @@ PaintButtonArtwork(graphics, face, width, height, shift)
     DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", brush,
         "Int", innerX, "Int", innerY, "Int", innerW, "Int", innerH)
     DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
+    ; Keep state outlines on the same visible face as the artwork.
+    ; The main launcher control includes intentional exterior spacing.
+    outline := face.HasOwnProp("IsChatTab") ? {X: 0, Y: 0, W: width, H: height} : body
     if selectedMacro
     {
         selectionPen := 0
         DllCall("gdiplus\GdipCreatePen1", "UInt", 0xFFE6C17B,
             "Float", 1.4, "Int", 2, "Ptr*", &selectionPen)
         DllCall("gdiplus\GdipDrawRectangleI", "Ptr", graphics,
-            "Ptr", selectionPen, "Int", 1, "Int", 1 + shift,
-            "Int", width - 3, "Int", height - 4)
+            "Ptr", selectionPen, "Int", outline.X + 1, "Int", outline.Y + 1,
+            "Int", Max(1, outline.W - 3), "Int", Max(1, outline.H - 4))
         DllCall("gdiplus\GdipDeletePen", "Ptr", selectionPen)
     }
     if !disabled && EnhancedReadability && face.State = "hover"
     {
         pen := 0
         DllCall("gdiplus\GdipCreatePen1", "UInt", 0xFFE9C875, "Float", 2.0, "Int", 2, "Ptr*", &pen)
-        DllCall("gdiplus\GdipDrawRectangleI", "Ptr", graphics, "Ptr", pen, "Int", 1, "Int", 1 + shift, "Int", width - 3, "Int", height - 4)
+        DllCall("gdiplus\GdipDrawRectangleI", "Ptr", graphics, "Ptr", pen,
+            "Int", outline.X + 1, "Int", outline.Y + 1,
+            "Int", Max(1, outline.W - 3), "Int", Max(1, outline.H - 4))
         DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
     }
 }

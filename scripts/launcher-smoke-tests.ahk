@@ -9366,7 +9366,8 @@ CheckLauncherButtonStateRendering()
                                         throw Error("Invalid native button pixel.")
                                     samples.Push(pixel)
                                     if first.Length && pixel != first[index]
-                                        throw Error("Backdrop bleeds into visible button perimeter or interior.")
+                                        throw Error(Format("Backdrop bleeds into visible button perimeter or interior: scale={} contrast={} disabled={} state={} point=({}, {}) expected={:06X} actual={:06X}.",
+                                            percent, contrast, disabled, state, point.X, point.Y, first[index], pixel))
                                     if disabled && disabledSamples.Length && pixel != disabledSamples[index]
                                         throw Error("Disabled button perimeter responds to hover or press.")
                                 }
@@ -9385,9 +9386,16 @@ CheckLauncherButtonStateRendering()
                                 if !face.Book
                                 {
                                     expectedBackdrop := background = 0xFFBE1834 ? 0x3418BE : 0xA3D4E8
-                                    if DllCall("GetPixel", "Ptr", dc, "Int", w // 2, "Int", 0, "UInt") != expectedBackdrop
-                                        || DllCall("GetPixel", "Ptr", dc, "Int", w // 2, "Int", h - 1, "UInt") != expectedBackdrop
-                                        throw Error("Main launcher button lost intentional exterior spacing.")
+                                    ; The outline must stay within the artwork on all four sides,
+                                    ; including the enhanced-readability hover state.
+                                    for margin in [{X: w // 2, Y: 0}, {X: w // 2, Y: h - 1},
+                                        {X: 0, Y: h // 2}, {X: w - 1, Y: h // 2}]
+                                    {
+                                        actualBackdrop := DllCall("GetPixel", "Ptr", dc, "Int", margin.X, "Int", margin.Y, "UInt")
+                                        if actualBackdrop != expectedBackdrop
+                                            throw Error(Format("Main launcher button lost intentional exterior spacing: scale={} contrast={} disabled={} state={} point=({}, {}) expected={:06X} actual={:06X}.",
+                                                percent, contrast, disabled, state, margin.X, margin.Y, expectedBackdrop, actualBackdrop))
+                                    }
                                 }
                             }
                             if disabled && state = "normal"
