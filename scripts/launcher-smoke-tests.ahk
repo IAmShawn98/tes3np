@@ -8916,6 +8916,7 @@ CheckExtensionReviewInputDispatch()
                 DestroyBookControl(button)
             }
         }
+        FileAppend("PASS: extension review long paths, full text and action geometry fit at Normal, Large and Extra Large text." Chr(10), "*")
         FileAppend("PASS: extension review accept, resolve and cancel return through real mouse/key dispatch." Chr(10), "*")
     }
     finally
@@ -8985,14 +8986,14 @@ CheckExtensionReviewVisibleCopy(panel)
         {
             bodyCount += 1
             source := control.ChoiceCopySource
-            if !(StrReplace(control.Text, Chr(10)) == StrReplace(source, Chr(10)))
+            if !(RegExReplace(control.Text, "[\r\n]") == RegExReplace(source, "[\r\n]"))
                 throw Error("Warning copy was lost during wrapping.")
-            if InStr(source, "tes3np-review-fixture-")
+            if RegExMatch(source, "i)\S*tes3np-review-fixture-\S+", &longPath)
             {
                 sawLongPath := true
                 if (DllCall("GetWindowLongW", "Ptr", control.Hwnd, "Int", -16, "UInt") & 0x1F) != 0
                     throw Error("Review details are not left aligned.")
-                if !InStr(control.Text, Chr(10))
+                if InStr(control.Text, longPath[0])
                     throw Error("Long path did not wrap.")
             }
             for token in StrSplit(RegExReplace(control.Text, "\s+", " "), " ")
@@ -9002,7 +9003,11 @@ CheckExtensionReviewVisibleCopy(panel)
                 throw Error("Warning text exceeds its native height.")
         }
         else if ButtonFaces.Has(control.Hwnd) && !ButtonFaces[control.Hwnd].HasOwnProp("IsLabel")
+        {
             buttonCount += 1
+            if MeasureAccessibleWrappedText(control, control.Text, Max(1, w - 8)) > h
+                throw Error("Review action caption exceeds its native height.")
+        }
     }
     if bodyCount < 5 || buttonCount != 3 || !sawLongPath
         throw Error("Missing review text or actions.")
