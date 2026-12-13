@@ -3508,6 +3508,9 @@ expect(
     and 'Native conflict checkbox or text column is misaligned.' in launcher_smoke_tests
     and 'Native conflict checkbox lost its accessible filename.' in launcher_smoke_tests
     and 'Native conflict checkbox could not use the aligned label.' in launcher_smoke_tests
+    and 'Conflict filename does not fit its measured title lane.' in launcher_smoke_tests
+    and 'Compact Copy Path consumes too much of the normal-text row.' in launcher_smoke_tests
+    and 'Incoming list lost its inset gold rim.' in launcher_smoke_tests
     and 'Installed group rendering lost the exact matching file.' in launcher_smoke_tests
     and 'Affected extensions popup lost a peer or its owner lock.' in launcher_smoke_tests
     and '+0x100 Hidden Background000000' in macro_menu_ui

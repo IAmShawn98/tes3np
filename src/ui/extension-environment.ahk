@@ -2342,11 +2342,11 @@ ExtensionReviewPollBars(state)
             }
 }
 
-ExtensionReviewFrame(panel, x, y, width, height, color)
+ExtensionReviewFrame(panel, x, y, width, height, color, rim := 1)
 {
     frame := panel.Add("Text", "x" x " y" y " w" width " h" height " Background" color)
     frame.ExtensionReviewDecoration := true
-    surface := panel.Add("Text", "x" (x + 1) " y" (y + 1) " w" (width - 2) " h" (height - 2) " Background1C140B")
+    surface := panel.Add("Text", "x" (x + rim) " y" (y + rim) " w" (width - 2 * rim) " h" (height - 2 * rim) " Background1C140B")
     surface.ExtensionReviewDecoration := true
     return {Frame: frame, Surface: surface}
 }
@@ -2380,7 +2380,7 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
     }
     rowsTop := y
     if files
-        view.ListFrame := ExtensionReviewFrame(panel, x + 6, rowsTop - 1, width - 32, 100, "C5A45C")
+        view.ListFrame := ExtensionReviewFrame(panel, x + 6, rowsTop - 2, width - 32, 100, "C5A45C", 2)
     showConcernCopy := false
     if !files
         Loop length
@@ -2392,8 +2392,8 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
         ; Shared list outline and thin row separators, not individual bordered cards.
         rowFrame := ExtensionReviewFrame(panel, x + 8, y, width - 36, 100, "1C140B")
         card.Frame := rowFrame.Frame, card.Surface := rowFrame.Surface
-        left := x + 16, top := y + (files ? 4 : 8)
-        copyWidth := files ? 118 : 186
+        left := x + 16, top := y + (files ? 3 : 8)
+        copyWidth := files ? 96 : 186
         headingWidth := inner - copyWidth - 12
         SetAccessibleTextFont(panel, files ? "s11 Norm cEDE1C9" : "s11 Bold cE5C477", LauncherThemeFont())
         card.Check := panel.Add("CheckBox", "x" left " y" top " w" headingWidth " h30 cEDE1C9 Background1C140B", "")
@@ -2411,19 +2411,24 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
             catch
                 card.SeparateCheck := false
             if card.SeparateCheck
+            {
+                SetAccessibleTextFont(card.Title, "s12 Bold cEDE1C9", LauncherThemeFont())
                 card.Title.OnEvent("Click", ExtensionReviewFileTitleClick.Bind(state, card))
+            }
         }
-        headingHeight := files ? Max(22, MeasureAccessibleSingleLineText(card.Check, "File name").Height + 5)
+        headingHeight := files ? Max(22, MeasureAccessibleSingleLineText(card.SeparateCheck ? card.Title : card.Check, "File name").Height + 3)
             : Max(30, MeasureAccessibleSingleLineText(card.Check, "File name").Height + 10)
         if files
         {
             copy := ExtensionReviewCardButton(panel, left + inner - copyWidth, top, copyWidth, "Copy Path",
                 ExtensionReviewCopyPath.Bind(state, card), true, true)
             card.Copy := copy.Control
-            ; Size from the actual native button font, including larger text modes.
+            ; A compact secondary action leaves the path lane more reading room.
+            ; Measure the shared accessible font before reserving the column.
+            SetAccessibleTextFont(card.Copy, "s9 Bold", LauncherThemeFont())
             copyWidth := Min(inner - 144, Max(copyWidth,
-                MeasureAccessibleSingleLineText(card.Copy, "Copy Path").Width + 24))
-            copy.Height := Max(36, MeasureAccessibleWrappedText(card.Copy, "Copy Path", copyWidth - 16) + 14)
+                MeasureAccessibleSingleLineText(card.Copy, "Copy Path").Width + 18))
+            copy.Height := Max(38, MeasureAccessibleWrappedText(card.Copy, "Copy Path", copyWidth - 14) + 14)
             headingWidth := inner - copyWidth - 12
         }
         else
@@ -2448,7 +2453,7 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
             ; or read-only explanation gets its own measured space.
             lineHeight := MeasureAccessibleSingleLineText(card.Body, "File location:").Height
             labelHeight := MeasureAccessibleWrappedText(card.Body, "File location:", bodyWidth - 16)
-            bodyHeight := Max(38, labelHeight + lineHeight + 12)
+            bodyHeight := Max(36, labelHeight + lineHeight + 10)
             Loop length
             {
                 note := ExtensionReviewFileNote(state.Rows[base + A_Index])
@@ -2457,7 +2462,7 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
                         + MeasureAccessibleWrappedText(card.Body, note, bodyWidth - 16) + 18)
             }
             card.Body.Move(, , , bodyHeight)
-            bottom := Max(top + bodyHeight + 4, y + copy.Height + 10)
+            bottom := Max(top + bodyHeight + 3, y + copy.Height + 10)
             MoveStyledButton(card.Copy, left + inner - copyWidth,
                 y + Floor((bottom - y - copy.Height) / 2), copyWidth, copy.Height)
             if card.SeparateCheck
@@ -2505,7 +2510,7 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
     view.RowsTop := rowsTop, view.RowsHeight := y - rowsTop - (files ? 2 : 4)
     if files
     {
-        view.ListFrame.Frame.Move(, , , view.RowsHeight + 2)
+        view.ListFrame.Frame.Move(, , , view.RowsHeight + 4)
         view.ListFrame.Surface.Move(, , , view.RowsHeight)
     }
     ExtensionReviewAddBar(state, view, view.Cards[1].Frame, x + width - 25, rowsTop, view.RowsHeight)

@@ -9748,7 +9748,7 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
         ; pixel for independent rounding of the native child bounds.
         cardScale := fw / (card.Index <= expectedFiles ? Floor((panel.NativePromptWidth - 56 - 24) / 2) - 36 : panel.NativePromptWidth - 56 - 36)
         minInset := Max(0, Floor(8 * cardScale) - 1)
-        minBody := card.Index <= expectedFiles ? 38 : 132
+        minBody := card.Index <= expectedFiles ? 36 : 132
         if bx - fx < minInset || fx + fw - bx - bw < minInset
             || by - hy - hh + 1 < Floor((card.Index <= expectedFiles ? 1 : 3) * cardScale)
             || bh + 1 < Floor(minBody * cardScale)
@@ -9760,10 +9760,13 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
             if ExtensionReviewSeparateCheck(card)
             {
                 card.Check.GetPos(&checkX, &checkY, &checkW, &checkH)
-                card.Title.GetPos(&titleX, , &titleW)
+                card.Title.GetPos(&titleX, , &titleW, &titleH)
                 if Abs((checkY + checkH / 2) - (fy + fh / 2)) > 2
                     || titleX != bx || checkX + checkW > titleX
                     throw Error("Native conflict checkbox or text column is misaligned.")
+                titleExtent := MeasureAccessibleSingleLineText(card.Title, card.Title.Text)
+                if titleExtent.Width > titleW || titleExtent.Height > titleH
+                    throw Error("Conflict filename does not fit its measured title lane.")
                 iid := Buffer(16, 0), accPtr := 0
                 if DllCall("ole32\CLSIDFromString", "WStr", "{618736E0-3C3D-11CF-810C-00AA00389B71}", "Ptr", iid, "Int") != 0
                     || DllCall("oleacc\AccessibleObjectFromWindow", "Ptr", card.Check.Hwnd, "UInt", 0xFFFFFFFC,
@@ -9778,6 +9781,8 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
             if copyX < bx + bw || Abs((copyY + copyH / 2) - (fy + fh / 2)) > 2
                 || MeasureAccessibleSingleLineText(card.Copy, "Copy Path").Width + Floor(8 * cardScale) > copyW
                 throw Error("Compact Copy Path alignment or caption padding is incorrect.")
+            if AccessibilityTextSize = "Normal" && copyW > Round(fw * 0.28) + 2
+                throw Error("Compact Copy Path consumes too much of the normal-text row.")
         }
         controls := [card.Check, card.Title, card.Body, card.Copy, card.Status]
         if card.HasOwnProp("Details")
@@ -9832,6 +9837,12 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
     view := state.Views[1]
     if !IsObject(view.ListFrame)
         throw Error("Incoming rows lost their shared list outline.")
+    view.ListFrame.Frame.GetPos(&listX, &listY, &listW, &listH)
+    view.ListFrame.Surface.GetPos(&surfaceX, &surfaceY, &surfaceW, &surfaceH)
+    rim := Floor(2 * panel.OwnedContentScale)
+    if Min(surfaceX - listX, surfaceY - listY, listX + listW - surfaceX - surfaceW,
+        listY + listH - surfaceY - surfaceH) < Max(0, rim - 1, rim >= 1 ? 1 : 0)
+        throw Error("Incoming list lost its inset gold rim.")
     for slot, card in view.Cards
         if card.HasOwnProp("Separator") != (slot < view.Cards.Length)
             throw Error("Incoming list separator count is incorrect.")
