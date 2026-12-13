@@ -1314,6 +1314,7 @@ ChooseOriginalCharacterPortrait(control, replaceOC := false)
     ; File picker cancellation or rejection leaves the previous selection
     ; and any previously saved picture untouched.
     oldChoice := EditorPreviousSpeciesChoice
+    control.Gui.Opt("+OwnDialogs")
     source := FileSelect(1, , "Choose an original character portrait",
         "Images (*.png; *.jpg; *.jpeg; *.bmp)")
     if source = ""

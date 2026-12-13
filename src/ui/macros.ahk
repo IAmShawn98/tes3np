@@ -1197,9 +1197,10 @@ RefreshMacroButtons(*)
 
 ImportMacroPackage(*)
 {
-    global MacroImport, MacroImportButton, MacroStatus, MacroRoot
+    global MacroImport, MacroImportButton, MacroStatus, MacroRoot, CharacterPage
     if IsObject(MacroImport)
         return
+    CharacterPage.Opt("+OwnDialogs")
     archive := FileSelect(1, , "Upload Extension",
         "AutoHotkey scripts, ZIPs and applications (*.ahk;*.zip;*.exe)")
     if archive = "" || IsObject(MacroImport)

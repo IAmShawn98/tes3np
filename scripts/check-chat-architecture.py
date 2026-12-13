@@ -4309,9 +4309,15 @@ expect(
     and 'Themed native button lost its default pushbutton style.' in launcher_smoke_tests,
 )
 expect(
-    "Themed click recovery verifies the child under the actual pointer",
-    "MouseGetPos(, , &pointerWindow, &pointerControl, 2)" in controls
-    and "pointerWindow = ButtonFaces[pointerControl].Window" in controls,
+    "Themed click recovery requires a matched captured press and rejects orphaned releases",
+    "MouseGetPos(, , &pointerWindow, &pointerControl, 2)" in section_between(controls, '\nPressButton(', '\nReleaseButton(')
+    and "pointerWindow != ButtonFaces[pointerControl].Window" in controls
+    and 'if !PressedButton\n        return' in section_between(controls, '\nReleaseButton(', '\nActivateThemedButton(')
+    and 'captured && hwnd = handle' in controls
+    and 'Unmatched mouse release activated a themed button.' in launcher_smoke_tests
+    and 'Disabled modal owner accepted themed input.' in launcher_smoke_tests
+    and 'Matched themed mouse click did not activate exactly once.' in launcher_smoke_tests
+    and 'Capture loss allowed an orphaned release to activate.' in launcher_smoke_tests,
 )
 
 automatic_update = section_between(

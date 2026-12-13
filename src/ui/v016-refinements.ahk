@@ -1155,6 +1155,7 @@ ActivateSavedCustomClientV016(menu, *)
 
 ConfigureCustomClientV016(menu, *)
 {
+    menu.Opt("+OwnDialogs")
     source := FileSelect(1, , "Choose your custom tes3mp.exe", "Executable (*.exe)")
     if source = ""
         return
@@ -1190,6 +1191,7 @@ ConfigureCustomClientV016(menu, *)
 ChooseCustomDependencyFolderV016(menu, options, source, *)
 {
     ; Use the modern Explorer-style picker, but select a folder rather than a file.
+    options.Opt("+OwnDialogs")
     folder := FileSelect("D", , "Choose the folder with your custom EXE's extra files")
     if folder != ""
         SaveCustomClientV016(menu, options, source, folder)

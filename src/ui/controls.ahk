@@ -268,8 +268,21 @@ UpdateButtonHover()
 PressButton(wParam, lParam, msg, hwnd)
 {
     global ButtonFaces, PressedButton, HoverButton
-    if !ButtonFaces.Has(hwnd) || !DllCall("IsWindow", "Ptr", hwnd) || ButtonFaces[hwnd].HasOwnProp("IsLabel") || !ButtonFaces[hwnd].Control.Enabled
-        || ButtonFaces[hwnd].HasOwnProp("NativeDialogButton")
+    ; Recover a parent-routed press only at mouse-down, never from a release.
+    if !ButtonFaces.Has(hwnd)
+    {
+        if !hwnd || DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr") != hwnd
+            return
+        MouseGetPos(, , &pointerWindow, &pointerControl, 2)
+        if !ButtonFaces.Has(pointerControl) || pointerWindow != ButtonFaces[pointerControl].Window
+            || hwnd != pointerWindow
+            return
+        hwnd := pointerControl
+    }
+    if !DllCall("IsWindow", "Ptr", hwnd) || ButtonFaces[hwnd].HasOwnProp("IsLabel")
+        || ButtonFaces[hwnd].HasOwnProp("NativeDialogButton") || !ButtonFaces[hwnd].Control.Enabled
+        || !DllCall("IsWindowEnabled", "Ptr", ButtonFaces[hwnd].Window)
+        || !DllCall("IsWindowVisible", "Ptr", hwnd)
         return
     ; The side panel toggle stays reachable by Tab, but a mouse click should
     ; leave focus where it was so the toggle stops looking hovered on exit.
@@ -290,33 +303,10 @@ ReleaseButton(wParam, lParam, msg, hwnd)
     global ButtonFaces, PressedButton, HoverButton
     if ReleaseMenuScroll()
         return 0
-    ; Mouse capture/focus changes can deliver mouse-up to a parent HWND even
-    ; when the pointer is over a live themed button. Verify the actual child
-    ; beneath the pointer before deciding the click was lost.
+    ; A mouse-up without a recorded themed press is not an activation.
+    ; Native file dialogs and other windows can finish a click over our UI.
     if !PressedButton
-    {
-        target := hwnd
-        if !ButtonFaces.Has(target)
-        {
-            MouseGetPos(, , &pointerWindow, &pointerControl, 2)
-            if ButtonFaces.Has(pointerControl) && pointerWindow = ButtonFaces[pointerControl].Window
-                && (hwnd = pointerWindow || DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr") = pointerWindow)
-                target := pointerControl
-        }
-        if ButtonFaces.Has(target) && DllCall("IsWindow", "Ptr", target)
-        {
-            face := ButtonFaces[target]
-            if !face.HasOwnProp("IsLabel") && !face.HasOwnProp("NativeDialogButton")
-                && face.Control.Enabled && face.Control.Visible
-            {
-                HoverButton := target
-                ShowButtonFace(target)
-                ActivateThemedButton(target)
-                return 0
-            }
-        }
         return
-    }
     handle := PressedButton
     if !ButtonFaces.Has(handle) || !DllCall("IsWindow", "Ptr", handle)
     {
@@ -327,13 +317,20 @@ ReleaseButton(wParam, lParam, msg, hwnd)
         DllCall("ReleaseCapture")
         return 0
     }
-    MouseGetPos(&screenX, &screenY)
+    face := ButtonFaces[handle]
+    captured := DllCall("GetCapture", "Ptr") = handle
     rect := Buffer(16, 0)
-    DllCall("GetWindowRect", "Ptr", handle, "Ptr", rect)
-    inside := screenX >= NumGet(rect, 0, "Int") && screenX < NumGet(rect, 8, "Int")
-        && screenY >= NumGet(rect, 4, "Int") && screenY < NumGet(rect, 12, "Int")
+    ; Captured WM_LBUTTONUP coordinates are signed client coordinates.
+    x := lParam & 0xFFFF, y := (lParam >> 16) & 0xFFFF
+    x := x >= 0x8000 ? x - 0x10000 : x
+    y := y >= 0x8000 ? y - 0x10000 : y
+    inside := captured && hwnd = handle && DllCall("IsWindowEnabled", "Ptr", face.Window)
+        && DllCall("IsWindowVisible", "Ptr", handle)
+        && DllCall("GetClientRect", "Ptr", handle, "Ptr", rect)
+        && x >= 0 && x < NumGet(rect, 8, "Int") && y >= 0 && y < NumGet(rect, 12, "Int")
     PressedButton := 0
-    DllCall("ReleaseCapture")
+    if captured
+        DllCall("ReleaseCapture")
     HoverButton := inside ? handle : 0
     ShowButtonFace(handle)
     if inside
@@ -352,6 +349,7 @@ ActivateThemedButton(handle)
     }
     face := ButtonFaces[handle]
     if face.HasOwnProp("IsLabel") || face.HasOwnProp("NativeDialogButton") || !face.Control.Enabled || !face.Control.Visible
+        || !DllCall("IsWindowEnabled", "Ptr", face.Window) || !DllCall("IsWindowVisible", "Ptr", handle)
         return
     ; A blocking choice dialog cannot run inside the same non-reentrant
     ; mouse/key message monitor that must dispatch its own buttons.
@@ -375,6 +373,7 @@ DispatchDeferredThemedAction(handle, face)
             || !DllCall("IsWindow", "Ptr", handle)
             || !DllCall("IsWindowEnabled", "Ptr", face.Window)
             || !face.Control.Enabled || !face.Control.Visible
+            || !DllCall("IsWindowVisible", "Ptr", handle)
             return
         InvokeThemedButtonAction(face)
     }
@@ -434,10 +433,10 @@ HandleMouseDown(wParam, lParam, msg, hwnd)
     return PressButton(wParam, lParam, msg, hwnd)
 }
 
-HandleCaptureLost(*)
+HandleCaptureLost(wParam, lParam, msg, hwnd)
 {
     global PressedButton
-    if !PressedButton
+    if !PressedButton || hwnd != PressedButton
         return
     previous := PressedButton
     PressedButton := 0

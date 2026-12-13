@@ -9349,8 +9349,11 @@ CheckExtensionReviewInputDispatch()
             throw Error("Unexpected active menu drag before extension input fixture.")
         ResetThemedPointerState()
         owner.Show("w340 h120")
+        OnMessage(0x0201, PressButton)
         OnMessage(0x0202, ReleaseButton)
+        OnMessage(0x0215, HandleCaptureLost)
         OnMessage(0x0100, HandleThemedButtonKey)
+        CheckThemedReleaseIsolation(owner)
         for index, action in ["accept", "resolve", "cancel", "partial", "many", "deferred-cancel"]
         {
             LauncherScale := index = 2 ? 50 : index = 4 ? 70 : 100
@@ -9388,8 +9391,7 @@ CheckExtensionReviewInputDispatch()
             SetTimer(probe, 25)
             try
             {
-                if !DllCall("PostMessageW", "Ptr", button.Hwnd, "UInt", state.Message,
-                    "Ptr", state.Message = 0x0100 ? 0x0D : 0, "Ptr", 0, "Int")
+                if !PostExtensionReviewFixtureAction(button.Hwnd, state.Message)
                     throw Error("Could not post initiating review input.")
                 while !state.Done
                     Sleep(20)
@@ -9440,13 +9442,72 @@ CheckExtensionReviewInputDispatch()
     }
     finally
     {
+        OnMessage(0x0201, PressButton, 0)
         OnMessage(0x0202, ReleaseButton, 0)
+        OnMessage(0x0215, HandleCaptureLost, 0)
         OnMessage(0x0100, HandleThemedButtonKey, 0)
         try DestroyScaledMenu(owner)
         LauncherGui := originalLauncher, CharacterPage := originalBook
         LauncherScale := originalScale, AccessibilityTextSize := originalTextSize
         MacroItems := originalItems, MacroRoot := originalRoot
         try DeleteLauncherStagingTree(root)
+    }
+}
+
+PostExtensionReviewFixtureAction(handle, message)
+{
+    if message = 0x0100
+        return !!DllCall("PostMessageW", "Ptr", handle, "UInt", message, "Ptr", 0x0D, "Ptr", 0, "Int")
+    ; Dispatch a matched down/up pair to the actual native button.
+    point := 5 | (5 << 16)
+    return !!DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0201, "Ptr", 1, "Ptr", point, "Int")
+        && !!DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0202, "Ptr", 0, "Ptr", point, "Int")
+}
+
+CheckThemedReleaseIsolation(owner)
+{
+    global PressedButton
+    hits := {Count: 0}
+    button := AddStyledButton(owner, 10, 10, 300, 40, "Input isolation fixture", (*) => hits.Count += 1)
+    handle := button.Hwnd, point := 5 | (5 << 16)
+    try
+    {
+        ResetThemedPointerState()
+        ReleaseButton(0, point, 0x0202, handle)
+        if hits.Count || PressedButton
+            throw Error("Unmatched mouse release activated a themed button.")
+        DllCall("EnableWindow", "Ptr", owner.Hwnd, "Int", 0)
+        PressButton(1, point, 0x0201, handle)
+        ReleaseButton(0, point, 0x0202, handle)
+        ActivateThemedButton(handle)
+        if hits.Count || PressedButton
+            throw Error("Disabled modal owner accepted themed input.")
+        DllCall("EnableWindow", "Ptr", owner.Hwnd, "Int", 1)
+        PressButton(1, point, 0x0201, handle)
+        if PressedButton != handle || DllCall("GetCapture", "Ptr") != handle
+            throw Error("Themed press did not capture its own button.")
+        HandleCaptureLost(0, 0, 0x0215, handle)
+        DllCall("ReleaseCapture")
+        ReleaseButton(0, point, 0x0202, handle)
+        if hits.Count || PressedButton
+            throw Error("Capture loss allowed an orphaned release to activate.")
+        PressButton(1, point, 0x0201, handle)
+        ReleaseButton(0, 0xFFFF, 0x0202, handle)
+        if hits.Count || PressedButton
+            throw Error("Outside mouse release activated a themed button.")
+        PressButton(1, point, 0x0201, handle)
+        ReleaseButton(0, point, 0x0202, handle)
+        if hits.Count != 1 || PressedButton
+            throw Error("Matched themed mouse click did not activate exactly once.")
+        ReleaseButton(0, point, 0x0202, handle)
+        if hits.Count != 1
+            throw Error("Duplicate release activated a themed button.")
+    }
+    finally
+    {
+        DllCall("EnableWindow", "Ptr", owner.Hwnd, "Int", 1)
+        ResetThemedPointerState()
+        DestroyBookControl(button)
     }
 }
 
@@ -9671,8 +9732,7 @@ PollExtensionReviewInputFixture(state)
             WriteMenuSmokeProgress("FAIL: extension review text layout: " SanitizeDiagnosticText(err.Message))
             ExitApp(217)
         }
-        state.Sent := !!DllCall("PostMessageW", "Ptr", handle, "UInt", state.Message,
-            "Ptr", state.Message = 0x0100 ? 0x0D : 0, "Ptr", 0, "Int")
+        state.Sent := PostExtensionReviewFixtureAction(handle, state.Message)
         break
     }
 }
