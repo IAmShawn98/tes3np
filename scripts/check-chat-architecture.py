@@ -3561,6 +3561,24 @@ expect(
     and 'NativeListScrollVisibleProbe(state.Bar, "amendment")' in launcher_smoke_tests
     and 'NativeListScrollProbeFailure(context, reason)' in launcher_smoke_tests
 )
+extension_comparison_modal = section_between(extension_environment, "\nShowExtensionFileConflictReview(", "\nExtensionReviewRecordKey(")
+extension_amendment_modal = section_between(extension_environment, "\nShowExtensionAmendmentReview(", "\nExtensionAmendmentPlan(")
+extension_presentation_probe = section_between(launcher_smoke_tests, "\nExtensionReviewFixturePresented(", "\nCheckExtensionReviewScrollbars(")
+expect(
+    "Native extension fixture observes completed presentation before dispatch or desktop sampling",
+    in_order(affected_extensions_close, 'popup.ExtensionReviewPresented := false', 'ShowGoldNativePrompt(popup, scale)',
+             'popup.ExtensionReviewPresented := true', 'while !result.Closed')
+    and all(in_order(modal, 'panel.ExtensionReviewPresented := false', 'ShowGoldNativePrompt(panel, scale)',
+                     'panel.ExtensionReviewPresented := true', 'while !state.Closed')
+            for modal in [extension_comparison_modal, extension_amendment_modal])
+    and 'ExtensionReviewFixturePresented(state, face.Gui, "affected")' in launcher_smoke_tests
+    and 'ExtensionReviewFixturePresented(state, panel, "comparison")' in launcher_smoke_tests
+    and 'ExtensionReviewFixturePresented(testState, panel, "amendment")' in launcher_smoke_tests
+    and in_order(extension_presentation_probe, '!panel.ExtensionReviewPresented', 'return false',
+                 'ReadNativeCloakState(panel.Hwnd)', 'if cloak != 0', 'return true')
+    and 'Sleep(' not in extension_presentation_probe
+    and 'state.Started > 15000' in launcher_smoke_tests
+)
 expect(
     "List modal closes re-enable their settings owner before popup destruction without forcing focus",
     in_order(v1_close, 'DllCall("EnableWindow", "Ptr", panel.Gui.Hwnd, "Int", 1)', 'CloseGoldNativePrompt(editor.Gui)')

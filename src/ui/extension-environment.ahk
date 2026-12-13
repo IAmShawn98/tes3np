@@ -2117,7 +2117,11 @@ ExtensionReviewAffectedMenu(state, *)
             DllCall("EnableWindow", "Ptr", owner, "Int", 0)
             locked := true
         }
+        ; A test observer must not block the presentation thread before
+        ; ShowGoldNativePrompt has released its acquired compositor stages.
+        popup.ExtensionReviewPresented := false
         ShowGoldNativePrompt(popup, scale)
+        popup.ExtensionReviewPresented := true
         hwnd := popup.Hwnd
         while !result.Closed && !state.Closed && DllCall("IsWindow", "Ptr", hwnd)
         {
@@ -2130,6 +2134,8 @@ ExtensionReviewAffectedMenu(state, *)
     }
     finally
     {
+        if IsObject(popup)
+            popup.ExtensionReviewPresented := false
         if IsObject(editor)
             try ExtensionReviewDetachBars({ScrollEditor: editor})
         ; Match the native list dialog teardown: the comparison must be
@@ -2926,7 +2932,9 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         FinishLauncherRestorePresentation()
         LauncherRestoreModalDepth += 1
         restoreScope := true
+        panel.ExtensionReviewPresented := false
         ShowGoldNativePrompt(panel, scale)
+        panel.ExtensionReviewPresented := true
         ; Read the native selection on the review's own thread rather than
         ; depending on separately dispatched GUI events or timer threads.
         while !state.Closed && DllCall("IsWindow", "Ptr", hwnd)
@@ -2939,6 +2947,8 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
     }
     finally
     {
+        if IsObject(panel)
+            panel.ExtensionReviewPresented := false
         if restoreScope
             LauncherRestoreModalDepth -= 1
         if IsObject(wheel)
@@ -3413,7 +3423,9 @@ ShowExtensionAmendmentReview(name, review, selected, plan)
         }
         FinishLauncherRestorePresentation()
         LauncherRestoreModalDepth += 1, restoreScope := true
+        panel.ExtensionReviewPresented := false
         ShowGoldNativePrompt(panel, scale)
+        panel.ExtensionReviewPresented := true
         hwnd := panel.Hwnd
         while !state.Closed && DllCall("IsWindow", "Ptr", hwnd)
         {
@@ -3428,6 +3440,8 @@ ShowExtensionAmendmentReview(name, review, selected, plan)
     finally
     {
         state.Closed := true
+        if IsObject(panel)
+            panel.ExtensionReviewPresented := false
         if restoreScope
             LauncherRestoreModalDepth -= 1
         if IsObject(wheel)

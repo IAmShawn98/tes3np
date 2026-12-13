@@ -8032,7 +8032,8 @@ NativeListScrollVisibleProbe(bar, context := "")
         }
     root := DllCall("GetAncestor", "Ptr", bar.Track.Hwnd, "UInt", 2, "Ptr")
     foreground := DllCall("GetForegroundWindow", "Ptr") = root
-    return NativeListScrollProbeFailure(context, "foreground " (foreground ? 1 : 0) detail)
+    return NativeListScrollProbeFailure(context, "foreground " (foreground ? 1 : 0)
+        ", cloak " ReadNativeCloakState(root) detail)
 }
 
 NativeListScrollProbeFailure(context, reason)
@@ -9498,6 +9499,7 @@ CheckExtensionReviewInputDispatch()
             state := {Done: false, Result: "", Failure: 0, Sent: false, Started: A_TickCount,
                 Action: action, Phase: action = "many" ? -3 : 0, Review: 0, AmendmentPhase: 0,
                 CustomFolder: customFolder, Entered: false, ReviewSeen: false, AmendmentSeen: false, InitialHandle: 0,
+                PresentationWaits: Map(),
                 ExpectedFiles: action = "many" ? 12 : action = "cancel" ? 1 : 2,
                 Caption: action = "accept" ? "Ignore Conflicts and Upload"
                     : action = "resolve" ? "Amend 2 Conflicts and Upload"
@@ -9707,6 +9709,7 @@ PollExtensionReviewInputFixtureCore(state)
         WriteMenuSmokeProgress("FAIL: extension review input did not return. Review phase " state.Phase ", amendment phase " state.AmendmentPhase
             ". Entered " (state.Entered ? 1 : 0) ", review seen " (state.ReviewSeen ? 1 : 0)
             ", review visible " (visible ? 1 : 0) ", amendment seen " (state.AmendmentSeen ? 1 : 0)
+            ", presentation waits " state.PresentationWaits.Count
             ", initial pending " (pending ? 1 : 0) ", initial pressed " (PressedButton = state.InitialHandle ? 1 : 0)
             ", initial captured " (DllCall("GetCapture", "Ptr") = state.InitialHandle ? 1 : 0) ".")
         ExitApp(217)
@@ -9725,6 +9728,8 @@ PollExtensionReviewInputFixtureCore(state)
             if face.HasOwnProp("IsLabel") || !DllCall("IsWindowVisible", "Ptr", handle)
                 || face.Gui.Title != "tes3np - Affected Extensions" || face.Control.Text != "Close"
                 continue
+            if !ExtensionReviewFixturePresented(state, face.Gui, "affected")
+                return
             found := false
             for control in face.Gui
                 if control.Type = "ListBox" && DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x018B, "Ptr", 0, "Ptr", 0, "Int") = 2
@@ -9747,6 +9752,8 @@ PollExtensionReviewInputFixtureCore(state)
         review := panel.ExtensionReviewState
         if !IsObject(review) || review.Closed || review.CallbackDepth
             continue
+        if !ExtensionReviewFixturePresented(state, panel, "comparison")
+            return
         state.Review := review
         if !state.ReviewSeen
         {
@@ -9948,6 +9955,27 @@ PollExtensionReviewInputFixtureCore(state)
 }
 
 
+; Do not run a blocking desktop probe or post modal input from an observer
+; that interrupted Gui.Show/RedrawWindow before the reveal's finally ran.
+ExtensionReviewFixturePresented(testState, panel, stage)
+{
+    if !panel.HasOwnProp("ExtensionReviewPresented") || !panel.ExtensionReviewPresented
+    {
+        if !testState.PresentationWaits.Has(stage)
+        {
+            testState.PresentationWaits[stage] := true
+            WriteMenuSmokeProgress("PHASE | Extension review " testState.Action " waiting for " stage " presentation")
+        }
+        ; Return to the interrupted presentation thread; the next timer
+        ; dispatch observes the completed reveal, under the existing watchdog.
+        return false
+    }
+    cloak := ReadNativeCloakState(panel.Hwnd)
+    if cloak != 0
+        throw Error("Extension review " stage " presentation completed with native cloak state " cloak ".")
+    return true
+}
+
 CheckExtensionReviewScrollbars(review, stage)
 {
     if review.Views[1].Bar.Page.MaxOffset <= 1 || review.InstalledBar.Page.MaxOffset <= 1
@@ -9970,6 +9998,8 @@ PollExtensionAmendmentInputFixture(testState)
         panel := face.Gui
         state := panel.ExtensionAmendmentState
         if state.Closed || state.Busy
+            return true
+        if !ExtensionReviewFixturePresented(testState, panel, "amendment")
             return true
         if !testState.AmendmentSeen
         {
