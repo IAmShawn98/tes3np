@@ -1942,8 +1942,8 @@ ExtensionReviewAddAction(panel, y, width, caption, description, action, alternat
 
 ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite := false)
 {
-    global CharacterPage, LauncherGui, ButtonFaces
-    panel := 0, wheel := 0
+    global CharacterPage, LauncherGui, ButtonFaces, LauncherRestoreModalDepth
+    panel := 0, wheel := 0, restoreScope := false
     owner := IsObject(CharacterPage) && DllCall("IsWindowVisible", "Ptr", CharacterPage.Hwnd)
         ? CharacterPage.Hwnd : LauncherGui.Hwnd
     state := {Owner: owner, OwnerDisabled: false, Panel: 0, Closed: false,
@@ -2084,6 +2084,10 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         scale := Min(GetOwnedMenuScale(), GetOwnedMenuFitScale(panel.NativePromptBackdrop,
             panel.NativePromptWidth, panel.NativePromptHeight))
         ScaleOwnedMenuContent(panel, scale)
+        ; Complete any earlier restore stages before entering this modal.
+        FinishLauncherRestorePresentation()
+        LauncherRestoreModalDepth += 1
+        restoreScope := true
         ShowGoldNativePrompt(panel, scale)
         ; Read the native selection on the review's own thread rather than
         ; depending on separately dispatched GUI events or timer threads.
@@ -2096,6 +2100,8 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
     }
     finally
     {
+        if restoreScope
+            LauncherRestoreModalDepth -= 1
         if IsObject(wheel)
             OnMessage(0x020A, wheel, 0)
         if IsObject(panel) && !state.Closed

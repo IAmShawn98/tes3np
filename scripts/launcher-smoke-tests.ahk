@@ -4615,8 +4615,10 @@ CheckCharacterBookBackdropPresentation()
 
 CheckLauncherRestorePresentation()
 {
-    global LauncherGui, LauncherRestoreStages
+    global LauncherGui, LauncherRestoreStages, LauncherRestoreModalDepth
     previous := LauncherGui
+    previousDepth := LauncherRestoreModalDepth
+    modal := 0
     root := Gui("-Caption -Border", "Restore presentation smoke")
     owned := Gui("+Owner" root.Hwnd " -Caption -Border", "Visible owned page")
     dormant := Gui("+Owner" root.Hwnd " -Caption -Border", "Dormant owned page")
@@ -4679,9 +4681,33 @@ CheckLauncherRestorePresentation()
                 throw Error("Restore presentation released an independent cloak.")
         }
         finally SetPageCompositorCloak(owned, false)
+        ; A live nested modal has already been painted. Exercise native
+        ; minimize/restore and both restore notification entry points without
+        ; depending on a deferred timer to make the dialog visible again.
+        modal := CreateGoldNativePrompt(owned.Hwnd, "Restore modal fixture", 260, 100)
+        ShowGoldNativePrompt(modal, 1.0)
+        DllCall("EnableWindow", "Ptr", owned.Hwnd, "Int", 0)
+        LauncherRestoreModalDepth += 1
+        DllCall("ShowWindow", "Ptr", root.Hwnd, "Int", 6)
+        if !DllCall("IsIconic", "Ptr", root.Hwnd)
+            throw Error("Native modal restore fixture did not minimize its root.")
+        HandleLauncherRestoreQuery(0, 0, 0x0013, root.Hwnd)
+        DllCall("ShowWindow", "Ptr", root.Hwnd, "Int", 9)
+        HandleLauncherOwnedVisibility(1, 3, 0x0018, modal.Hwnd)
+        if LauncherRestoreStages.Count || DllCall("IsIconic", "Ptr", root.Hwnd)
+            throw Error("Native modal restore acquired deferred stages or remained minimized.")
+        for hwnd in [root.Hwnd, owned.Hwnd, modal.NativePromptBackdrop.Hwnd, modal.Hwnd]
+            if !DllCall("IsWindowVisible", "Ptr", hwnd) || ReadNativeCloakState(hwnd) != 0
+                throw Error("Native modal restore left a visible window hidden or cloaked.")
+        if DllCall("IsWindowEnabled", "Ptr", owned.Hwnd)
+            throw Error("Native modal restore released the modal owner lock.")
     }
     finally
     {
+        LauncherRestoreModalDepth := previousDepth
+        if IsObject(modal)
+            try CloseGoldNativePrompt(modal)
+        DllCall("EnableWindow", "Ptr", owned.Hwnd, "Int", 1)
         FinishLauncherRestorePresentation()
         unrelated.Destroy()
         dormant.Destroy()
@@ -4690,6 +4716,7 @@ CheckLauncherRestorePresentation()
         LauncherGui := previous
     }
     FileAppend("PASS: restore group isolation and cloak ownership" Chr(10), "*")
+    FileAppend("PASS: nested native modal minimize and restore without deferred cloaks" Chr(10), "*")
 }
 
 CheckNativeDialogButtonFace(dc)
@@ -9288,6 +9315,8 @@ CheckExtensionEnvironmentFixture()
 CheckExtensionReviewInputDispatch()
 {
     global LauncherGui, CharacterPage, ButtonFaces, LauncherScale, AccessibilityTextSize, MacroItems, MacroRoot
+    global LauncherRestoreModalDepth
+    originalRestoreDepth := LauncherRestoreModalDepth
     originalLauncher := LauncherGui, originalBook := CharacterPage
     originalScale := LauncherScale, originalTextSize := AccessibilityTextSize, originalItems := MacroItems, originalRoot := MacroRoot
     root := A_Temp "\tes3np-review-input-" NewLauncherFileId()
@@ -9362,6 +9391,8 @@ CheckExtensionReviewInputDispatch()
                 ExtensionReviewCopyPath(state.Review, 0)
                 ExtensionReviewReconcile(state.Review)
                 ExtensionReviewClose(state.Review, "accept")
+                if LauncherRestoreModalDepth != originalRestoreDepth
+                    throw Error("Conflict review leaked its native restore scope.")
                 if !DllCall("IsWindowEnabled", "Ptr", owner.Hwnd)
                     || WinExist("tes3np - Extension Conflict Detected ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
                     throw Error("Extension review did not release its modal owner.")
@@ -9414,7 +9445,7 @@ RunExtensionReviewInputFixture(folder, state, *)
 
 PollExtensionReviewInputFixture(state)
 {
-    global ButtonFaces
+    global ButtonFaces, LauncherRestoreModalDepth
     if state.Done
         return
     if A_TickCount - state.Started > 15000
@@ -9434,6 +9465,8 @@ PollExtensionReviewInputFixture(state)
         if !IsObject(review) || review.Closed || review.CallbackDepth
             continue
         state.Review := review
+        if LauncherRestoreModalDepth < 1
+            throw Error("Live conflict review lacks its native restore scope.")
         if state.Action = "deferred-cancel"
         {
             CheckExtensionReviewVisibleCopy(panel, state.ExpectedFiles)

@@ -2163,6 +2163,11 @@ expect(
                  'ReleaseNativePresentation(backdrop, ownerStage)')
     and 'StageLauncherRestoreWindow(LauncherGui.Hwnd)' in window_presenter
     and 'SetTimer(FinishLauncherRestorePresentation, -1)' in window_presenter
+    and in_order(section_between(window_presenter, '\nQueueLauncherRestorePresentation(hwnd)', '\nHandleLauncherRestoreQuery('),
+                 'if LauncherRestoreModalDepth', 'StageLauncherRestoreWindow(LauncherGui.Hwnd)',
+                 'SetTimer(FinishLauncherRestorePresentation, -1)')
+    and 'Native modal restore left a visible window hidden or cloaked.' in launcher_smoke_tests
+    and 'Conflict review leaked its native restore scope.' in launcher_smoke_tests
     and 'CheckPreparedNativePromptPresentation()' in launcher_smoke_tests
     and 'CheckLauncherRestorePresentation()' in launcher_smoke_tests,
 )

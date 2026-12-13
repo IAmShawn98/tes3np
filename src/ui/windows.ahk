@@ -117,6 +117,9 @@ PresentPreparedWindow(gui, options := "", backdrop := 0, finish := 0)
 ; Windows restores owned popups automatically. Stage the actual native GUI
 ; group without showing dormant windows or changing focus.
 global LauncherRestoreStages := Map()
+; A synchronous modal owner loop must not depend on a separate restore timer
+; to reveal already-presented windows.
+global LauncherRestoreModalDepth := 0
 
 LauncherRestoreGui(hwnd)
 {
@@ -200,8 +203,10 @@ StageLauncherRestoreWindow(hwnd)
 
 QueueLauncherRestorePresentation(hwnd)
 {
-    global LauncherGui
-    if !IsObject(LauncherRestoreGui(hwnd))
+    global LauncherGui, LauncherRestoreModalDepth
+    ; Windows restores the existing native modal chain itself. Do not add
+    ; deferred application cloaks while a synchronous modal owns the thread.
+    if LauncherRestoreModalDepth || !IsObject(LauncherRestoreGui(hwnd))
         return
     StageLauncherRestoreWindow(LauncherGui.Hwnd)
     StageLauncherRestoreWindow(hwnd)
