@@ -1804,7 +1804,7 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
 {
     panel := state.Panel
     view := {RowOffset: base, Length: length, First: 1, Cards: [], Position: 0, Previous: 0, Next: 0}
-    x := 28, inner := width - 24
+    x := 28, inner := width - 36
     showActions := files
     Loop length
         if state.Rows[base + A_Index].Path != ""
@@ -1816,22 +1816,28 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
         card.Frame.ExtensionReviewDecoration := true
         card.Surface := panel.Add("Text", "x" (x + 1) " y" (y + 1) " w" (width - 2) " h98 Background241B10")
         card.Surface.ExtensionReviewDecoration := true
-        top := y + 9, left := x + 12
+        top := y + 12, left := x + 18
         SetAccessibleTextFont(panel, "s12 Bold cE5C477", LauncherThemeFont())
         card.Check := panel.Add("CheckBox", "x" left " y" top " w" inner " h32 cE5C477 Background241B10", "")
         card.Title := AddGoldPromptText(panel, "x" left " y" top " w" inner " h32 Background241B10 +0x4000", "")
         headingHeight := Max(32, MeasureAccessibleWrappedText(card.Check, "File name", inner - 32) + 12)
         card.Check.Move(, , , headingHeight)
         card.Title.Move(, , , headingHeight)
-        top += headingHeight + 4
+        top += headingHeight + 8
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
         ; The integrated read-only field preserves complete, copyable paths.
         card.Body := panel.Add("Edit", "x" left " y" top " w" inner " h90 ReadOnly Multi +VScroll -Border -E0x200 Background241B10 cEDE1C9", "")
         bodySample := files ? "Also used by: Extension" Chr(10) "These files must be fixed together." Chr(10)
             . "File location:" Chr(10) "A long file path" : "The launcher could not check every operation or file path. This is not a confirmed conflict."
-        bodyHeight := Max(files ? 90 : 54, MeasureAccessibleWrappedText(card.Body, bodySample, inner - 30) + 12)
+        bodyHeight := Max(files ? (length = 1 ? 126 : 104) : 64,
+            MeasureAccessibleWrappedText(card.Body, bodySample, inner - 36) + 16)
+        ; A single finding can use more of the available space. Long paths
+        ; remain scrollable; a bounded viewport avoids shrinking the dialog.
+        if length = 1
+            bodyHeight := Max(bodyHeight, Min(files ? 154 : 96,
+                MeasureAccessibleWrappedText(card.Body, ExtensionReviewCardText(state.Rows[base + 1]), inner - 36) + 18))
         card.Body.Move(, , , bodyHeight)
-        top += bodyHeight + 5
+        top += bodyHeight + 8
         copyWidth := Max(155, Floor(inner / 4))
         copy := ExtensionReviewCardButton(panel, left + inner - copyWidth, top, copyWidth, "Copy Path",
             ExtensionReviewCopyPath.Bind(state, card), true)
@@ -1844,12 +1850,12 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
         card.Status.Move(, , , statusHeight)
         if !showActions
             card.Status.Visible := false
-        bottom := top + (showActions ? Max(statusHeight, copy.Height) : 0) + 9
+        bottom := top + (showActions ? Max(statusHeight, copy.Height) : 0) + 12
         card.Frame.Move(, , , bottom - y)
         card.Surface.Move(, , , bottom - y - 2)
         state.Cards.Push(card)
         view.Cards.Push(card)
-        y := bottom + 7
+        y := bottom + 12
     }
     if length > view.Cards.Length
     {
@@ -1861,7 +1867,7 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
         view.Position := AddGoldPromptText(panel, "x" (x + navWidth + 8) " y" y " w" (width - 2 * navWidth - 16)
             " h" navHeight " BackgroundTrans +Wrap", "", true)
-        y += navHeight + 7
+        y += navHeight + 12
     }
     state.Views.Push(view)
     ExtensionReviewBindView(state, view)
@@ -1945,7 +1951,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         Selected: ExtensionEvidenceMap(), Syncing: true, CallbackDepth: 0, PendingClose: "", Closing: false}
     try
     {
-        width := 820, contentWidth := width - 56
+        width := 1040, contentWidth := width - 56
         panel := CreateGoldNativePrompt(owner, "tes3np - Extension Conflict Detected", width, 400)
         state.Panel := panel
         panel.ExtensionReviewState := state
@@ -1954,11 +1960,6 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
             : verb = "Run" ? "Possible Extension Conflict" : "Extension Resource Review"
         SetAccessibleTextFont(panel, "s17 Bold cC5A45C", LauncherThemeFont())
         y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 34, heading, true) + 8
-        SetAccessibleTextFont(panel, "s10 Bold cD98B81", LauncherThemeFont())
-        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 20, verb = "Install" ? "NEW EXTENSION" : verb = "Run" ? "EXTENSION TO RUN"
-                : verb = "Update" ? "EXTENSION TO UPDATE" : "EXTENSION BEING REVIEWED", true) + 2
-        SetAccessibleTextFont(panel, "s12 Bold cEF9185", LauncherThemeFont())
-        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26, name, true) + 4
         peers := ExtensionEvidenceMap()
         for item in review.Files
             for peer in item.Peers
@@ -1967,11 +1968,27 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
             peers[item.Identity] := item.Peer
         for item in review.Hotkeys
             peers[item.Identity] := item.Peer
+        ; Align the two extension roles in measured columns. A review
+        ; without an identified peer retains the centered full-width layout.
+        roleGap := 24
+        roleWidth := Floor((contentWidth - roleGap) / 2)
+        incomingWidth := peers.Count ? roleWidth : contentWidth
+        installedX := 28 + roleWidth + roleGap
+        incomingRole := verb = "Install" ? "NEW EXTENSION" : verb = "Run" ? "EXTENSION TO RUN"
+            : verb = "Update" ? "EXTENSION TO UPDATE" : "EXTENSION BEING REVIEWED"
+        SetAccessibleTextFont(panel, "s10 Bold cD98B81", LauncherThemeFont())
+        roleHeight := AddBoundedMacroChoiceCopy(panel, 28, y, incomingWidth, 20, incomingRole, true)
         if peers.Count
         {
             SetAccessibleTextFont(panel, "s10 Bold cBCA572", LauncherThemeFont())
-            y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 20,
-                "ALREADY INSTALLED", true) + 2
+            roleHeight := Max(roleHeight, AddBoundedMacroChoiceCopy(panel, installedX, y, roleWidth, 20,
+                "ALREADY INSTALLED", true))
+        }
+        y += roleHeight + 4
+        SetAccessibleTextFont(panel, "s12 Bold cEF9185", LauncherThemeFont())
+        nameHeight := AddBoundedMacroChoiceCopy(panel, 28, y, incomingWidth, 26, name, true)
+        if peers.Count
+        {
             peerName := ""
             for identity, display in peers
             {
@@ -1979,9 +1996,10 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
                 break
             }
             SetAccessibleTextFont(panel, "s12 Bold cE5C477", LauncherThemeFont())
-            y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26,
-                peers.Count = 1 ? peerName : peers.Count " extensions (see list below)", true) + 6
+            nameHeight := Max(nameHeight, AddBoundedMacroChoiceCopy(panel, installedX, y, roleWidth, 26,
+                peers.Count = 1 ? peerName : peers.Count " extensions (see list below)", true))
         }
+        y += nameHeight + 12
         SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
         warning := review.Files.Length
             ? "These extensions may change the same files. This could damage saved data."
@@ -1989,7 +2007,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
                 : "The launcher could not check every file or operation. Review the concerns below before continuing."
         if review.Files.Length
             warning .= allowRewrite ? " We recommend keeping their files separate." : " The launcher cannot fix these files automatically."
-        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 36, warning, true) + 8
+        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 36, warning, true) + 12
         state.Rows := ExtensionReviewRows(review)
         for row in state.Rows
         {
@@ -2018,7 +2036,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
                 contentWidth - allWidth - 16) + 8, MeasureAccessibleWrappedText(state.All, "Select All", allWidth - 32) + 12)
             state.All.Move(, , , countHeight)
             state.Count.Move(, , , countHeight)
-            y += countHeight + 6
+            y += countHeight + 10
             ; Reuse two file cards at most, with Previous/Next and wheel.
             y := ExtensionReviewBuildView(state, y, contentWidth, 0, review.Files.Length, 2)
         }
@@ -2027,9 +2045,10 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         {
             SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
             y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26,
-                "Additional Information (" other ")", true) + 4
+                "Additional Information (" other ")", true) + 8
             y := ExtensionReviewBuildView(state, y, contentWidth, review.Files.Length, other, 1, false)
         }
+        y += 6
         resolveCaptions := []
         for count in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
             resolveCaptions.Push(ExtensionReviewActionCaption(count, verb))
@@ -2047,7 +2066,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
             "",
             ExtensionReviewClose.Bind(state, "cancel"))
         state.Cancel := action.Button
-        panel.NativePromptHeight := action.NextY + 12
+        panel.NativePromptHeight := action.NextY + 16
         panel.NativePromptBackground.Move(, , , panel.NativePromptHeight - 4)
         ; Selection has a single synchronization path in the modal wait loop.
         ; Native controls handle their own mouse and keyboard input.

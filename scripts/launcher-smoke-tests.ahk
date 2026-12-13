@@ -9652,6 +9652,18 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
     for card in state.Cards
     {
         card.Frame.GetPos(&fx, &fy, &fw, &fh)
+        card.Body.GetPos(&bx, &by, &bw, &bh)
+        heading := card.Check.Visible ? card.Check : card.Title
+        heading.GetPos(, &hy, , &hh)
+        ; Check the actual scaled inset and reading area, allowing one
+        ; pixel for independent rounding of the native child bounds.
+        cardScale := fw / (panel.NativePromptWidth - 56)
+        minInset := Floor(16 * cardScale)
+        minBody := card.Index <= expectedFiles ? (expectedFiles = 1 ? 120 : 100) : 60
+        if bx - fx < minInset || fx + fw - bx - bw < minInset
+            || by - hy - hh + 1 < Floor(6 * cardScale)
+            || bh + 1 < Floor(minBody * cardScale)
+            throw Error("Conflict card reading area or padding is too small.")
         for control in [card.Check, card.Title, card.Body, card.Copy, card.Status]
         {
             if !control.Visible
