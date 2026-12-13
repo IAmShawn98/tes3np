@@ -9839,9 +9839,16 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
         throw Error("Incoming rows lost their shared list outline.")
     view.ListFrame.Frame.GetPos(&listX, &listY, &listW, &listH)
     view.ListFrame.Surface.GetPos(&surfaceX, &surfaceY, &surfaceW, &surfaceH)
-    rim := Floor(2 * panel.OwnedContentScale)
-    if Min(surfaceX - listX, surfaceY - listY, listX + listW - surfaceX - surfaceW,
-        listY + listH - surfaceY - surfaceH) < Max(0, rim - 1, rim >= 1 ? 1 : 0)
+    ; At the default 100 percent, the scaler returns before recording a scale.
+    listScale := panel.HasOwnProp("OwnedContentScale") ? panel.OwnedContentScale : 1.0
+    ; Position and size are rounded independently by the scaler. Check both
+    ; leading insets and total insets against their respective rounding bounds.
+    rim := 2 * listScale
+    leftRim := surfaceX - listX, topRim := surfaceY - listY
+    horizontalRim := listW - surfaceW, verticalRim := listH - surfaceH
+    if Min(leftRim, topRim) < Floor(rim) || Max(leftRim, topRim) > Ceil(rim)
+        || Min(horizontalRim, verticalRim) < Floor(2 * rim)
+        || Max(horizontalRim, verticalRim) > Ceil(2 * rim)
         throw Error("Incoming list lost its inset gold rim.")
     for slot, card in view.Cards
         if card.HasOwnProp("Separator") != (slot < view.Cards.Length)
