@@ -3512,6 +3512,13 @@ expect(
     and 'Compact Copy Path consumes too much of the normal-text row.' in launcher_smoke_tests
     and 'Incoming list lost its inset gold rim.' in launcher_smoke_tests
     and 'Installed group rendering lost the exact matching file.' in launcher_smoke_tests
+    and 'Amendment cards did not use bounded gold scrollbar recycling.' in launcher_smoke_tests
+    and 'Amendment card lost its exact destination or native radio state.' in launcher_smoke_tests
+    and 'Back from amendment review lost the original selection.' in launcher_smoke_tests
+    and 'Custom destination without a folder did not disable confirmation.' in launcher_smoke_tests
+    and 'Amendment card controls overlap or exceed their frame.' in launcher_smoke_tests
+    and 'Custom folder preview did not match the safe destination.' in launcher_smoke_tests
+    and 'Reset all did not restore automatic destinations.' in launcher_smoke_tests
     and 'Incoming file icon is missing.' in launcher_smoke_tests
     and 'Incoming file icon overlaps the filename or checkbox.' in launcher_smoke_tests
     and 'Installed file icon visibility does not match the recycled row.' in launcher_smoke_tests

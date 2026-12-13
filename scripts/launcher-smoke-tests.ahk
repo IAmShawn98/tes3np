@@ -9102,6 +9102,15 @@ CheckExtensionFileEvidenceFixture()
     if ExtensionEvidenceSelectedCount(grouped.Files, selected) != 2
         || ExtensionReviewSelectedGroups(grouped, selected).Length != 1
         return false
+    plan := ExtensionAmendmentPlan(grouped, selected)
+    rows := ExtensionAmendmentRows(grouped, selected)
+    if !IsObject(plan) || plan.Count != 1 || rows.Length != 2 || rows[1].Linked != 2 || rows[2].Id != rows[1].Id
+        return false
+    choice := plan[rows[1].Id]
+    choice.Mode := "custom", choice.Folder := "D:\Fixture"
+    if ExtensionAmendmentPreview(rows[1].Group, rows[1].Key, choice) != "D:\Fixture\test.log"
+        || ExtensionAmendmentPreview(rows[2].Group, rows[2].Key, choice) != "D:\Fixture\other.log"
+        return false
     unrelated := ExtensionEvidenceConflicts(ExtensionEvidenceScanText(groupedCode, "B.ahk", true), peers)
     if unrelated.Files.Length != 1 || unrelated.Files[1].Eligible
         return false
@@ -9144,6 +9153,9 @@ CheckExtensionSelectedTransactionFixture(root)
     originalItems := MacroItems
     peer := root "\peer-source-" NewLauncherFileId()
     stage := root "\import-20261211000000-" NewLauncherFileId()
+    customStage := root "\import-20261211000000-" NewLauncherFileId()
+    customFolder := A_Temp "\tes3np-custom-destination-" NewLauncherFileId()
+    customPeer := root "\custom-peer-" NewLauncherFileId()
     source := "#Requires AutoHotkey v2.0" Chr(13) Chr(10)
     token := "tes3np-fixture-" NewLauncherFileId()
     external := A_AppData "\" token
@@ -9207,6 +9219,53 @@ CheckExtensionSelectedTransactionFixture(root)
         if raw.Size < 3 || NumGet(raw, 0, "UChar") != 239
             || NumGet(raw, 1, "UChar") != 187 || NumGet(raw, 2, "UChar") != 191
             return false
+        ; Mixed automatic/custom plans must still validate every declaration.
+        ; The custom folder is a disposable, separate fixture, never real data.
+        DirCreate(customStage), DirCreate(customFolder), DirCreate(customPeer)
+        customFile := customStage "\fixture.ahk"
+        ExtensionWriteText(customFile, source, "UTF-8")
+        customSnapshot := MacroSourceSnapshot(customStage)
+        customReview := ExtensionReviewPaths(customStage)
+        customSelected := ExtensionEvidenceMap()
+        Loop 3
+            customSelected[ExtensionReviewGroupId(customReview.Files[A_Index].Groups[1])] := true
+        plan := ExtensionAmendmentPlan(customReview, customSelected)
+        id1 := ExtensionReviewGroupId(customReview.Files[1].Groups[1])
+        id2 := ExtensionReviewGroupId(customReview.Files[2].Groups[1])
+        plan[id1].Mode := "custom", plan[id1].Folder := customFolder
+        plan[id2].Mode := "custom", plan[id2].Folder := customFolder
+        if ExtensionAmendmentValidate(customReview, customSelected, plan) != ""
+            return false
+        originalCustomHash := SHA256File(customFile)
+        target := customFolder "\file-1.ini"
+        FileAppend("preserve", target, "UTF-8-RAW")
+        if ExtensionAmendmentValidate(customReview, customSelected, plan) = ""
+            || ExtensionApplySelectedRedirects(customStage, customReview, customSelected, customSnapshot, plan)
+            || SHA256File(customFile) != originalCustomHash || FileRead(target, "UTF-8") != "preserve"
+            || FileExist(customStage "\.tes3np-data")
+            return false
+        FileDelete(target)
+        ; A peer's known path must be rejected even if the file is absent.
+        peerSource := 'global Existing := "' target '"' Chr(10) 'FileAppend("x", Existing)'
+        ExtensionWriteText(customPeer "\fixture.ahk", peerSource, "UTF-8-RAW")
+        MacroItems.Push({Folder: customPeer, Name: "Custom target fixture", Kind: "Macro", ProcessHandle: 0})
+        collision := ExtensionReviewPaths(customStage)
+        if ExtensionAmendmentValidate(collision, customSelected, plan) = ""
+            || ExtensionApplySelectedRedirects(customStage, collision, customSelected, customSnapshot, plan)
+            || SHA256File(customFile) != originalCustomHash || FileExist(target)
+            return false
+        MacroItems.Pop()
+        if !ExtensionApplySelectedRedirects(customStage, customReview, customSelected, customSnapshot, plan)
+            return false
+        customAfter := ExtensionReviewPaths(customStage)
+        revised := FileRead(customFile, "UTF-8")
+        if customAfter.Files.Length != 9 || !DirExist(customStage "\.tes3np-data")
+            || !InStr(revised, 'global Data1 := "' customFolder '\file-1.ini"')
+            || !InStr(revised, 'global Data2 := "' customFolder '\file-2.ini"')
+            || !InStr(revised, 'global Data3 := A_ScriptDir "\.tes3np-data\redirect-')
+            || FileExist(target) || FileExist(customFolder "\file-2.ini") || SHA256File(other) != peerHash
+            || FileExist(external)
+            return false
         ; Source in the installed peer must never be eligible for mutation.
         return !ExtensionIsManualReviewStage(peer)
     }
@@ -9215,6 +9274,9 @@ CheckExtensionSelectedTransactionFixture(root)
         MacroItems := originalItems
         try DeleteLauncherStagingTree(stage)
         try DeleteLauncherStagingTree(peer)
+        try DeleteLauncherStagingTree(customStage)
+        try DeleteLauncherStagingTree(customPeer)
+        try DeleteLauncherStagingTree(customFolder)
     }
 }
 
@@ -9330,6 +9392,7 @@ CheckExtensionReviewInputDispatch()
     originalLauncher := LauncherGui, originalBook := CharacterPage
     originalScale := LauncherScale, originalTextSize := AccessibilityTextSize, originalItems := MacroItems, originalRoot := MacroRoot
     root := A_Temp "\tes3np-review-input-" NewLauncherFileId()
+    customFolder := A_Temp "\tes3np-amendment-input-" NewLauncherFileId()
     owner := Gui("-Caption -DPIScale", "Extension input fixture")
     source := 'global FixtureDataDir := A_AppData "\tes3np-review-fixture-abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"' Chr(10)
         . 'global FixtureLogDir := A_AppData "\tes3np-review-logs-abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"' Chr(10)
@@ -9338,6 +9401,7 @@ CheckExtensionReviewInputDispatch()
     try
     {
         LauncherGui := owner, CharacterPage := 0, MacroRoot := root
+        DirCreate(customFolder)
         peer := root "\peer"
         DirCreate(peer)
         FileAppend(source, peer "\fixture.ahk", "UTF-8-RAW")
@@ -9380,7 +9444,9 @@ CheckExtensionReviewInputDispatch()
             }
             FileAppend(fixtureSource, path, "UTF-8-RAW")
             state := {Done: false, Result: "", Failure: 0, Sent: false, Started: A_TickCount,
-                Action: action, Phase: action = "many" ? -3 : 0, Review: 0, ExpectedFiles: action = "many" ? 12 : action = "cancel" ? 1 : 2,
+                Action: action, Phase: action = "many" ? -3 : 0, Review: 0, AmendmentPhase: 0,
+                CustomFolder: customFolder,
+                ExpectedFiles: action = "many" ? 12 : action = "cancel" ? 1 : 2,
                 Caption: action = "accept" ? "Ignore Conflicts and Upload"
                     : action = "resolve" ? "Amend 2 Conflicts and Upload"
                     : action = "partial" ? "Amend 1 Conflict and Upload" : "Cancel Extension Upload",
@@ -9401,6 +9467,10 @@ CheckExtensionReviewInputDispatch()
                 expected := action = "accept" || action = "partial" ? "accepted" : action = "resolve" ? "resolved" : false
                 if !state.Sent || state.Result != expected
                     throw Error("Extension review choice did not return the expected result.")
+                if (action = "resolve" || action = "partial") && state.AmendmentPhase != 3
+                    throw Error("Amendment confirmation was not dispatched through the production popup.")
+                if action = "many" && state.AmendmentPhase != 3
+                    throw Error("The large amendment popup did not restore the original review.")
                 if !IsObject(state.Review) || !state.Review.Closed || state.Review.CallbackDepth
                     throw Error("Review callbacks did not finish before disposal.")
                 ; Exercise late notifications with the actual disposed review state.
@@ -9413,6 +9483,7 @@ CheckExtensionReviewInputDispatch()
                     throw Error("Conflict review leaked its native restore scope.")
                 if !DllCall("IsWindowEnabled", "Ptr", owner.Hwnd)
                     || WinExist("tes3np - Extension Conflict Detected ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
+                    || WinExist("tes3np - Amend Extension Conflicts ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
                     throw Error("Extension review did not release its modal owner.")
                 if action = "resolve"
                 {
@@ -9452,6 +9523,7 @@ CheckExtensionReviewInputDispatch()
         LauncherScale := originalScale, AccessibilityTextSize := originalTextSize
         MacroItems := originalItems, MacroRoot := originalRoot
         try DeleteLauncherStagingTree(root)
+        try DeleteLauncherStagingTree(customFolder)
     }
 }
 
@@ -9530,6 +9602,11 @@ PollExtensionReviewInputFixture(state)
         FileAppend("FAIL: extension review input did not return." Chr(10), "**")
         ExitApp(217)
     }
+    ; Resolve/partial/many use the actual new destination modal. Do not
+    ; stop polling merely because the initial resolve button was sent.
+    if state.Action = "resolve" || state.Action = "partial" || state.Action = "many"
+        if PollExtensionAmendmentInputFixture(state)
+            return
     if state.Sent
         return
     if state.Action = "many" && state.Phase = -2
@@ -9597,7 +9674,7 @@ PollExtensionReviewInputFixture(state)
                     return
                 }
             }
-            if state.Phase = 2 && review.Review.Files.Length = 1 && face.Control.Text = "Ignore Conflicts and Upload"
+            if state.Phase = 2 && state.AmendmentPhase = 3 && review.Review.Files.Length = 1 && face.Control.Text = "Ignore Conflicts and Upload"
             {
                 if review.Resolve.Enabled || review.Resolve.Text != "Amend 0 Conflicts and Upload"
                     throw Error("Residual review must not silently resolve further conflicts.")
@@ -9683,6 +9760,23 @@ PollExtensionReviewInputFixture(state)
                 throw Error("Restoring all files did not include the recycled cards.")
             state.Phase := 5
         }
+        if state.Action = "many" && state.Phase = 5
+        {
+            if state.AmendmentPhase < 3
+            {
+                if state.AmendmentPhase = 0 && face.Control = review.Resolve
+                {
+                    if !PostExtensionReviewFixtureAction(handle, 0x0100)
+                        throw Error("Could not open the large amendment popup.")
+                    state.AmendmentPhase := 1
+                }
+                continue
+            }
+            if !ExtensionReviewSelectionMatches(review)
+                || ExtensionEvidenceSelectedCount(review.Review.Files, review.Selected) != state.ExpectedFiles
+                throw Error("Back from amendment review lost the original selection.")
+            state.Phase := 6
+        }
         if state.Action = "cancel" && state.Phase < 4
         {
             ; The actual row keyboard path must clear the only conflict.
@@ -9738,6 +9832,124 @@ PollExtensionReviewInputFixture(state)
     }
 }
 
+
+PollExtensionAmendmentInputFixture(testState)
+{
+    global ButtonFaces, LauncherRestoreModalDepth
+    for handle, face in ButtonFaces
+    {
+        if face.HasOwnProp("IsLabel") || !DllCall("IsWindowVisible", "Ptr", handle)
+            || face.Gui.Title != "tes3np - Amend Extension Conflicts"
+            continue
+        panel := face.Gui
+        state := panel.ExtensionAmendmentState
+        if state.Closed || state.Busy
+            return true
+        if LauncherRestoreModalDepth < 1 || !IsObject(state.Plan) || !state.Cards.Length
+            throw Error("Amendment modal did not preserve its native ownership scope.")
+        if testState.AmendmentPhase = 3
+            return true
+        if testState.Action = "many"
+        {
+            if testState.AmendmentPhase = 1
+            {
+                if state.Length != 12 || state.Cards.Length != 2 || state.Bar.Page.MaxOffset != 11
+                    || !NativeListScrollVisibleProbe(state.Bar)
+                    throw Error("Amendment cards did not use bounded gold scrollbar recycling.")
+                CheckExtensionAmendmentVisibleCards(state)
+                card := state.Cards[1]
+                if !DllCall("PostMessageW", "Ptr", card.Custom.Hwnd, "UInt", 0x00F5, "Ptr", 0, "Ptr", 0, "Int")
+                    throw Error("Could not select a native custom destination radio.")
+                testState.AmendmentPhase := 2
+                return true
+            }
+            if testState.AmendmentPhase = 2
+            {
+                row := state.Rows[1]
+                if state.Plan[row.Id].Mode != "custom"
+                    return true
+                if state.Confirm.Enabled || !state.Cards[1].Browse.Enabled
+                    throw Error("Custom destination without a folder did not disable confirmation.")
+                state.Bar.Page.Offset := state.Bar.Page.MaxOffset
+                NativeListScrollApply(state.Bar)
+                CheckExtensionAmendmentVisibleCards(state)
+                if state.First != 11 || state.Plan[row.Id].Mode != "custom"
+                    throw Error("Scrolling lost an off-screen amendment choice.")
+                state.Bar.Page.Offset := 1
+                NativeListScrollApply(state.Bar)
+                if !ExtensionReviewNativeCheck(state.Cards[1].Custom) || state.Confirm.Enabled
+                    throw Error("Recycled amendment card lost its destination mode.")
+                ; Exercise the exact folder acceptance used after DirSelect.
+                ; The OS picker itself remains a manual interaction check.
+                if !ExtensionAmendmentSetFolder(state, row.Id, testState.CustomFolder)
+                    throw Error("A valid custom folder could not be assigned.")
+                ExtensionAmendmentBind(state)
+                if !state.Confirm.Enabled || ExtensionAmendmentValidate(state.Review, state.Selected, state.Plan) != ""
+                    || state.Cards[1].Result.Value != testState.CustomFolder "\" row.Name
+                    || FileExist(testState.CustomFolder "\" row.Name)
+                    throw Error("Custom folder preview did not match the safe destination.")
+                if !PostExtensionReviewFixtureAction(state.Reset.Hwnd, 0x0100)
+                    throw Error("Could not reset amendment destinations.")
+                testState.AmendmentPhase := 4
+                return true
+            }
+            if testState.AmendmentPhase = 4
+            {
+                if state.Plan[state.Rows[1].Id].Mode != "auto"
+                    return true
+                if !state.Confirm.Enabled || !ExtensionReviewNativeCheck(state.Cards[1].Auto)
+                    || state.Plan[state.Rows[1].Id].Folder != ""
+                    throw Error("Reset all did not restore automatic destinations.")
+                if !PostExtensionReviewFixtureAction(state.Back.Hwnd, 0x0100)
+                    throw Error("Could not go back from the amendment popup.")
+                testState.AmendmentPhase := 3
+                return true
+            }
+            return true
+        }
+        CheckExtensionAmendmentVisibleCards(state)
+        if !state.Confirm.Enabled || ExtensionEvidenceSelectedCount(state.Review.Files, state.Selected)
+            != (testState.Action = "partial" ? 1 : 2)
+            throw Error("Amendment popup did not preserve selected conflicts.")
+        if !PostExtensionReviewFixtureAction(state.Confirm.Hwnd, testState.Message)
+            throw Error("Could not confirm the amendment plan.")
+        testState.AmendmentPhase := 3
+        return true
+    }
+    return false
+}
+
+CheckExtensionAmendmentVisibleCards(state)
+{
+    state.Frame.Frame.GetPos(&x, &y, &w, &h)
+    for card in state.Cards
+    {
+        row := state.Rows[card.Index]
+        if card.Original.Value != row.Key || !CheckExtensionReviewFileIcon(card.FileIcon, true)
+            throw Error("Amendment card lost the original file path or icon.")
+        if row.Editable
+        {
+            choice := state.Plan[row.Id]
+            if card.Result.Value != ExtensionAmendmentPreview(row.Group, row.Key, choice)
+                || ExtensionReviewNativeCheck(card.Auto) != (choice.Mode = "auto")
+                || ExtensionReviewNativeCheck(card.Custom) != (choice.Mode = "custom")
+                throw Error("Amendment card lost its exact destination or native radio state.")
+        }
+        else if card.Result.Value != row.Key || card.Auto.Enabled || card.Custom.Enabled || card.Browse.Enabled
+            throw Error("Unselected amendment card was editable.")
+        card.Frame.GetPos(&fx, &fy, &fw, &fh)
+        if fx < x || fy < y || fx + fw > x + w + 1 || fy + fh > y + h + 1
+            throw Error("Amendment card exceeded its bounded viewport.")
+        previousBottom := fy
+        for control in [card.Name, card.Original, card.Auto, card.Custom, card.Folder, card.Result, card.Status]
+        {
+            control.GetPos(&cx, &cy, &cw, &ch)
+            if cx < fx || cy < previousBottom - 1 || cx + cw > fx + fw + 1 || cy + ch > fy + fh + 1
+                throw Error("Amendment card controls overlap or exceed their frame.")
+            previousBottom := cy + ch
+        }
+    }
+}
 
 ; Simulate a close arriving synchronously inside an active native callback.
 CheckExtensionReviewDeferredClose(state)

@@ -268,6 +268,8 @@ ExtensionReviewPaths(folder, exclude := "")
     }
     result := ExtensionEvidenceConflicts(incoming.Evidence, peers)
     result.Scan := incoming
+    result.Peers := peers
+    result.Incomplete := incomplete
     result.External := [], result.Hotkeys := []
     result.Unknown := result.Unknown || incoming.Unknown || incomplete
     result.AnalysisNotes := []
@@ -430,27 +432,55 @@ CheckExtensionPathReview(folder, name, allowRewrite := false, exclude := "", ver
             return resolved ? "resolved" : "clear"
         }
         eligible := allowRewrite && IsObject(before) && ExtensionIsManualReviewStage(folder)
-        choice := ShowExtensionFileConflictReview(name, review, verb, eligible)
-        if !IsObject(choice)
-            return false
-        after := MacroSourceSnapshot(folder)
-        if IsObject(before) && (!IsObject(after) || !(before.Text == after.Text))
-            throw Error("Extension source changed during review. Please retry.")
-        fresh := ExtensionReviewPaths(folder, exclude)
-        if !IsObject(before)
-            fresh.Unknown := true
-        if !(ExtensionReviewEvidenceSignature(fresh) == ExtensionReviewEvidenceSignature(review))
-            throw Error("Extension conflicts changed during review. Please retry.")
-        if choice.Action = "accept"
-            return "accepted"
-        if choice.Action != "resolve" || !eligible
-            return false
-        groups := ExtensionReviewSelectedGroups(fresh, choice.Selected)
-        if !groups.Length || groups.Length != choice.Selected.Count
-            throw Error("Selected conflict groups are no longer eligible.")
+        priorSelection := 0, plan := 0
+        loop
+        {
+            choice := ShowExtensionFileConflictReview(name, review, verb, eligible, priorSelection)
+            if !IsObject(choice)
+                return false
+            after := MacroSourceSnapshot(folder)
+            if IsObject(before) && (!IsObject(after) || !(before.Text == after.Text))
+                throw Error("Extension source changed during review. Please retry.")
+            fresh := ExtensionReviewPaths(folder, exclude)
+            if !IsObject(before)
+                fresh.Unknown := true
+            if !(ExtensionReviewEvidenceSignature(fresh) == ExtensionReviewEvidenceSignature(review))
+                throw Error("Extension conflicts changed during review. Please retry.")
+            if choice.Action = "accept"
+                return "accepted"
+            if choice.Action != "resolve" || !eligible
+                return false
+            groups := ExtensionReviewSelectedGroups(fresh, choice.Selected)
+            if !groups.Length || groups.Length != choice.Selected.Count
+                throw Error("Selected conflict groups are no longer eligible.")
+            plan := ExtensionAmendmentPlan(fresh, choice.Selected)
+            if !IsObject(plan)
+                return false
+            if verb = "Install"
+            {
+                decision := ShowExtensionAmendmentReview(name, fresh, choice.Selected, plan)
+                if decision = "back"
+                {
+                    priorSelection := choice.Selected.Clone()
+                    continue
+                }
+                if decision != "confirm"
+                    return false
+                after := MacroSourceSnapshot(folder)
+                if !IsObject(after) || !(after.Text == before.Text)
+                    throw Error("Extension source changed during amendment review. Please retry.")
+                fresh := ExtensionReviewPaths(folder, exclude)
+                if !(ExtensionReviewEvidenceSignature(fresh) == ExtensionReviewEvidenceSignature(review))
+                    throw Error("Extension conflicts changed during amendment review. Please retry.")
+                reason := ExtensionAmendmentValidate(fresh, choice.Selected, plan)
+                if reason != ""
+                    throw Error(reason)
+            }
+            break
+        }
         ; Validate every selected declaration and replace the single staged
         ; source only after the full rewrite and rescan have succeeded.
-        if !ExtensionApplySelectedRedirects(folder, fresh, choice.Selected, before)
+        if !ExtensionApplySelectedRedirects(folder, fresh, choice.Selected, before, plan)
             throw Error("Could not safely redirect selected paths. Original upload unchanged.")
         ; Re-scan after all staged edits; never silently accept remaining or
         ; newly discovered conflicts. The second prompt has no rewrite action.
@@ -2729,7 +2759,7 @@ ExtensionReviewAddAction(panel, y, width, caption, description, action, alternat
     return {Button: button, NextY: y}
 }
 
-ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite := false)
+ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite := false, priorSelection := 0)
 {
     global CharacterPage, LauncherGui, ButtonFaces, LauncherRestoreModalDepth
     panel := 0, wheel := 0, restoreScope := false
@@ -2818,7 +2848,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
                 row.Group := ""
                 row.Detail := "Also used by: " row.Peer Chr(13) Chr(10) "The launcher cannot separate this file automatically."
             }
-            if row.Group != ""
+            if row.Group != "" && (!IsObject(priorSelection) || priorSelection.Has(row.Group))
                 state.Selected[row.Group] := true
         }
         if review.Files.Length
@@ -2977,10 +3007,612 @@ ExtensionReviewRecordKey(item)
     return item.LineNo "|" item.Kind "|" item.Access "|" item.Operation "|" item.Key
 }
 
-ExtensionPrepareRedirectSource(source, file, review, selected)
+ExtensionAmendmentRows(review, selected)
+{
+    rows := []
+    for item in review.Files
+    {
+        SplitPath(item.Key, &leaf)
+        group := item.Eligible ? item.Groups[1] : 0
+        id := IsObject(group) ? ExtensionReviewGroupId(group) : ""
+        editable := id != "" && selected.Has(id)
+        linked := 0
+        if editable
+            for other in review.Files
+                if other.Eligible && ExtensionReviewGroupId(other.Groups[1]) = id
+                    linked += 1
+        rows.Push({Name: leaf, Key: item.Key, Group: group, Id: id,
+            Editable: editable, Linked: linked, Eligible: item.Eligible})
+    }
+    return rows
+}
+
+ExtensionAmendmentLabel(panel, x, y, width, caption, font, minHeight := 20)
+{
+    SetAccessibleTextFont(panel, font, LauncherThemeFont())
+    label := AddGoldPromptText(panel, "x" x " y" y " w" width " h" minHeight " Background1C140B +Wrap", caption)
+    height := Max(minHeight, MeasureAccessibleWrappedText(label, caption, width - 8) + 6)
+    label.Move(, , , height)
+    return {Control: label, Height: height}
+}
+
+ExtensionAmendmentPathField(panel, x, y, width)
+{
+    SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+    field := panel.Add("Edit", "x" x " y" y " w" width " h30 ReadOnly -Border -E0x200 +0x80 Background302416 cEDE1C9", "")
+    height := Max(30, MeasureAccessibleSingleLineText(field, "File location").Height + 12)
+    field.Move(, , , height)
+    return {Control: field, Height: height}
+}
+
+ExtensionAmendmentSetField(field, value)
+{
+    field.Value := value
+    ; Keep the whole exact path in a native read-only, selectable edit.
+    DllCall("SendMessageW", "Ptr", field.Hwnd, "UInt", 0x00B1, "Ptr", 0, "Ptr", 0)
+    DllCall("SendMessageW", "Ptr", field.Hwnd, "UInt", 0x00B7, "Ptr", 0, "Ptr", 0)
+}
+
+ExtensionAmendmentBuildCard(state, x, y, width)
+{
+    panel := state.Panel, start := y
+    frame := ExtensionReviewFrame(panel, x, y, width, 100, "8F7847")
+    card := {Frame: frame.Frame, Surface: frame.Surface, Index: 0, BoundMode: ""}
+    left := x + 14, inner := width - 28
+    y += 10
+    iconParts := ExtensionReviewAddFileIcon(panel, left, y + 4)
+    card.FileIcon := iconParts
+    heading := ExtensionAmendmentLabel(panel, left + 24, y, inner - 150, "File name", "s12 Bold cEDE1C9", 28)
+    position := ExtensionAmendmentLabel(panel, left + inner - 120, y, 120, "256 of 256", "s10 Norm cE5C477", 28)
+    card.Name := heading.Control, card.Position := position.Control
+    y += Max(heading.Height, position.Height) + 3
+    label := ExtensionAmendmentLabel(panel, left, y, inner, "Current location", "s10 Bold cEF9185")
+    y += label.Height
+    field := ExtensionAmendmentPathField(panel, left, y, inner)
+    card.Original := field.Control
+    y += field.Height + 4
+    label := ExtensionAmendmentLabel(panel, left, y, inner, "New location", "s10 Bold cE5C477")
+    y += label.Height
+    SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+    card.Auto := panel.Add("Radio", "x" left " y" y " w" inner " h26 +Group Background1C140B cEDE1C9", "Automatically assign a unique location")
+    radioHeight := Max(30, MeasureAccessibleWrappedText(card.Auto, card.Auto.Text, inner - 36) + 12)
+    card.Auto.Move(, , , radioHeight)
+    y += radioHeight
+    card.Custom := panel.Add("Radio", "x" left " y" y " w" inner " h26 Background1C140B cEDE1C9", "Choose a custom folder")
+    radioHeight := Max(30, MeasureAccessibleWrappedText(card.Custom, card.Custom.Text, inner - 36) + 12)
+    card.Custom.Move(, , , radioHeight)
+    y += radioHeight + 3
+    ; Keep a stationary path lane so switching a radio never moves a card
+    ; or the confirmation footer. Browse only enables in custom mode.
+    browseWidth := 144
+    field := ExtensionAmendmentPathField(panel, left, y, inner - browseWidth - 10)
+    card.Folder := field.Control
+    browse := ExtensionReviewCardButton(panel, left + inner - browseWidth, y, browseWidth,
+        "Browse...", ExtensionAmendmentRequest.Bind(state, "browse", card), true, true)
+    card.Browse := browse.Control
+    laneHeight := Max(field.Height, browse.Height, 40)
+    card.Folder.Move(, , , laneHeight)
+    MoveStyledButton(card.Browse, left + inner - browseWidth, y, browseWidth, laneHeight)
+    y += laneHeight + 3
+    label := ExtensionAmendmentLabel(panel, left, y, inner, "Resulting file location", "s10 Bold cE5C477")
+    y += label.Height
+    field := ExtensionAmendmentPathField(panel, left, y, inner)
+    card.Result := field.Control
+    y += field.Height + 3
+    status := ExtensionAmendmentLabel(panel, left, y, inner,
+        "Linked files: 256 files share this destination.", "s10 Norm cE5C477")
+    card.Status := status.Control
+    y += status.Height + 6
+    card.Frame.Move(, , , y - start)
+    card.Surface.Move(, , , y - start - 2)
+    state.Cards.Push(card)
+    return y + 6
+}
+
+ExtensionAmendmentBind(state)
+{
+    if state.Closed || state.Syncing
+        return
+    state.Syncing := true
+    try ExtensionAmendmentBindCore(state)
+    finally state.Syncing := false
+}
+
+ExtensionAmendmentBindCore(state)
+{
+    for slot, card in state.Cards
+    {
+        index := state.First + slot - 1, row := state.Rows[index]
+        card.Index := index
+        card.Name.GetPos(, , &width)
+        card.Name.Text := ExtensionReviewFitLine(card.Name, row.Name, width - 6)
+        card.Position.Text := index " of " state.Length
+        ExtensionAmendmentSetField(card.Original, row.Key)
+        choice := row.Editable ? state.Plan[row.Id] : 0
+        mode := row.Editable ? choice.Mode : ""
+        card.BoundMode := mode
+        card.Auto.Value := mode = "auto"
+        card.Custom.Value := mode = "custom"
+        card.Auto.Enabled := row.Editable, card.Custom.Enabled := row.Editable
+        card.Browse.Enabled := mode = "custom"
+        if row.Editable
+        {
+            path := ExtensionAmendmentPreview(row.Group, row.Key, choice)
+            if mode = "auto"
+                folder := "Extension folder\.tes3np-data\" choice.Redirect
+            else
+                folder := choice.Folder = "" ? "Choose a folder..." : choice.Folder
+            ExtensionAmendmentSetField(card.Folder, folder)
+            ExtensionAmendmentSetField(card.Result, path)
+            card.Status.Text := row.Linked > 1 ? "Linked files: " row.Linked " files share this destination."
+                : mode = "auto" ? "Automatically assigned" : "Custom destination"
+        }
+        else
+        {
+            ExtensionAmendmentSetField(card.Folder, "No amendment selected")
+            ExtensionAmendmentSetField(card.Result, row.Key)
+            card.Status.Text := row.Eligible ? "Left unchanged in the conflict review." : "Cannot be amended automatically."
+        }
+    }
+    automatic := 0, custom := 0, ready := true
+    for row in state.Rows
+        if row.Editable
+        {
+            choice := state.Plan[row.Id]
+            if choice.Mode = "auto"
+                automatic += 1
+            else
+            {
+                custom += 1
+                if choice.Folder = ""
+                    ready := false
+            }
+        }
+    state.Confirm.Enabled := ready && automatic + custom > 0
+    state.Count.Text := automatic " automatic - " custom " custom - " (state.Length - automatic - custom) " unchanged"
+}
+
+; Native radio state is reconciled before a recycled slot is reused or an
+; action is processed. A linked group is one destination, not independent
+; filename edits. Compare against the last bound mode to avoid overwriting
+; a newly changed group from another unchanged visible slot.
+ExtensionAmendmentReconcile(state)
+{
+    if state.Closed || state.Busy || state.Syncing
+        return
+    changed := false
+    for card in state.Cards
+    {
+        row := state.Rows[card.Index]
+        if !row.Editable
+            continue
+        mode := ExtensionReviewNativeCheck(card.Custom) ? "custom"
+            : ExtensionReviewNativeCheck(card.Auto) ? "auto" : card.BoundMode
+        if mode != card.BoundMode
+        {
+            state.Plan[row.Id].Mode := mode
+            changed := true
+        }
+    }
+    if changed
+    {
+        state.Status.Text := "Existing extension files will remain untouched."
+        ExtensionAmendmentBind(state)
+    }
+}
+
+ExtensionAmendmentScroll(state, offset)
+{
+    if state.Closed || state.Busy || state.Syncing || state.Pending != ""
+        return
+    ExtensionAmendmentReconcile(state)
+    first := Max(1, Min(state.Length - state.Cards.Length + 1, offset))
+    if first != state.First
+    {
+        state.First := first
+        ExtensionAmendmentBind(state)
+    }
+}
+
+ExtensionAmendmentWheel(state, wParam, lParam, message, hwnd)
+{
+    if state.Closed || state.Busy || state.Syncing || state.Pending != "" || state.Bar.Page.MaxOffset <= 1
+        return
+    root := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr")
+    if hwnd != state.Panel.Hwnd && root != state.Panel.Hwnd
+        return
+    return UpdateNotesMouseWheel(state.Frame.Frame.Hwnd, state.Bar.Page,
+        state.Bar.Refresh, wParam, lParam, message, hwnd)
+}
+
+; Native button callbacks only queue work. The modal loop owns the folder
+; picker, close and validation so no nested dialog blocks mouse-up dispatch.
+ExtensionAmendmentRequest(state, action, card := 0, *)
+{
+    if state.Closed || state.Busy || state.Syncing || state.Pending != ""
+        return
+    if action = "browse"
+    {
+        row := state.Rows[card.Index]
+        if !row.Editable
+            return
+        state.BrowseId := row.Id
+    }
+    state.Pending := action
+}
+
+ExtensionAmendmentSetFolder(state, id, folder)
+{
+    if !state.Plan.Has(id) || state.Plan[id].Mode != "custom" || !ExtensionAmendmentPlainPath(folder, true)
+        return false
+    state.Plan[id].Folder := RTrim(folder, "\")
+    return true
+}
+
+ExtensionAmendmentHandleRequest(state)
+{
+    if state.Pending = ""
+        return
+    ExtensionAmendmentReconcile(state)
+    action := state.Pending, state.Pending := ""
+    if action = "back" || action = "cancel"
+    {
+        state.Decision := action, state.Closed := true
+        return
+    }
+    if action = "reset"
+    {
+        for id, choice in state.Plan
+            choice.Mode := "auto", choice.Folder := ""
+        state.Status.Text := "Existing extension files will remain untouched."
+        ExtensionAmendmentBind(state)
+        return
+    }
+    if action = "browse"
+    {
+        if !state.Plan.Has(state.BrowseId)
+            return
+        choice := state.Plan[state.BrowseId]
+        if choice.Mode != "custom"
+            return
+        state.Busy := true, state.ScrollEditor.Busy := true
+        try
+        {
+            state.Panel.Opt("+OwnDialogs")
+            start := choice.Folder != "" ? choice.Folder : A_MyDocuments
+            picked := DirSelect("*" start, 0, "Choose a destination folder")
+            if picked != ""
+            {
+                if ExtensionAmendmentSetFolder(state, state.BrowseId, picked)
+                {
+                    reason := ExtensionAmendmentValidate(state.Review, state.Selected, state.Plan)
+                    state.Status.Text := reason = "" ? "Existing extension files will remain untouched." : reason
+                }
+                else
+                    state.Status.Text := "Choose an existing ordinary local folder without unsupported path characters."
+            }
+        }
+        finally
+        {
+            state.ScrollEditor.Busy := false, state.Busy := false
+            ExtensionAmendmentBind(state)
+        }
+        return
+    }
+    if action = "confirm"
+    {
+        reason := ExtensionAmendmentValidate(state.Review, state.Selected, state.Plan)
+        if reason != ""
+        {
+            state.Status.Text := reason
+            return
+        }
+        state.Decision := "confirm", state.Closed := true
+    }
+}
+
+ShowExtensionAmendmentReview(name, review, selected, plan)
+{
+    global CharacterPage, LauncherGui, LauncherRestoreModalDepth
+    owner := IsObject(CharacterPage) && DllCall("IsWindowVisible", "Ptr", CharacterPage.Hwnd)
+        ? CharacterPage.Hwnd : LauncherGui.Hwnd
+    state := {Panel: 0, ScrollEditor: 0, Cards: [], Rows: ExtensionAmendmentRows(review, selected),
+        Review: review, Selected: selected.Clone(), Plan: plan, First: 1, Length: review.Files.Length,
+        Closed: false, Busy: false, Syncing: false, Pending: "", BrowseId: "", Decision: "cancel", Bar: 0}
+    panel := 0, wheel := 0, locked := false, restoreScope := false
+    try
+    {
+        width := 880, content := width - 56
+        panel := CreateGoldNativePrompt(owner, "tes3np - Amend Extension Conflicts", width, 400)
+        state.Panel := panel
+        panel.ExtensionAmendmentState := state
+        state.ScrollEditor := {Gui: panel, Closed: false, Busy: false, Child: 0, ScrollBars: [],
+            Subclasses: [], DrawHandles: [], ParentDrawHandle: 0, ParentDrawCallback: 0, SubclassCallback: 0}
+        y := 16
+        SetAccessibleTextFont(panel, "s17 Bold cC5A45C", LauncherThemeFont())
+        y += AddBoundedMacroChoiceCopy(panel, 28, y, content, 32, "Amend Extension Conflicts", true) + 3
+        SetAccessibleTextFont(panel, "s12 Bold cEF9185", LauncherThemeFont())
+        y += AddBoundedMacroChoiceCopy(panel, 28, y, content, 24, name, true) + 3
+        SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+        y += AddBoundedMacroChoiceCopy(panel, 28, y, content, 24,
+            "Review the new file locations before uploading this extension.", true) + 8
+        heading := ExtensionAmendmentLabel(panel, 28, y, content - 230, state.Length " conflicting files", "s11 Bold cE5C477", 30)
+        reset := ExtensionReviewCardButton(panel, width - 238, y, 210, "Set all to automatic",
+            ExtensionAmendmentRequest.Bind(state, "reset"))
+        state.Reset := reset.Control
+        y += Max(heading.Height, reset.Height) + 8
+        rowsTop := y + 4
+        state.Frame := ExtensionReviewFrame(panel, 28, y, content, 100, "C5A45C")
+        y := rowsTop
+        ; A bounded viewport of two recycled cards, with no hidden controls
+        ; allocated per additional conflict. All off-screen choices live in Plan.
+        Loop Min(2, state.Length)
+            y := ExtensionAmendmentBuildCard(state, 34, y, content - 40)
+        rowsHeight := y - rowsTop - 2
+        state.Frame.Frame.Move(, , , rowsHeight + 8)
+        state.Frame.Surface.Move(, , , rowsHeight + 6)
+        state.Bar := ExtensionReviewAddBar(state, 0, state.Frame.Frame, width - 56, rowsTop, rowsHeight)
+        state.Bar.SyncViewport := ExtensionReviewSyncViewport.Bind(state)
+        state.Bar.ApplyViewport := ExtensionAmendmentScroll.Bind(state)
+        state.Bar.ArrowStep := 1
+        y += 12
+        label := ExtensionAmendmentLabel(panel, 28, y, content, "256 automatic - 256 custom - 256 unchanged", "s10 Norm cE5C477", 26)
+        state.Count := label.Control
+        y += label.Height + 3
+        label := ExtensionAmendmentLabel(panel, 28, y, content,
+            "The custom destination review limit was reached. Use automatic storage.", "s10 Norm cEDE1C9", 32)
+        state.Status := label.Control
+        statusHeight := label.Height
+        for message in ["The selected amendment groups changed. Please retry.",
+            "A selected file cannot be amended safely.",
+            "The automatic destination is invalid.",
+            "Choose an existing ordinary local folder for each custom destination.",
+            "The installed extension review is incomplete; choose automatic storage.",
+            "A custom destination is not a supported fixed path.",
+            "Choose a folder outside launcher-owned and system directories.",
+            "Two amendment destinations overlap. Choose separate locations.",
+            "The custom destination overlaps an original extension path.",
+            "The custom destination review limit was reached. Use automatic storage.",
+            "The custom destination overlaps an installed extension path.",
+            "A resulting file path cannot be verified safely.",
+            "A destination file already exists. Choose an empty file location.",
+            "A destination directory is not an ordinary folder.",
+            "Choose an existing ordinary local folder without unsupported path characters.",
+            "Existing extension files will remain untouched."]
+            statusHeight := Max(statusHeight, MeasureAccessibleWrappedText(state.Status, message, content - 8) + 12)
+        state.Status.Move(, , , statusHeight)
+        state.Status.Text := "Existing extension files will remain untouched."
+        y += statusHeight + 4
+        count := ExtensionEvidenceSelectedCount(review.Files, selected)
+        caption := "Confirm " count (count = 1 ? " Amendment" : " Amendments") " and Upload"
+        action := ExtensionReviewAddAction(panel, y, content, caption, "",
+            ExtensionAmendmentRequest.Bind(state, "confirm"))
+        state.Confirm := action.Button
+        action := ExtensionReviewAddAction(panel, action.NextY, content, "Back to Conflict Review", "",
+            ExtensionAmendmentRequest.Bind(state, "back"))
+        state.Back := action.Button
+        panel.NativePromptHeight := action.NextY + 14
+        panel.NativePromptBackground.Move(, , , panel.NativePromptHeight - 4)
+        panel.OnEvent("Escape", ExtensionAmendmentRequest.Bind(state, "back"))
+        panel.OnEvent("Close", ExtensionAmendmentRequest.Bind(state, "cancel"))
+        wheel := ExtensionAmendmentWheel.Bind(state)
+        OnMessage(0x020A, wheel)
+        scale := Min(GetOwnedMenuScale(), GetOwnedMenuFitScale(panel.NativePromptBackdrop, width, panel.NativePromptHeight))
+        ScaleOwnedMenuContent(panel, scale)
+        ExtensionAmendmentBind(state)
+        ExtensionReviewAttachBars(state)
+        ExtensionReviewSyncBars(state)
+        if DllCall("IsWindowEnabled", "Ptr", owner)
+        {
+            DllCall("EnableWindow", "Ptr", owner, "Int", 0)
+            locked := true
+        }
+        FinishLauncherRestorePresentation()
+        LauncherRestoreModalDepth += 1, restoreScope := true
+        ShowGoldNativePrompt(panel, scale)
+        hwnd := panel.Hwnd
+        while !state.Closed && DllCall("IsWindow", "Ptr", hwnd)
+        {
+            ExtensionAmendmentReconcile(state)
+            ExtensionAmendmentHandleRequest(state)
+            if !state.Closed
+                ExtensionReviewPollBars(state)
+            Sleep(25)
+        }
+        return state.Decision
+    }
+    finally
+    {
+        state.Closed := true
+        if restoreScope
+            LauncherRestoreModalDepth -= 1
+        if IsObject(wheel)
+            OnMessage(0x020A, wheel, 0)
+        if IsObject(panel)
+        {
+            try ExtensionReviewDetachBars(state)
+            try CloseGoldNativePrompt(panel)
+            panel.ExtensionAmendmentState := 0
+        }
+        ExtensionReviewReleaseBars(state)
+        if locked && DllCall("IsWindow", "Ptr", owner)
+            DllCall("EnableWindow", "Ptr", owner, "Int", 1)
+        state.Panel := 0, state.ScrollEditor := 0, state.Cards := []
+        state.Frame := 0, state.Bar := 0
+        for property in ["Confirm", "Back", "Count", "Status", "Reset"]
+            if state.HasOwnProp(property)
+                state.%property% := 0
+    }
+}
+
+ExtensionAmendmentPlan(review, selected)
 {
     groups := ExtensionReviewSelectedGroups(review, selected)
     if !groups.Length || groups.Length != selected.Count
+        return 0
+    plan := ExtensionEvidenceMap(), ids := ExtensionEvidenceMap()
+    for group in groups
+    {
+        redirect := "redirect-" NewLauncherFileId()
+        if ids.Has(redirect)
+            return 0
+        ids[redirect] := true
+        plan[ExtensionReviewGroupId(group)] := {Mode: "auto", Folder: "", Redirect: redirect}
+    }
+    return plan
+}
+
+; Restrict custom destinations to existing ordinary local folders and the
+; same fixed path grammar understood by the non-executing evidence scanner.
+ExtensionAmendmentPlainPath(path, requireFolder := false)
+{
+    path := RTrim(path, "\")
+    if !RegExMatch(path, 'i)\A[a-z]:\\') || !ExtensionEvidenceSafeSuffix(SubStr(path, 3))
+        || StrLen(path) > 240
+        return false
+    if requireFolder && !IsPlainLauncherFolder(path)
+        return false
+    if DllCall("GetDriveTypeW", "Str", SubStr(path, 1, 3), "UInt") != 3
+        return false
+    current := path
+    while StrLen(current) > 3
+    {
+        attributes := DllCall("GetFileAttributesW", "Str", current, "UInt")
+        if attributes = 0xFFFFFFFF
+        {
+            if A_LastError != 2 && A_LastError != 3
+                return false
+        }
+        else if (attributes & 0x400) || (current != path && !(attributes & 0x10))
+            return false
+        SplitPath(current, , &parent)
+        if parent = "" || parent = current
+            return false
+        current := parent
+    }
+    ; Reject abbreviated aliases and paths outside the supported grammar.
+    if requireFolder
+    {
+        bufferPath := Buffer(65536, 0)
+        count := DllCall("GetLongPathNameW", "Str", path, "Ptr", bufferPath, "UInt", 32768, "UInt")
+        if !count || count >= 32768 || StrLower(StrGet(bufferPath, count, "UTF-16")) != StrLower(path)
+            return false
+        handle := DllCall("CreateFileW", "Str", path, "UInt", 0, "UInt", 7, "Ptr", 0,
+            "UInt", 3, "UInt", 0x02200000, "Ptr", 0, "Ptr")
+        if handle = -1 || !handle
+            return false
+        try
+        {
+            count := DllCall("GetFinalPathNameByHandleW", "Ptr", handle, "Ptr", bufferPath,
+                "UInt", 32768, "UInt", 0, "UInt")
+            if !count || count >= 32768 || StrLower(StrGet(bufferPath, count, "UTF-16")) != StrLower("\\?\" path)
+                return false
+        }
+        finally DllCall("CloseHandle", "Ptr", handle)
+    }
+    return true
+}
+
+ExtensionAmendmentCustomBase(group, choice)
+{
+    return RTrim(choice.Folder, "\") (group.Directory ? "" : "\" group.Leaf)
+}
+
+ExtensionAmendmentMappedKey(group, key, destination)
+{
+    if key = group.Key
+        return destination
+    if InStr(key, group.Key "\") = 1
+        return destination SubStr(key, StrLen(group.Key) + 1)
+    return ""
+}
+
+ExtensionAmendmentPreview(group, key, choice)
+{
+    if choice.Mode = "custom"
+    {
+        if choice.Folder = ""
+            return "Choose a destination folder."
+        destination := ExtensionAmendmentCustomBase(group, choice)
+    }
+    else
+        destination := "Extension folder\.tes3np-data\" choice.Redirect (group.Directory ? "" : "\" group.Leaf)
+    return ExtensionAmendmentMappedKey(group, key, destination)
+}
+
+ExtensionAmendmentValidate(review, selected, plan)
+{
+    global AppDataDirectory, MacroRoot
+    groups := ExtensionReviewSelectedGroups(review, selected)
+    if !IsObject(plan) || !groups.Length || groups.Length != selected.Count || plan.Count != groups.Length
+        return "The selected amendment groups changed. Please retry."
+    ids := ExtensionEvidenceMap(), targets := [], comparisons := 0
+    for group in groups
+    {
+        id := ExtensionReviewGroupId(group)
+        if !plan.Has(id) || !group.Safe
+            return "A selected file cannot be amended safely."
+        choice := plan[id]
+        if !RegExMatch(choice.Redirect, "i)\Aredirect-[0-9a-f]{32}\z") || ids.Has(choice.Redirect)
+            return "The automatic destination is invalid."
+        ids[choice.Redirect] := true
+        if choice.Mode = "auto"
+            continue
+        if choice.Mode != "custom" || !ExtensionAmendmentPlainPath(choice.Folder, true)
+            return "Choose an existing ordinary local folder for each custom destination."
+        if !review.HasOwnProp("Peers") || review.Incomplete
+            return "The installed extension review is incomplete; choose automatic storage."
+        base := ExtensionAmendmentCustomBase(group, choice)
+        destination := ExtensionPathKey(base)
+        if destination = "" || !ExtensionAmendmentPlainPath(base)
+            return "A custom destination is not a supported fixed path."
+        for protected in [AppDataDirectory, MacroRoot, A_WinDir, A_ProgramFiles]
+            if protected != "" && ExtensionPathsOverlap(destination, ExtensionPathKey(protected))
+                return "Choose a folder outside launcher-owned and system directories."
+        for target in targets
+            if ExtensionPathsOverlap(destination, target)
+                return "Two amendment destinations overlap. Choose separate locations."
+        targets.Push(destination)
+        ; Existing files and every known original/peer access or declaration
+        ; are preserved. Incomplete peer analysis remains a separate warning.
+        for field in ["Records", "References"]
+        {
+            for item in review.Scan.Evidence.%field%
+                if ExtensionPathsOverlap(destination, item.Key)
+                    return "The custom destination overlaps an original extension path."
+            for peer in review.Peers
+                for item in peer.Scan.%field%
+                {
+                    if ++comparisons > 500000
+                        return "The custom destination review limit was reached. Use automatic storage."
+                    if ExtensionPathsOverlap(destination, item.Key)
+                        return "The custom destination overlaps an installed extension path."
+                }
+        }
+        for item in review.Scan.Evidence.Records
+        {
+            if !IsObject(item.Group) || item.Group != group
+                continue
+            mapped := ExtensionAmendmentMappedKey(group, item.Key, base)
+            if mapped = "" || !ExtensionAmendmentPlainPath(mapped)
+                return "A resulting file path cannot be verified safely."
+            if item.Kind = "file" && FileExist(mapped)
+                return "A destination file already exists. Choose an empty file location."
+            if item.Kind = "directory" && FileExist(mapped) && !IsPlainLauncherFolder(mapped)
+                return "A destination directory is not an ordinary folder."
+        }
+    }
+    return ""
+}
+
+ExtensionPrepareRedirectSource(source, file, review, selected, plan := 0)
+{
+    groups := ExtensionReviewSelectedGroups(review, selected)
+    if !groups.Length || groups.Length != selected.Count
+        return 0
+    if !IsObject(plan)
+        plan := ExtensionAmendmentPlan(review, selected)
+    if ExtensionAmendmentValidate(review, selected, plan) != ""
         return 0
     lines := StrSplit(source, Chr(10)), redirects := ExtensionEvidenceMap(), changed := Map()
     for group in groups
@@ -2994,11 +3626,18 @@ ExtensionPrepareRedirectSource(source, file, review, selected)
         leaf := group.Directory ? "" : group.Leaf
         if leaf != "" && !ExtensionEvidenceSafeSuffix("\" leaf)
             return 0
-        redirect := "redirect-" NewLauncherFileId()
-        if redirects.Has(redirect)
-            return 0
-        redirects[redirect] := true
-        lines[group.LineNo] := group.Prefix 'A_ScriptDir "\.tes3np-data\' redirect (leaf = "" ? "" : "\" leaf) '"'
+        choice := plan[ExtensionReviewGroupId(group)]
+        if choice.Mode = "custom"
+            replacement := '"' ExtensionAmendmentCustomBase(group, choice) '"'
+        else
+        {
+            redirect := choice.Redirect
+            if redirects.Has(redirect)
+                return 0
+            redirects[redirect] := true
+            replacement := 'A_ScriptDir "\.tes3np-data\' redirect (leaf = "" ? "" : "\" leaf) '"'
+        }
+        lines[group.LineNo] := group.Prefix replacement
             . (SubStr(original, -1) = Chr(13) ? Chr(13) : "")
         changed[group.LineNo] := true
     }
@@ -3010,28 +3649,43 @@ ExtensionPrepareRedirectSource(source, file, review, selected)
     scan := ExtensionEvidenceScanText(revised, file, true)
     if scan.Unknown || SubStr(source, -1) != SubStr(revised, -1)
         return 0
-    remaining := ExtensionEvidenceMap()
-    for item in review.Scan.Evidence.Records
+    ; Verify the complete record and declaration sets, including newly
+    ; external custom targets, rather than treating them as unknown or local.
+    for field in ["Records", "References"]
     {
-        if IsObject(item.Group) && selected.Has(ExtensionReviewGroupId(item.Group))
-            continue
-        key := ExtensionReviewRecordKey(item)
-        remaining[key] := remaining.Has(key) ? remaining[key] + 1 : 1
+        remaining := ExtensionEvidenceMap()
+        for item in review.Scan.Evidence.%field%
+        {
+            expectedKey := item.Key
+            if IsObject(item.Group) && selected.Has(ExtensionReviewGroupId(item.Group))
+            {
+                choice := plan[ExtensionReviewGroupId(item.Group)]
+                if choice.Mode = "auto"
+                    continue
+                expectedKey := ExtensionAmendmentMappedKey(item.Group, item.Key,
+                    ExtensionPathKey(ExtensionAmendmentCustomBase(item.Group, choice)))
+                if expectedKey = ""
+                    return 0
+            }
+            key := field = "Records" ? item.LineNo "|" item.Kind "|" item.Access "|" item.Operation "|" expectedKey
+                : item.LineNo "|" expectedKey
+            remaining[key] := remaining.Has(key) ? remaining[key] + 1 : 1
+        }
+        for item in scan.%field%
+        {
+            key := field = "Records" ? ExtensionReviewRecordKey(item) : item.LineNo "|" item.Key
+            if !remaining.Has(key) || remaining[key] < 1
+                return 0
+            remaining[key] -= 1
+        }
+        for key, count in remaining
+            if count
+                return 0
     }
-    for item in scan.Records
-    {
-        key := ExtensionReviewRecordKey(item)
-        if !remaining.Has(key) || remaining[key] < 1
-            return 0
-        remaining[key] -= 1
-    }
-    for key, count in remaining
-        if count
-            return 0
     return {Text: revised, Redirects: redirects}
 }
 
-ExtensionApplySelectedRedirects(folder, review, selected, expected)
+ExtensionApplySelectedRedirects(folder, review, selected, expected, plan := 0)
 {
     if !ExtensionIsManualReviewStage(folder) || !IsObject(expected) || review.Scan.Files != 1
         return false
@@ -3054,7 +3708,9 @@ ExtensionApplySelectedRedirects(folder, review, selected, expected)
     encoding := raw.Size >= 3 && NumGet(raw, 0, "UChar") = 239
         && NumGet(raw, 1, "UChar") = 187 && NumGet(raw, 2, "UChar") = 191 ? "UTF-8" : "UTF-8-RAW"
     source := FileRead(file, "UTF-8")
-    revised := ExtensionPrepareRedirectSource(source, file, review, selected)
+    if !IsObject(plan)
+        plan := ExtensionAmendmentPlan(review, selected)
+    revised := ExtensionPrepareRedirectSource(source, file, review, selected, plan)
     if !IsObject(revised)
         return false
     data := folder "\.tes3np-data"
@@ -3081,14 +3737,34 @@ ExtensionApplySelectedRedirects(folder, review, selected, expected)
         current := MacroSourceSnapshot(folder)
         if !IsObject(current) || !(current.Text == expected.Text) || FileExist(data)
             return false
-        DirCreate(data), madeData := true
-        for redirect in revised.Redirects
+        ; Custom directories are never created or written by the importer.
+        if revised.Redirects.Count
         {
-            if !IsPlainLauncherFolder(data) || FileExist(data "\" redirect)
-                return false
-            DirCreate(data "\" redirect)
+            DirCreate(data), madeData := true
+            for redirect in revised.Redirects
+            {
+                if !IsPlainLauncherFolder(data) || FileExist(data "\" redirect)
+                    return false
+                DirCreate(data "\" redirect)
+            }
         }
         ExtensionCheckRemovalTree(folder)
+        current := MacroSourceSnapshot(folder)
+        if !IsObject(current) || !(current.Text == expected.Text) || SHA256File(temp) != newHash
+            return false
+        ; Re-read installed peers immediately before commit for any custom
+        ; destination. No external data is created, moved or deleted here.
+        for id, choice in plan
+            if choice.Mode = "custom"
+            {
+                latest := ExtensionReviewPaths(folder)
+                if !(ExtensionReviewEvidenceSignature(latest) == ExtensionReviewEvidenceSignature(review))
+                    || ExtensionAmendmentValidate(latest, selected, plan) != ""
+                    return false
+                break
+            }
+        if ExtensionAmendmentValidate(review, selected, plan) != ""
+            return false
         current := MacroSourceSnapshot(folder)
         if !IsObject(current) || !(current.Text == expected.Text) || SHA256File(temp) != newHash
             return false
