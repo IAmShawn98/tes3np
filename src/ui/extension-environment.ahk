@@ -2426,9 +2426,16 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
             ; A compact secondary action leaves the path lane more reading room.
             ; Measure the shared accessible font before reserving the column.
             SetAccessibleTextFont(card.Copy, "s9 Bold", LauncherThemeFont())
+            captionExtent := MeasureAccessibleSingleLineText(card.Copy, "Copy Path")
+            largerText := AccessibilityFontMultiplier() > 1
             copyWidth := Min(inner - 144, Max(copyWidth,
-                MeasureAccessibleSingleLineText(card.Copy, "Copy Path").Width + 18))
-            copy.Height := Max(38, MeasureAccessibleWrappedText(card.Copy, "Copy Path", copyWidth - 14) + 14)
+                captionExtent.Width + (largerText ? 32 : 18)))
+            copy.Height := Max(38, MeasureAccessibleWrappedText(card.Copy, "Copy Path", copyWidth - 16) + 14)
+            ; Reduced native fonts are rounded independently of the control.
+            ; Reserve a measured second line when scaling or larger text can
+            ; make the caption wrap, without shrinking the requested font.
+            if largerText || GetOwnedMenuScale() < 1
+                copy.Height := Max(copy.Height, 2 * captionExtent.Height + 16)
             headingWidth := inner - copyWidth - 12
         }
         else
