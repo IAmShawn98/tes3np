@@ -10227,7 +10227,7 @@ CheckExtensionWarningVisibleCopy(panel)
         || state.Accept.Text != "Finish and Upload" || state.Cancel.Text != "Cancel Upload"
         || !state.Accept.Enabled || !state.Cancel.Enabled
         throw Error("Warning-only review exposes conflict resolution or incorrect upload actions.")
-    footerActions := 0, warningTitle := false, incomingRole := false
+    footerActions := 0, warningTitle := false, incomingRole := false, warningCopy := false
     for control in state.FooterControls
         if ButtonFaces.Has(control.Hwnd) && !ButtonFaces[control.Hwnd].HasOwnProp("IsLabel")
             footerActions += 1
@@ -10235,19 +10235,25 @@ CheckExtensionWarningVisibleCopy(panel)
         if control.HasOwnProp("ChoiceCopySource")
         {
             warningTitle := warningTitle || control.ChoiceCopySource = "Extension Warning"
-            incomingRole := incomingRole || control.ChoiceCopySource = "NEW EXTENSION"
+            incomingRole := incomingRole || control.ChoiceCopySource = "Incoming Extension Upload"
+            warningCopy := warningCopy || control.ChoiceCopySource = "This extension references files or directories outside its own directory. This may affect other extensions or existing files. Review the warnings below before continuing."
+            if control.ChoiceCopySource = "ALREADY INSTALLED" || control.ChoiceCopySource = "Affected Installed Extensions"
+                throw Error("Warning-only upload displays an installed comparison.")
         }
-    if footerActions != 2 || !warningTitle || !incomingRole
+    if footerActions != 2 || !warningTitle || !incomingRole || !warningCopy || IsObject(state.AffectedButton)
+        || state.FooterControls.Length != 2
         throw Error("Warning-only review lacks its distinct heading or two footer actions.")
     view := state.Views[1], card := view.Cards[1]
     if view.Length != state.Rows.Length || view.Length < 3 || IsObject(view.Bar)
+        || view.Previous.Text != "Previous Warning" || view.Next.Text != "Next Warning"
+        || card.HasOwnProp("Copy") || card.HasOwnProp("Path")
         throw Error("Warning findings lack independent fixed navigation.")
     scale := panel.HasOwnProp("OwnedContentScale") ? panel.OwnedContentScale : 1.0
     card.Body.GetPos(, , , &bodyH)
     if bodyH + 1 < Floor(180 * scale)
         throw Error("Warning information reading area is too small.")
     controls := [view.Previous, view.Position, view.Next, card.Title, card.Details, card.Body,
-        card.PathLabel, card.Path, card.Copy, card.Feedback, state.Accept, state.Cancel]
+        state.Accept, state.Cancel]
     fixed := []
     for control in controls
     {
@@ -10261,33 +10267,24 @@ CheckExtensionWarningVisibleCopy(panel)
         Loop view.Length
         {
             index := A_Index
-            if card.Index != index || view.Position.Text != "Finding " index " of " view.Length
+            if card.Index != index || view.Position.Text != index " of " view.Length
                 || view.Previous.Enabled != (index > 1) || view.Next.Enabled != (index < view.Length)
                 throw Error("Warning finding navigation lost its identity.")
-            row := state.Rows[index], labels := ExtensionReviewWarningPathLabels(row)
-            if card.Title.Text != ExtensionReviewDisplayName(row)
-                || card.PathLabel.Text != labels.Label || !(card.Path.Value == row.Path)
-                || card.Copy.Visible != (row.Path != "") || card.Copy.Enabled != (row.Path != "")
-                || card.Path.Visible != (row.Path != "") || card.Feedback.Text != ""
-                throw Error("Warning path presentation does not match the retained finding.")
+            row := state.Rows[index]
+            if card.Title.Text != ExtensionReviewWarningTitle(row)
+                throw Error("Warning heading does not match the retained finding.")
             if row.Path != ""
             {
-                sawFile := sawFile || labels.Button = "Copy File Path"
-                sawDirectory := sawDirectory || labels.Button = "Copy Directory Path"
-                if card.Copy.Text != labels.Button
-                    throw Error("Warning copy button does not identify its path.")
-                ExtensionReviewCopyPath(state, card)
-                if !(A_Clipboard == row.Path) || card.Feedback.Text != "Path copied."
-                    throw Error("Warning copy did not retain the exact path.")
+                kind := row.HasOwnProp("PathKind") ? row.PathKind : ""
+                sawFile := sawFile || kind = "file"
+                sawDirectory := sawDirectory || kind = "directory"
             }
             else
-            {
                 sawPathless := true
-                previousClipboard := A_Clipboard
-                ExtensionReviewCopyPath(state, card)
-                if !(A_Clipboard == previousClipboard) || card.Feedback.Text != ""
-                    throw Error("Pathless warning changed the clipboard.")
-            }
+            previousClipboard := A_Clipboard
+            ExtensionReviewCopyPath(state, card)
+            if !(A_Clipboard == previousClipboard)
+                throw Error("Warning review unexpectedly changed the clipboard.")
             for expanded in [false, true]
             {
                 if state.DetailExpanded != expanded
@@ -10304,8 +10301,8 @@ CheckExtensionWarningVisibleCopy(panel)
                     if x != rect.X || y != rect.Y || w != rect.W || h != rect.H
                         throw Error("Warning detail toggle moved a fixed control.")
                 }
-                if row.Path != "" && card.Feedback.Text != "Path copied."
-                    throw Error("Details toggle reset unrelated copy feedback.")
+                if expanded && row.Path != "" && !InStr(card.Body.Value, row.Path, true)
+                    throw Error("Warning details did not retain the exact referenced path.")
             }
             if row.HasOwnProp("Diagnostic")
             {
@@ -10346,8 +10343,8 @@ CheckExtensionWarningVisibleCopy(panel)
         ExtensionReviewScroll(state, view, 1 - view.First)
         if state.DetailExpanded
             ExtensionReviewToggleDetails(state, card)
-        if card.Index != 1 || card.Feedback.Text != ""
-            throw Error("Warning navigation did not reset copy feedback.")
+        if card.Index != 1 || view.Position.Text != "1 of " view.Length
+            throw Error("Warning navigation did not return to its first finding.")
     }
     finally A_Clipboard := clipboard
     bounds := Buffer(16, 0), rectangles := []
@@ -10364,8 +10361,7 @@ CheckExtensionWarningVisibleCopy(panel)
         rectangles.Push({Id: control.Hwnd, X: x, Y: y, Width: w, Height: h})
         if ButtonFaces.Has(control.Hwnd) && !ButtonFaces[control.Hwnd].HasOwnProp("IsLabel")
         {
-            captions := control = card.Copy ? ["Copy Directory Path", "Copy File Path", "Copy Path"]
-                : control = card.Details ? ["View Details", "Hide Details"] : [control.Text]
+            captions := control = card.Details ? ["View Details", "Hide Details"] : [control.Text]
             for caption in captions
                 if MeasureAccessibleWrappedText(control, caption, Max(1, w - 8)) > h
                     throw Error("Warning action caption exceeds its native height: " caption)

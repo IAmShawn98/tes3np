@@ -3583,16 +3583,17 @@ expect(
     "Warning-only uploads have distinct presentation and no conflict amendment action",
     'WarningOnly: verb = "Install" && !review.Files.Length, Resolve: 0' in extension_comparison_modal
     and 'state.WarningOnly ? "tes3np - Extension Warning"' in extension_comparison_modal
-    and 'state.WarningOnly ? "s10 Bold cFFFF00"' in extension_comparison_modal
-    and 'state.WarningOnly ? "s12 Bold cFFFF00"' in extension_comparison_modal
+    and '"Incoming Extension Upload", true' in extension_comparison_modal
+    and '"s12 Bold cFFFF00"' in extension_comparison_modal
+    and 'This extension references files or directories outside its own directory. This may affect other extensions or existing files. Review the warnings below before continuing.' in extension_comparison_modal
     and 'No matching file conflict was confirmed.' in extension_comparison_modal
     and 'if !state.WarningOnly' in extension_comparison_modal
     and 'state.WarningOnly ? "Cancel Upload"' in extension_comparison_modal
     and '(count ? "Ignore Conflicts and Upload" : "Finish and Upload")' in extension_environment
     and 'ExtensionReviewBuildWarningView(state, y, contentWidth)' in extension_comparison_modal
     and all(token in extension_environment for token in (
-        'card.Path.Value := row.Path', 'A_Clipboard := row.Path', 'card.Feedback.Text := "Path copied."',
-        'card.Copy.Visible := row.Path != ""', 'Copy File Path', 'Copy Directory Path',
+        '"Previous Warning"', '"Next Warning"', 'view.Position.Text := view.First " of " view.Length',
+        'label Chr(13) Chr(10) row.Path', 'A_Clipboard := row.Path',
         'card.DetailBar.ApplyViewport := ExtensionReviewApplyDetail.Bind(card)',
     ))
     and all(token in launcher_smoke_tests for token in (
@@ -3600,7 +3601,9 @@ expect(
         'CheckExtensionWarningVisibleCopy(panel)',
         'A short warning summary requires scrolling.',
         'Warning diagnostic scrolling moved a fixed control.',
-        'Warning copy did not retain the exact path.',
+        'Warning details did not retain the exact referenced path.',
+        'Warning review unexpectedly changed the clipboard.',
+        'Warning-only upload displays an installed comparison.',
     ))
 )
 expect(
