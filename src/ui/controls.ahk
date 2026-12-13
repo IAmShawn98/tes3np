@@ -301,6 +301,9 @@ PressButton(wParam, lParam, msg, hwnd)
 ReleaseButton(wParam, lParam, msg, hwnd)
 {
     global ButtonFaces, PressedButton, HoverButton
+    ; Standard dialog buttons must receive their own native mouse-up.
+    if ButtonFaces.Has(hwnd) && ButtonFaces[hwnd].HasOwnProp("NativeDialogButton")
+        return
     if ReleaseMenuScroll()
         return 0
     ; A mouse-up without a recorded themed press is not an activation.

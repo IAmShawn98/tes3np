@@ -4748,6 +4748,7 @@ CheckNativeDialogButtonFace(dc)
         if DllCall("GetPixel", "Ptr", dc, "Int", 80, "Int", 20, "UInt") != normal
             throw Error("Native dialog button did not restore its normal face.")
         if PressButton(0, 0, 0x0201, handle) != ""
+            || ReleaseButton(0, 0, 0x0202, handle) != ""
             || HandleThemedButtonKey(0x0D, 0, 0x0100, handle) != ""
             throw Error("Native dialog button input was intercepted by themed dispatch.")
         button.Enabled := false

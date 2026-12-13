@@ -4306,7 +4306,8 @@ expect(
     and 'NativeDialogButton' in section_between(controls, '\nHandleThemedButtonKey(', '\nHandleThemedButtonFocus(')
     and '0x00F2' in section_between(native_renderer, '\nRenderButtonFace(', '\nGetSharedButtonArtworkBounds(')
     and 'CheckNativeDialogButtonFace(dc)' in launcher_smoke_tests
-    and 'Themed native button lost its default pushbutton style.' in launcher_smoke_tests,
+    and 'Themed native button lost its default pushbutton style.' in launcher_smoke_tests
+    and 'ReleaseButton(0, 0, 0x0202, handle) != ""' in section_between(launcher_smoke_tests, '\nCheckNativeDialogButtonFace(', '\nCheckLiveControlPresentation('),
 )
 expect(
     "Themed click recovery requires a matched captured press and rejects orphaned releases",
