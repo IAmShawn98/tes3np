@@ -9641,7 +9641,7 @@ PollExtensionReviewInputFixture(state)
                 || review.Resolve.Enabled != (expectedCount > 0)
                 || review.Resolve.Text != ExtensionReviewActionCaption(expectedCount, "Install")
                 || !!review.All.Value != (expectedCount > 0)
-                || !InStr(review.Count.Text, expectedCount " of " state.ExpectedFiles " selected | " (state.ExpectedFiles - expectedCount) " left unchanged")
+                || review.Count.Text != expectedCount " of " state.ExpectedFiles " selected"
                 || !!DllCall("IsWindowEnabled", "Ptr", review.Resolve.Hwnd) != (expectedCount > 0)
                 throw Error("Native Select All did not synchronize the conflict action.")
             for card in review.Cards
@@ -9742,7 +9742,7 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
     {
         card.Frame.GetPos(&fx, &fy, &fw, &fh)
         card.Body.GetPos(&bx, &by, &bw, &bh)
-        heading := card.Check.Visible ? card.Check : card.Title
+        heading := card.Title.Visible ? card.Title : card.Check
         heading.GetPos(, &hy, , &hh)
         ; Check the actual scaled inset and reading area, allowing one
         ; pixel for independent rounding of the native child bounds.
@@ -9755,6 +9755,25 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
             throw Error("Conflict card reading area or padding is too small.")
         if card.Index <= expectedFiles
         {
+            if !ExtensionReviewSeparateCheck(card)
+                throw Error("Native conflict checkbox could not use the aligned label.")
+            if ExtensionReviewSeparateCheck(card)
+            {
+                card.Check.GetPos(&checkX, &checkY, &checkW, &checkH)
+                card.Title.GetPos(&titleX, , &titleW)
+                if Abs((checkY + checkH / 2) - (fy + fh / 2)) > 2
+                    || titleX != bx || checkX + checkW > titleX
+                    throw Error("Native conflict checkbox or text column is misaligned.")
+                iid := Buffer(16, 0), accPtr := 0
+                if DllCall("ole32\CLSIDFromString", "WStr", "{618736E0-3C3D-11CF-810C-00AA00389B71}", "Ptr", iid, "Int") != 0
+                    || DllCall("oleacc\AccessibleObjectFromWindow", "Ptr", card.Check.Hwnd, "UInt", 0xFFFFFFFC,
+                        "Ptr", iid, "Ptr*", &accPtr, "Int") != 0 || !accPtr
+                    throw Error("Native conflict checkbox accessibility object is missing.")
+                accessible := ComValue(9, accPtr, 1)
+                if !(accessible.accName(0) == state.Rows[card.Index].Name)
+                    throw Error("Native conflict checkbox lost its accessible filename.")
+                accessible := 0
+            }
             card.Copy.GetPos(&copyX, &copyY, &copyW, &copyH)
             if copyX < bx + bw || Abs((copyY + copyH / 2) - (fy + fh / 2)) > 2
                 || MeasureAccessibleSingleLineText(card.Copy, "Copy Path").Width + Floor(8 * cardScale) > copyW

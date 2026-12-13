@@ -1559,11 +1559,70 @@ ExtensionReviewFitPath(control, path, width)
     return best
 }
 
+; Keep the standard checkbox HWND and its full accessible filename even
+; when its visible label is a separate, aligned native static control.
+ExtensionReviewAnnotateCheck(card, name)
+{
+    if card.HasOwnProp("AccessibleName") && card.AccessibleName == name
+        return
+    if !card.HasOwnProp("NameService")
+    {
+        card.NameService := ComObject("{B5F8350B-0548-48B1-A6EE-88BD00B4A5E7}",
+            "{6E26E776-04F0-495D-80E4-3330352E3169}")
+        card.NameGuid := Buffer(16, 0)
+        if DllCall("ole32\CLSIDFromString", "WStr", "{608D3DF8-8128-4AA7-A428-F55E49267291}",
+            "Ptr", card.NameGuid, "Int") != 0
+            throw Error("Unable to prepare native accessible name.")
+    }
+    ; IAccPropServices::SetHwndPropStr, OBJID_CLIENT, CHILDID_SELF.
+    ; A by-value GUID uses indirect passing on Win64 and four DWORDs on Win32.
+    if A_PtrSize = 8
+        ComCall(7, card.NameService, "Ptr", card.Check.Hwnd, "UInt", 0xFFFFFFFC,
+            "UInt", 0, "Ptr", card.NameGuid, "WStr", name)
+    else
+        ComCall(7, card.NameService, "Ptr", card.Check.Hwnd, "UInt", 0xFFFFFFFC,
+            "UInt", 0, "UInt", NumGet(card.NameGuid, 0, "UInt"), "UInt", NumGet(card.NameGuid, 4, "UInt"),
+            "UInt", NumGet(card.NameGuid, 8, "UInt"), "UInt", NumGet(card.NameGuid, 12, "UInt"), "WStr", name)
+    card.AccessibleName := name
+}
+
+ExtensionReviewClearCheckNames(state)
+{
+    if !state.HasOwnProp("Cards")
+        return
+    for card in state.Cards
+        if card.HasOwnProp("NameService")
+        {
+            if card.HasOwnProp("NameGuid") && DllCall("IsWindow", "Ptr", card.Check.Hwnd)
+                try ComCall(9, card.NameService, "Ptr", card.Check.Hwnd, "UInt", 0xFFFFFFFC,
+                    "UInt", 0, "Ptr", card.NameGuid, "Int", 1)
+            card.DeleteProp("NameService")
+        }
+}
+
+ExtensionReviewFileTitleClick(state, card, *)
+{
+    if state.Closed || state.Closing || state.PopupOpen || state.Syncing || !card.Check.Enabled
+        return
+    ; Preserve clicking the filename as a native checkbox activation.
+    DllCall("SendMessageW", "Ptr", card.Check.Hwnd, "UInt", 0x00F5, "Ptr", 0, "Ptr", 0)
+}
+
+ExtensionReviewSeparateCheck(card)
+{
+    return card.HasOwnProp("SeparateCheck") && card.SeparateCheck
+}
+
 ExtensionReviewRenderedName(card, row)
 {
     name := ExtensionReviewDisplayName(row)
     if !row.HasOwnProp("Resolution")
         return name
+    if ExtensionReviewSeparateCheck(card)
+    {
+        card.Title.GetPos(, , &width)
+        return ExtensionReviewFitLine(card.Title, name, width - 6)
+    }
     card.Check.GetPos(, , &width)
     scale := card.Check.Gui.HasOwnProp("OwnedContentScale") ? card.Check.Gui.OwnedContentScale : 1.0
     return ExtensionReviewFitLine(card.Check, name, width - Max(24, Round(36 * scale)))
@@ -1626,9 +1685,12 @@ ExtensionReviewSelectionMatches(state)
             row := state.Rows[index]
             if !(StrReplace(card.Body.Value, Chr(13)) == StrReplace(ExtensionReviewRenderedBody(card, row), Chr(13)))
                 return false
-            if !(card.Check.Text == ExtensionReviewRenderedName(card, row)) || !(card.Title.Text == ExtensionReviewRenderedName(card, row))
+            separate := ExtensionReviewSeparateCheck(card)
+            rendered := ExtensionReviewRenderedName(card, row)
+            if !(card.Check.Text == (separate ? "" : rendered)) || !(card.Title.Text == rendered)
+                || (separate && !(card.AccessibleName == row.Name))
                 return false
-            if card.Check.Visible != (row.Group != "" || view.Files) || card.Title.Visible != (row.Group = "" && !view.Files)
+            if card.Check.Visible != (row.Group != "" || view.Files) || card.Title.Visible != (separate || (row.Group = "" && !view.Files))
                 || card.Check.Enabled != (row.Group != "")
                 || card.Copy.Visible != (row.Path != "") || card.Copy.Enabled != (row.Path != "")
                 || card.Status.Text != ExtensionReviewCardStatus(row, state.Selected)
@@ -1647,8 +1709,7 @@ ExtensionReviewSelectionMatches(state)
             total += 1
     if IsObject(state.All) && ExtensionReviewNativeCheck(state.All) != (total > 0 && count = total)
         return false
-    if IsObject(state.Count) && state.Count.Text != count " of " state.Review.Files.Length " selected | "
-        . (state.Review.Files.Length - count) " left unchanged"
+    if IsObject(state.Count) && state.Count.Text != count " of " state.Review.Files.Length " selected"
         return false
     return state.Resolve.Text = ExtensionReviewActionCaption(count, state.Verb)
         && state.Resolve.Enabled = (count > 0)
@@ -1703,8 +1764,7 @@ ExtensionReviewRefreshCore(state)
         }
         count := ExtensionEvidenceSelectedCount(state.Review.Files, state.Selected)
         if IsObject(state.Count)
-            state.Count.Text := count " of " state.Review.Files.Length " selected | "
-                . (state.Review.Files.Length - count) " left unchanged"
+            state.Count.Text := count " of " state.Review.Files.Length " selected"
         state.Resolve.Text := ExtensionReviewActionCaption(count, state.Verb)
         state.Resolve.Enabled := count > 0
         total := 0
@@ -1793,12 +1853,16 @@ ExtensionReviewBindView(state, view)
         index := view.RowOffset + view.First + slot - 1
         row := state.Rows[index]
         card.Index := index
-        card.Check.Text := ExtensionReviewRenderedName(card, row)
-        card.Title.Text := ExtensionReviewRenderedName(card, row)
+        separate := ExtensionReviewSeparateCheck(card)
+        if separate
+            ExtensionReviewAnnotateCheck(card, row.Name)
+        rendered := ExtensionReviewRenderedName(card, row)
+        card.Check.Text := separate ? "" : rendered
+        card.Title.Text := rendered
         eligible := row.Group != ""
         card.Check.Enabled := eligible
         card.Check.Visible := eligible || view.Files
-        card.Title.Visible := !eligible && !view.Files
+        card.Title.Visible := separate || (!eligible && !view.Files)
         card.Body.Value := ExtensionReviewRenderedBody(card, row)
         ; Start the field at its first line after changing cards.
         DllCall("SendMessageW", "Ptr", card.Body.Hwnd, "UInt", 0x00B1, "Ptr", 0, "Ptr", 0)
@@ -2247,6 +2311,7 @@ ExtensionReviewDetachBars(state)
     if !IsObject(state.ScrollEditor) || state.ScrollEditor.Closed
         return
     state.ScrollEditor.Closed := true
+    ExtensionReviewClearCheckNames(state)
     NativeListV2DetachControls(state.ScrollEditor)
 }
 
@@ -2304,8 +2369,6 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
         divider := panel.Add("Text", "x" (x + 12) " y" y " w" (width - 24) " h2 BackgroundAD6C61")
         divider.ExtensionReviewDecoration := true
         y += 5
-        SetAccessibleTextFont(panel, "s10 Norm cEF9185", LauncherThemeFont())
-        y += AddBoundedMacroChoiceCopy(panel, x + 12, y, width - 24, 20, "Matching Files (" length ")") + 2
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
         if state.AllowRewrite
             y += AddBoundedMacroChoiceCopy(panel, x + 12, y, width - 24, 20,
@@ -2317,7 +2380,7 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
     }
     rowsTop := y
     if files
-        view.ListFrame := ExtensionReviewFrame(panel, x + 6, rowsTop - 1, width - 32, 100, "79633C")
+        view.ListFrame := ExtensionReviewFrame(panel, x + 6, rowsTop - 1, width - 32, 100, "C5A45C")
     showConcernCopy := false
     if !files
         Loop length
@@ -2330,11 +2393,26 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
         rowFrame := ExtensionReviewFrame(panel, x + 8, y, width - 36, 100, "1C140B")
         card.Frame := rowFrame.Frame, card.Surface := rowFrame.Surface
         left := x + 16, top := y + (files ? 4 : 8)
-        copyWidth := files ? 142 : 186
+        copyWidth := files ? 118 : 186
         headingWidth := inner - copyWidth - 12
         SetAccessibleTextFont(panel, files ? "s11 Norm cEDE1C9" : "s11 Bold cE5C477", LauncherThemeFont())
         card.Check := panel.Add("CheckBox", "x" left " y" top " w" headingWidth " h30 cEDE1C9 Background1C140B", "")
-        card.Title := AddGoldPromptText(panel, "x" left " y" top " w" headingWidth " h30 Background1C140B +0x4000", "")
+        card.Title := AddGoldPromptText(panel, "x" left " y" top " w" headingWidth " h30 Background1C140B +0x4000 +0x80", "")
+        card.SeparateCheck := false
+        if files
+        {
+            ; If system accessibility annotation is unavailable, retain the
+            ; original labelled native checkbox rather than an unnamed one.
+            try
+            {
+                ExtensionReviewAnnotateCheck(card, state.Rows[base + A_Index].Name)
+                card.SeparateCheck := true
+            }
+            catch
+                card.SeparateCheck := false
+            if card.SeparateCheck
+                card.Title.OnEvent("Click", ExtensionReviewFileTitleClick.Bind(state, card))
+        }
         headingHeight := files ? Max(22, MeasureAccessibleSingleLineText(card.Check, "File name").Height + 5)
             : Max(30, MeasureAccessibleSingleLineText(card.Check, "File name").Height + 10)
         if files
@@ -2345,7 +2423,7 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
             ; Size from the actual native button font, including larger text modes.
             copyWidth := Min(inner - 144, Max(copyWidth,
                 MeasureAccessibleSingleLineText(card.Copy, "Copy Path").Width + 24))
-            copy.Height := Max(32, MeasureAccessibleWrappedText(card.Copy, "Copy Path", copyWidth - 16) + 12)
+            copy.Height := Max(36, MeasureAccessibleWrappedText(card.Copy, "Copy Path", copyWidth - 16) + 14)
             headingWidth := inner - copyWidth - 12
         }
         else
@@ -2355,11 +2433,14 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
             card.Details := details.Control
             headingHeight := Max(headingHeight, details.Height)
         }
-        card.Check.Move(, , headingWidth, headingHeight), card.Title.Move(, , headingWidth, headingHeight)
+        textInset := files ? (card.SeparateCheck ? 38 : 25) : 0
+        card.Check.Move(, , headingWidth, headingHeight)
+        card.Title.Move(left + (card.SeparateCheck ? textInset : 0), top,
+            headingWidth - (card.SeparateCheck ? textInset : 0), headingHeight)
         top += headingHeight + (files ? 1 : 3)
         SetAccessibleTextFont(panel, files ? "s9 Norm cEDE1C9" : "s10 Norm cEDE1C9", LauncherThemeFont())
-        bodyX := files ? left + 25 : left
-        bodyWidth := files ? headingWidth - 25 : inner - 24
+        bodyX := left + textInset
+        bodyWidth := files ? headingWidth - textInset : inner - 24
         card.Body := panel.Add("Edit", "x" bodyX " y" top " w" bodyWidth " h70 ReadOnly Multi +0x40 -VScroll -Border -E0x200 Background1C140B cEDE1C9", "")
         if files
         {
@@ -2379,6 +2460,8 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
             bottom := Max(top + bodyHeight + 4, y + copy.Height + 10)
             MoveStyledButton(card.Copy, left + inner - copyWidth,
                 y + Floor((bottom - y - copy.Height) / 2), copyWidth, copy.Height)
+            if card.SeparateCheck
+                card.Check.Move(left, y + Floor((bottom - y - headingHeight) / 2), textInset - 8, headingHeight)
         }
         else
         {
@@ -2430,7 +2513,7 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
     {
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
         state.Count := AddGoldPromptText(panel, "x" (x + 8) " y" (y + 2) " w" (width - 16) " h30 Background1C140B +Wrap", "", true)
-        countHeight := Max(26, MeasureAccessibleWrappedText(state.Count, "256 of 256 selected | 256 left unchanged", width - 24) + 6)
+        countHeight := Max(26, MeasureAccessibleWrappedText(state.Count, "256 of 256 selected", width - 24) + 6)
         state.Count.Move(, , , countHeight)
         y += countHeight + 4
     }
@@ -2500,9 +2583,6 @@ ExtensionReviewBuildInstalled(state, x, y, width, bottom)
     y += 5
     state.InstalledLines := ExtensionReviewInstalledLines(state.Groups)
     items := ExtensionReviewInstalledItems(state.Groups)
-    SetAccessibleTextFont(panel, "s10 Norm cE5C477", LauncherThemeFont())
-    y += AddBoundedMacroChoiceCopy(panel, x + 12, y, width - 24, 22,
-        "Matching Files (" state.Review.Files.Length ")") + 6
     rowsTop := y
     view := {Items: items, Length: items.Length, First: 1, Cards: [], Bar: 0}
     state.InstalledView := view
