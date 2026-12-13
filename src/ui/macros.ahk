@@ -6742,6 +6742,12 @@ NativeListScrollApply(bar, *)
         return
     page := bar.Page
     page.Offset := Max(1, Min(page.MaxOffset, page.Offset))
+    if bar.HasOwnProp("ApplyViewport")
+    {
+        bar.ApplyViewport.Call(page.Offset)
+        NativeListScrollSync(bar)
+        return
+    }
     DllCall("SendMessageW", "Ptr", bar.Rows.Hwnd, "UInt", 0x0197, "Ptr", page.Offset - 1, "Ptr", 0)
     NativeListScrollSync(bar)
 }
@@ -6753,6 +6759,12 @@ NativeListScrollSync(bar)
     bar.Syncing := true
     try
     {
+        if bar.HasOwnProp("SyncViewport")
+        {
+            bar.SyncViewport.Call(bar.Page)
+            NativeListScrollLayout(bar)
+            return
+        }
         rows := bar.Rows, page := bar.Page
         ; The ListBox never owns a visible vertical scrollbar. Keep native
         ; row selection/top-index handling; the separate control scrolls it.
@@ -6767,35 +6779,41 @@ NativeListScrollSync(bar)
         page.Total := Max(0, count), page.VisibleRows := Max(1, Floor(NumGet(client, 12, "Int") / Max(1, itemH)))
         page.MaxOffset := Max(1, page.Total - page.VisibleRows + 1)
         page.Offset := Max(1, Min(page.MaxOffset, 1 + DllCall("SendMessageW", "Ptr", rows.Hwnd, "UInt", 0x018E, "Ptr", 0, "Ptr", 0, "Int")))
-        visible := page.MaxOffset > 1
-        if !visible
-        {
-            for part in ["Up", "Track", "Down"]
-                if bar.%part%.Visible
-                    bar.%part%.Visible := false
-            MoveMacroTextIfChanged(rows, rx, ry, x - rx + w, rh)
-            return
-        }
-        MoveMacroTextIfChanged(rows, rx, ry, x - rx, rh)
-        ; The same dimensions and scroll ratio as Game Chat's
-        ; PaintGoldScrollbar / GoldScrollbarThumbY (20 wide, 27px caps).
-        cap := Min(Max(1, Round(w * 27 / 20)), Max(1, (h - 1) // 2))
-        trackH := Max(1, h - cap * 2)
-        thumbH := Min(trackH, Max(Min(w, trackH), Floor(trackH * Min(page.Total, page.VisibleRows) / Max(1, page.Total))))
-        thumbY := y + cap + Floor((trackH - thumbH) * (page.Offset - 1) / Max(1, page.MaxOffset - 1))
-        MoveMacroTextIfChanged(bar.Up, x, y, w, cap)
-        MoveMacroTextIfChanged(bar.Track, x, y + cap, w, trackH)
-        MoveMacroTextIfChanged(bar.Down, x, y + h - cap, w, cap)
-        MoveMacroTextIfChanged(bar.Thumb, x + Round(w * 5 / 20), thumbY, Max(1, Round(w * 10 / 20)), thumbH)
-        for part in ["Up", "Track", "Down"]
-            if !bar.%part%.Visible
-                bar.%part%.Visible := true
-        ; A single buffered track paint includes the thumb. Do not expose
-        ; an overlapping sibling window or change the prompt's z-order.
-        DllCall("user32\InvalidateRect", "Ptr", bar.Track.Hwnd, "Ptr", 0, "Int", 0)
+        MoveMacroTextIfChanged(rows, rx, ry, x - rx + (page.MaxOffset > 1 ? 0 : w), rh)
+        NativeListScrollLayout(bar)
     }
     finally
         bar.Syncing := false
+}
+
+; Shared artwork and geometry for native ListBox and recycled row viewports.
+NativeListScrollLayout(bar)
+{
+    page := bar.Page
+    bar.Lane.GetPos(&x, &y, &w, &h)
+    if page.MaxOffset <= 1
+    {
+        for part in ["Up", "Track", "Down"]
+            if bar.%part%.Visible
+                bar.%part%.Visible := false
+        return
+    }
+    ; The same dimensions and scroll ratio as Game Chat's
+    ; PaintGoldScrollbar / GoldScrollbarThumbY (20 wide, 27px caps).
+    cap := Min(Max(1, Round(w * 27 / 20)), Max(1, (h - 1) // 2))
+    trackH := Max(1, h - cap * 2)
+    thumbH := Min(trackH, Max(Min(w, trackH), Floor(trackH * Min(page.Total, page.VisibleRows) / Max(1, page.Total))))
+    thumbY := y + cap + Floor((trackH - thumbH) * (page.Offset - 1) / Max(1, page.MaxOffset - 1))
+    MoveMacroTextIfChanged(bar.Up, x, y, w, cap)
+    MoveMacroTextIfChanged(bar.Track, x, y + cap, w, trackH)
+    MoveMacroTextIfChanged(bar.Down, x, y + h - cap, w, cap)
+    MoveMacroTextIfChanged(bar.Thumb, x + Round(w * 5 / 20), thumbY, Max(1, Round(w * 10 / 20)), thumbH)
+    for part in ["Up", "Track", "Down"]
+        if !bar.%part%.Visible
+            bar.%part%.Visible := true
+    ; A single buffered track paint includes the thumb. Do not expose
+    ; an overlapping sibling window or change the prompt's z-order.
+    DllCall("user32\InvalidateRect", "Ptr", bar.Track.Hwnd, "Ptr", 0, "Int", 0)
 }
 
 NativeListScrollMessage(entry, handle, message, wParam, lParam)
@@ -6831,7 +6849,8 @@ NativeListScrollMessage(entry, handle, message, wParam, lParam)
         NativeListScrollSync(bar)
         if part = "Up" || part = "Down"
         {
-            bar.Page.Offset += part = "Up" ? -3 : 3
+            step := bar.HasOwnProp("ArrowStep") ? bar.ArrowStep : 3
+            bar.Page.Offset += part = "Up" ? -step : step
             NativeListScrollApply(bar)
         }
         else
@@ -6839,6 +6858,8 @@ NativeListScrollMessage(entry, handle, message, wParam, lParam)
             ; Reuse the release-note scrollbar's proven capture and timer.
             StartUpdateNotesDrag(bar.Drag.PanelHwnd, bar.Thumb.Hwnd, bar.Track.Hwnd, bar.Drag,
                 bar.Page, bar.Refresh, wParam, lParam, message, handle)
+            if bar.Drag.Active && bar.HasOwnProp("PollDrag") && bar.PollDrag
+                SetTimer(bar.Drag.Timer, 0)
             if !bar.Drag.Active
                 JumpMissedUpdateList(bar.Page, bar.Track, bar.Refresh)
         }

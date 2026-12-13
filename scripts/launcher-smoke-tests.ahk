@@ -9116,6 +9116,10 @@ CheckExtensionFileEvidenceFixture()
             {Name: "Second A", Folder: "peer-b", Scan: installed}])
     if multiple.Files.Length != 1 || multiple.Files[1].Peers.Length != 2 || !multiple.Files[1].Eligible
         return false
+    groups := ExtensionReviewInstalledGroups(multiple)
+    if groups.Length != 2 || groups[1].Files.Length != 1 || groups[2].Files.Length != 1
+        || groups[1].Files[1] != groups[2].Files[1] || ExtensionReviewInstalledLines(groups).Length != 4
+        return false
     stale := root Chr(10) 'TestDataDir .= "-different"' Chr(10) 'FileAppend("B", TestDataDir "\test.log")'
     staleScan := ExtensionEvidenceScanText(stale, "Stale.ahk", true)
     if staleScan.Records.Length || !staleScan.Unknown
@@ -9126,7 +9130,7 @@ CheckExtensionFileEvidenceFixture()
         return false
     for count in [0, 1, 2, 10, 11, 256]
     {
-        expected := "Fix " (count > 10 ? "10+" : count) (count = 1 ? " File" : " Files") " and Install"
+        expected := "Amend " count (count = 1 ? " Conflict" : " Conflicts") " and Upload"
         if ExtensionReviewActionCaption(count, "Install") != expected
             return false
     }
@@ -9169,7 +9173,7 @@ CheckExtensionSelectedTransactionFixture(root)
             selected[ExtensionReviewGroupId(item.Groups[1])] := true
         }
         if ExtensionEvidenceSelectedCount(review.Files, selected) != 12
-            || ExtensionReviewActionCaption(12, "Install") != "Fix 10+ Files and Install"
+            || ExtensionReviewActionCaption(12, "Install") != "Amend 12 Conflicts and Upload"
             return false
         ; An invalid selection must not change even the first declaration.
         selected["invalid"] := true
@@ -9272,6 +9276,11 @@ CheckExtensionEnvironmentFixture()
         if review.Files.Length != 1 || review.Files[1].Peers[1].Name != "First fixture" || review.Hotkeys.Length != 1
             || !ExtensionReviewNeedsPrompt(review, "Run")
             return false
+        FileAppend(Chr(10) 'FileAppend("x", A_AppData "\fixture\" runtimeName)', first "\sample.ahk", "UTF-8-RAW")
+        incomplete := ExtensionReviewPaths(second)
+        if !incomplete.Unknown || !InStr(ExtensionReviewAnalysisText(incomplete, "Incoming fixture"), "First fixture:")
+            return false
+        ExtensionWriteText(first "\sample.ahk", code, "UTF-8-RAW")
         if !ExtensionRedirectPath(second, scan.Paths[1], "redirect-" NewLauncherFileId())
             return false
         if ExtensionScanPaths(second).Paths.Length || !(FileRead(first "\sample.ahk", "UTF-8") == code)
@@ -9331,7 +9340,10 @@ CheckExtensionReviewInputDispatch()
         peer := root "\peer"
         DirCreate(peer)
         FileAppend(source, peer "\fixture.ahk", "UTF-8-RAW")
-        MacroItems := [{Folder: peer, Name: "Installed fixture", Kind: "Macro", ProcessHandle: 0}]
+        primaryPeer := {Folder: peer, Name: "Installed fixture", Kind: "Macro", ProcessHandle: 0}
+        MacroItems := [primaryPeer]
+        secondPeer := root "\peer-two"
+        DirCreate(secondPeer)
         ; The input dispatcher must tolerate a launcher without a built viewport.
         if ReleaseMenuScroll()
             throw Error("Unexpected active menu drag before extension input fixture.")
@@ -9347,6 +9359,7 @@ CheckExtensionReviewInputDispatch()
             DirCreate(folder)
             path := folder "\fixture.ahk"
             fixtureSource := source
+            MacroItems := [primaryPeer]
             ; Reproduce the one-file review where clearing the last checkbox
             ; must disable Fix, not merely change the native checkmark.
             if action = "cancel"
@@ -9358,13 +9371,15 @@ CheckExtensionReviewInputDispatch()
                     fixtureSource .= 'global Extra' A_Index ' := A_AppData "\tes3np-review-extra\file-' A_Index '.ini"' Chr(10)
                         . 'FileAppend("x", Extra' A_Index ')' Chr(10)
                 ExtensionWriteText(peer "\fixture.ahk", fixtureSource, "UTF-8-RAW")
+                ExtensionWriteText(secondPeer "\fixture.ahk", fixtureSource, "UTF-8-RAW")
+                MacroItems.Push({Folder: secondPeer, Name: "Second installed fixture", Kind: "Macro", ProcessHandle: 0})
             }
             FileAppend(fixtureSource, path, "UTF-8-RAW")
             state := {Done: false, Result: "", Failure: 0, Sent: false, Started: A_TickCount,
-                Action: action, Phase: 0, Review: 0, ExpectedFiles: action = "many" ? 12 : action = "cancel" ? 1 : 2,
-                Caption: action = "accept" ? "Install Anyway"
-                    : action = "resolve" ? "Fix 2 Files and Install"
-                    : action = "partial" ? "Fix 1 File and Install" : "Cancel Installation",
+                Action: action, Phase: action = "many" ? -3 : 0, Review: 0, ExpectedFiles: action = "many" ? 12 : action = "cancel" ? 1 : 2,
+                Caption: action = "accept" ? "Ignore Conflicts and Upload"
+                    : action = "resolve" ? "Amend 2 Conflicts and Upload"
+                    : action = "partial" ? "Amend 1 Conflict and Upload" : "Cancel Extension Upload",
                 Message: index = 2 ? 0x0100 : 0x0202}
             button := AddStyledButton(owner, 10, 10, 300, 40, "Review fixture",
                 RunExtensionReviewInputFixture.Bind(folder, state))
@@ -9420,7 +9435,7 @@ CheckExtensionReviewInputDispatch()
         FileAppend("PASS: extension review long paths, full text and action geometry fit at Normal, Large and Extra Large text." Chr(10), "*")
         FileAppend("PASS: extension review accept, resolve, partial acceptance and cancel return through real mouse/key dispatch." Chr(10), "*")
         FileAppend("PASS: extension review single-file native row and Select All input updates count, caption and enabled state." Chr(10), "*")
-        FileAppend("PASS: extension review native card navigation preserves off-screen selection and complete path access." Chr(10), "*")
+        FileAppend("PASS: extension review native scrollbar navigation preserves off-screen selection and complete path access." Chr(10), "*")
         FileAppend("PASS: extension review defers close during active callbacks and ignores disposed notifications." Chr(10), "*")
     }
     finally
@@ -9455,6 +9470,26 @@ PollExtensionReviewInputFixture(state)
     }
     if state.Sent
         return
+    if state.Action = "many" && state.Phase = -2
+    {
+        for handle, face in ButtonFaces
+        {
+            if face.HasOwnProp("IsLabel") || !DllCall("IsWindowVisible", "Ptr", handle)
+                || face.Gui.Title != "tes3np - Affected Extensions" || face.Control.Text != "Close"
+                continue
+            found := false
+            for control in face.Gui
+                if control.Type = "ListBox" && DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x018B, "Ptr", 0, "Ptr", 0, "Int") = 2
+                    found := true
+            if !found || !state.Review.PopupOpen || DllCall("IsWindowEnabled", "Ptr", state.Review.Panel.Hwnd)
+                throw Error("Affected extensions popup lost a peer or its owner lock.")
+            if !DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int")
+                throw Error("Could not dismiss affected extensions popup.")
+            state.Phase := -1
+            return
+        }
+        return
+    }
     for handle, face in ButtonFaces
     {
         if face.HasOwnProp("IsLabel") || !DllCall("IsWindowVisible", "Ptr", handle)
@@ -9500,9 +9535,9 @@ PollExtensionReviewInputFixture(state)
                     return
                 }
             }
-            if state.Phase = 2 && review.Review.Files.Length = 1 && face.Control.Text = "Install Anyway"
+            if state.Phase = 2 && review.Review.Files.Length = 1 && face.Control.Text = "Ignore Conflicts and Upload"
             {
-                if review.Resolve.Enabled || review.Resolve.Text != "Fix 0 Files and Install"
+                if review.Resolve.Enabled || review.Resolve.Text != "Amend 0 Conflicts and Upload"
                     throw Error("Residual review must not silently resolve further conflicts.")
                 state.Sent := !!DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int")
                 state.Phase := 3
@@ -9512,6 +9547,27 @@ PollExtensionReviewInputFixture(state)
         }
         if state.Action = "many" && state.Phase < 5
         {
+            if state.Phase = -3
+            {
+                if review.Groups.Length != 2 || !IsObject(review.AffectedButton)
+                    throw Error("Affected extension count lost a confirmed installed peer.")
+                if !DllCall("PostMessageW", "Ptr", review.AffectedButton.Hwnd, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int")
+                    throw Error("Could not open affected extensions popup.")
+                state.Phase := -2
+                return
+            }
+            if state.Phase = -1
+            {
+                if review.PopupOpen
+                    return
+                if !DllCall("IsWindowEnabled", "Ptr", review.Panel.Hwnd) || !ExtensionReviewSelectionMatches(review)
+                    throw Error("Affected extensions popup changed parent selection or owner lock.")
+                CheckExtensionReviewVisibleCopy(panel, state.ExpectedFiles)
+                if !NativeListScrollVisibleProbe(review.Views[1].Bar) || !NativeListScrollVisibleProbe(review.InstalledBar)
+                    throw Error("Conflict comparison did not render the shared native gold scrollbar.")
+                state.Phase := 0
+                return
+            }
             view := review.Views[1]
             count := ExtensionEvidenceSelectedCount(review.Review.Files, review.Selected)
             firstCard := view.Cards[1]
@@ -9528,9 +9584,9 @@ PollExtensionReviewInputFixture(state)
             {
                 if count != state.ExpectedFiles - 1
                     return
-                if ExtensionReviewNativeCheck(firstCard.Check) || !view.Next.Enabled
+                if ExtensionReviewNativeCheck(firstCard.Check) || !view.Bar.Down.Visible
                     throw Error("First file did not deselect before scrolling.")
-                if !DllCall("PostMessageW", "Ptr", view.Next.Hwnd, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int")
+                if !DllCall("PostMessageW", "Ptr", view.Bar.Down.Hwnd, "UInt", 0x0201, "Ptr", 0, "Ptr", 0, "Int")
                     throw Error("Could not post Next card input.")
                 state.Phase := 2
                 return
@@ -9540,9 +9596,9 @@ PollExtensionReviewInputFixture(state)
                 if view.First != 2
                     return
                 if count != state.ExpectedFiles - 1 || !ExtensionReviewSelectionMatches(review)
-                    || !ExtensionReviewNativeCheck(firstCard.Check) || !view.Previous.Enabled
+                    || !ExtensionReviewNativeCheck(firstCard.Check) || !view.Bar.Up.Visible
                     throw Error("Scrolling changed the off-screen selection.")
-                if !DllCall("PostMessageW", "Ptr", view.Previous.Hwnd, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int")
+                if !DllCall("PostMessageW", "Ptr", view.Bar.Up.Hwnd, "UInt", 0x0201, "Ptr", 0, "Ptr", 0, "Int")
                     throw Error("Could not post Previous card input.")
                 state.Phase := 3
                 return
@@ -9668,7 +9724,7 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
             actions += 1
             captions := [control.Text]
             if control = state.Resolve
-                for count in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+                for count in [0, 1, 2, 9, 10, 11, 99, 100, 256]
                     captions.Push(ExtensionReviewActionCaption(count, "Install"))
             for caption in captions
             {
@@ -9690,14 +9746,25 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
         heading.GetPos(, &hy, , &hh)
         ; Check the actual scaled inset and reading area, allowing one
         ; pixel for independent rounding of the native child bounds.
-        cardScale := fw / (panel.NativePromptWidth - 56)
-        minInset := Floor(16 * cardScale)
-        minBody := card.Index <= expectedFiles ? (expectedFiles = 1 ? 120 : 100) : 60
+        cardScale := fw / (card.Index <= expectedFiles ? Floor((panel.NativePromptWidth - 56 - 24) / 2) - 36 : panel.NativePromptWidth - 56 - 36)
+        minInset := Max(0, Floor(8 * cardScale) - 1)
+        minBody := card.Index <= expectedFiles ? 48 : 64
         if bx - fx < minInset || fx + fw - bx - bw < minInset
-            || by - hy - hh + 1 < Floor(6 * cardScale)
+            || by - hy - hh + 1 < Floor(4 * cardScale)
             || bh + 1 < Floor(minBody * cardScale)
             throw Error("Conflict card reading area or padding is too small.")
-        for control in [card.Check, card.Title, card.Body, card.Copy, card.Status]
+        controls := [card.Check, card.Title, card.Body, card.Copy, card.Status]
+        if card.HasOwnProp("Details")
+        {
+            if card.Body.Visible || !card.Summary.Visible || card.Details.Text != "View Details"
+                throw Error("Diagnostic details must start collapsed.")
+            ExtensionReviewToggleDetails(state, card)
+            if !card.Body.Visible || card.Summary.Visible || card.Details.Text != "Hide Details"
+                throw Error("Diagnostic details did not expand.")
+            ExtensionReviewToggleDetails(state, card)
+            controls.Push(card.Summary, card.Details)
+        }
+        for control in controls
         {
             if !control.Visible
                 continue
@@ -9716,14 +9783,37 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
     if !state.Resolve.Enabled || state.Resolve.Text != ExtensionReviewActionCaption(expectedFiles, "Install")
         || !ExtensionReviewSelectionMatches(state)
         throw Error("Wrong initial resolution selection.")
+    if !IsObject(state.InstalledBar) || state.InstalledLines.Length != ExtensionReviewInstalledLines(state.Groups).Length
+        || state.Views[1].Bar = state.InstalledBar || !IsObject(state.InstalledView)
+        throw Error("Missing independent installed conflict list.")
     if state.Views[1].RowOffset != 0 || state.Views[1].Length != expectedFiles
-        || state.Views[1].Cards.Length != Min(expectedFiles, 2)
+        || state.Views[1].Cards.Length != Min(expectedFiles, 4)
         throw Error("Wrong bounded file-card viewport.")
     if state.Rows.Length > expectedFiles
     {
         if state.Views.Length != 2 || state.Views[2].RowOffset != expectedFiles
             || state.Views[2].Length != state.Rows.Length - expectedFiles || state.Views[2].Cards.Length != 1
             throw Error("Unconfirmed concerns were not separated from files.")
+    }
+    for slot, entry in state.InstalledView.Cards
+    {
+        item := state.InstalledView.Items[slot]
+        if entry.Heading.Visible != item.Heading || entry.File.Visible = item.Heading
+            || entry.Heading.Value != item.Text || entry.File.Value != item.Text
+            throw Error("Installed group rendering lost the exact matching file.")
+    }
+    ; Independently scroll the installed list without changing the incoming selection.
+    leftFirst := state.Views[1].First
+    if expectedFiles = 12 && state.Groups.Length > 1 && state.InstalledBar.Page.MaxOffset <= 1
+        throw Error("Large installed conflict list did not use its bounded scrollbar.")
+    if state.InstalledBar.Page.MaxOffset > 1
+    {
+        state.InstalledBar.Page.Offset := state.InstalledBar.Page.MaxOffset
+        NativeListScrollApply(state.InstalledBar)
+        if state.InstalledBar.Page.Offset <= 1 || state.Views[1].First != leftFirst || !ExtensionReviewSelectionMatches(state)
+            throw Error("Installed scrolling changed incoming selection or position.")
+        state.InstalledBar.Page.Offset := 1
+        NativeListScrollApply(state.InstalledBar)
     }
     ; Traverse every card, including off-screen paths and independent concerns.
     clipboard := ClipboardAll()
@@ -9765,7 +9855,7 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
     finally A_Clipboard := clipboard
     state.All.Value := 0
     ExtensionReviewReconcile(state)
-    if state.Resolve.Enabled || state.Resolve.Text != "Fix 0 Files and Install"
+    if state.Resolve.Enabled || state.Resolve.Text != "Amend 0 Conflicts and Upload"
         throw Error("Zero selection must leave resolve visibly disabled.")
     for card in state.Cards
         if card.Status.Text != ExtensionReviewCardStatus(state.Rows[card.Index], state.Selected)

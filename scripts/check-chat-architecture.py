@@ -3494,6 +3494,13 @@ expect(
     and 'UpdateNotesMouseWheel(bar.Lane.Hwnd, bar.Page, bar.Refresh' in macro_menu_ui
     and (chat_root / 'scrollbar-texture.b64').read_text(encoding='utf-8-sig').strip() in macro_menu_ui
     and 'CheckNativeListV2GoldScrollbar(editor)' in launcher_smoke_tests
+    and 'NativeListScrollLayout(bar)' in macro_menu_ui
+    and 'bar.ApplyViewport.Call(page.Offset)' in macro_menu_ui
+    and 'Installed scrolling changed incoming selection or position.' in launcher_smoke_tests
+    and 'Diagnostic details must start collapsed.' in launcher_smoke_tests
+    and 'Diagnostic details did not expand.' in launcher_smoke_tests
+    and 'Installed group rendering lost the exact matching file.' in launcher_smoke_tests
+    and 'Affected extensions popup lost a peer or its owner lock.' in launcher_smoke_tests
     and '+0x100 Hidden Background000000' in macro_menu_ui
     and '+0x100 +0x04000000 Hidden Background000000' not in macro_menu_ui
     and 'NativeGoldScrollFill(dc, left, top, right, bottom, 0x6FA6BC)' in macro_menu_ui
