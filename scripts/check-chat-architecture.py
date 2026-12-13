@@ -3512,6 +3512,10 @@ expect(
     and 'Compact Copy Path consumes too much of the normal-text row.' in launcher_smoke_tests
     and 'Incoming list lost its inset gold rim.' in launcher_smoke_tests
     and 'Installed group rendering lost the exact matching file.' in launcher_smoke_tests
+    and 'Incoming file icon is missing.' in launcher_smoke_tests
+    and 'Incoming file icon overlaps the filename or checkbox.' in launcher_smoke_tests
+    and 'Installed file icon visibility does not match the recycled row.' in launcher_smoke_tests
+    and 'Installed file icon overlaps the file label.' in launcher_smoke_tests
     and 'Affected extensions popup lost a peer or its owner lock.' in launcher_smoke_tests
     and '+0x100 Hidden Background000000' in macro_menu_ui
     and '+0x100 +0x04000000 Hidden Background000000' not in macro_menu_ui

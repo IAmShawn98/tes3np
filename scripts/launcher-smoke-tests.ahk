@@ -9753,6 +9753,40 @@ CheckExtensionReviewDeferredClose(state)
 }
 
 ; Validate the visible, scaled production dialog, not its unscaled draft.
+CheckExtensionReviewFileIcon(parts, shown)
+{
+    if parts.Length != 8
+        return false
+    for part in parts
+        if !part.HasOwnProp("ExtensionReviewDecoration") || part.Visible != shown
+            || !DllCall("IsWindow", "Ptr", part.Hwnd)
+            return false
+    parts[1].GetPos(, , &w, &h)
+    return w > 0 && h > 0
+}
+
+CheckExtensionReviewInstalledIcons(view)
+{
+    for slot, entry in view.Cards
+    {
+        item := view.Items[view.First + slot - 1]
+        expectedFile := item.Heading ? item.Text : SubStr(item.Text, 5)
+        if entry.Heading.Visible != item.Heading || entry.File.Visible = item.Heading
+            || entry.Divider.Visible != item.Heading
+            || entry.Heading.Value != item.Text || entry.File.Value != expectedFile
+            throw Error("Installed group rendering lost the exact matching file.")
+        if !CheckExtensionReviewFileIcon(entry.FileIcon, !item.Heading)
+            throw Error("Installed file icon visibility does not match the recycled row.")
+        if !item.Heading
+        {
+            entry.FileIcon[1].GetPos(&ix, &iy, &iw, &ih)
+            entry.File.GetPos(&fx, &fy, , &fh)
+            if ix + iw > fx || iy < fy || iy + ih > fy + fh + 1
+                throw Error("Installed file icon overlaps the file label.")
+        }
+    }
+}
+
 CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
 {
     global ButtonFaces, LauncherScale, AccessibilityTextSize
@@ -9825,6 +9859,12 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
                 if Abs((checkY + checkH / 2) - (fy + fh / 2)) > 2
                     || titleX != bx || checkX + checkW > titleX
                     throw Error("Native conflict checkbox or text column is misaligned.")
+                if !card.HasOwnProp("FileIcon") || !CheckExtensionReviewFileIcon(card.FileIcon, true)
+                    throw Error("Incoming file icon is missing.")
+                card.FileIcon[1].GetPos(&iconX, &iconY, &iconW, &iconH)
+                if iconX < fx || iconY < fy || iconX + iconW > titleX
+                    || iconY + iconH > checkY + 1
+                    throw Error("Incoming file icon overlaps the filename or checkbox.")
                 titleExtent := MeasureAccessibleSingleLineText(card.Title, card.Title.Text)
                 if titleExtent.Width > titleW || titleExtent.Height > titleH
                     throw Error("Conflict filename does not fit its measured title lane.")
@@ -9928,14 +9968,7 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
             || state.Views[2].Length != state.Rows.Length - expectedFiles || state.Views[2].Cards.Length != 1
             throw Error("Unconfirmed concerns were not separated from files.")
     }
-    for slot, entry in state.InstalledView.Cards
-    {
-        item := state.InstalledView.Items[slot]
-        if entry.Heading.Visible != item.Heading || entry.File.Visible = item.Heading
-            || entry.Divider.Visible != item.Heading
-            || entry.Heading.Value != item.Text || entry.File.Value != item.Text
-            throw Error("Installed group rendering lost the exact matching file.")
-    }
+    CheckExtensionReviewInstalledIcons(state.InstalledView)
     ; Independently scroll the installed list without changing the incoming selection.
     leftFirst := state.Views[1].First
     if expectedFiles = 12 && state.Groups.Length > 1 && state.InstalledBar.Page.MaxOffset <= 1
@@ -9946,8 +9979,10 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
         NativeListScrollApply(state.InstalledBar)
         if state.InstalledBar.Page.Offset <= 1 || state.Views[1].First != leftFirst || !ExtensionReviewSelectionMatches(state)
             throw Error("Installed scrolling changed incoming selection or position.")
+        CheckExtensionReviewInstalledIcons(state.InstalledView)
         state.InstalledBar.Page.Offset := 1
         NativeListScrollApply(state.InstalledBar)
+        CheckExtensionReviewInstalledIcons(state.InstalledView)
     }
     ; Traverse every card, including off-screen paths and independent concerns.
     clipboard := ClipboardAll()

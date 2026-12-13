@@ -2351,6 +2351,31 @@ ExtensionReviewFrame(panel, x, y, width, height, color, rim := 1)
     return {Frame: frame, Surface: surface}
 }
 
+; Small folded-page artwork built from native static rectangles. It uses
+; the existing prompt surface and scales with the other owned controls.
+; No font glyph, external file association or resource handle is required.
+ExtensionReviewAddFileIcon(panel, x, y)
+{
+    parts := []
+    for piece in [[0, 0, 14, 16, "C5A45C"], [2, 2, 10, 12, "1C140B"],
+        [10, 0, 4, 2, "1C140B"], [12, 2, 2, 2, "1C140B"],
+        [9, 2, 1, 4, "C5A45C"], [9, 5, 5, 1, "C5A45C"],
+        [4, 8, 6, 1, "EDE1C9"], [4, 11, 5, 1, "EDE1C9"]]
+    {
+        part := panel.Add("Text", "x" (x + piece[1]) " y" (y + piece[2])
+            " w" piece[3] " h" piece[4] " Background" piece[5] " -Tabstop")
+        part.ExtensionReviewDecoration := true
+        parts.Push(part)
+    }
+    return parts
+}
+
+ExtensionReviewSetFileIconVisible(parts, shown)
+{
+    for part in parts
+        part.Visible := shown
+}
+
 ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
 {
     panel := state.Panel
@@ -2473,7 +2498,11 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
             MoveStyledButton(card.Copy, left + inner - copyWidth,
                 y + Floor((bottom - y - copy.Height) / 2), copyWidth, copy.Height)
             if card.SeparateCheck
+            {
                 card.Check.Move(left, y + Floor((bottom - y - headingHeight) / 2), textInset - 8, headingHeight)
+                ; Reuse the existing gutter above the centered checkbox.
+                card.FileIcon := ExtensionReviewAddFileIcon(panel, left + 2, y + 3)
+            }
         }
         else
         {
@@ -2554,7 +2583,9 @@ ExtensionReviewBindInstalled(view)
     {
         item := view.Items[view.First + slot - 1]
         card.Heading.Value := item.Text
-        card.File.Value := item.Text
+        ; The file icon replaces the four-space display indent, not the name.
+        card.File.Value := item.Heading ? item.Text : SubStr(item.Text, 5)
+        ExtensionReviewSetFileIconVisible(card.FileIcon, !item.Heading)
         for control in [card.Heading, card.File]
         {
             DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x00B1, "Ptr", 0, "Ptr", 0)
@@ -2609,14 +2640,15 @@ ExtensionReviewBuildInstalled(state, x, y, width, bottom)
         SetAccessibleTextFont(panel, "s11 Bold cE5C477", LauncherThemeFont())
         heading := panel.Add("Edit", "x" rowX " y" y " w" rowWidth " h26 ReadOnly -Border -E0x200 Background1C140B cE5C477", "")
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-        file := panel.Add("Edit", "x" rowX " y" y " w" rowWidth " h26 ReadOnly -Border -E0x200 Background1C140B cEDE1C9", "")
+        file := panel.Add("Edit", "x" (rowX + 24) " y" y " w" (rowWidth - 24) " h26 ReadOnly -Border -E0x200 Background1C140B cEDE1C9", "")
         if !pitch
             pitch := Max(26, MeasureAccessibleSingleLineText(heading, "Extension").Height + 8,
                 MeasureAccessibleSingleLineText(file, "File name").Height + 8)
         heading.Move(, , , pitch - 2), file.Move(, , , pitch - 2)
         line := panel.Add("Text", "x" rowX " y" (y + pitch - 1) " w" rowWidth " h1 Background79633C")
         line.ExtensionReviewDecoration := true
-        view.Cards.Push({Heading: heading, File: file, Divider: line})
+        iconParts := ExtensionReviewAddFileIcon(panel, rowX + 3, y + Floor((pitch - 2 - 16) / 2))
+        view.Cards.Push({Heading: heading, File: file, Divider: line, FileIcon: iconParts})
         y += pitch
     }
     ExtensionReviewBindInstalled(view)
