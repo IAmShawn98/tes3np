@@ -2132,12 +2132,16 @@ ExtensionReviewAffectedMenu(state, *)
     {
         if IsObject(editor)
             try ExtensionReviewDetachBars({ScrollEditor: editor})
+        ; Match the native list dialog teardown: the comparison must be
+        ; eligible for activation when Windows destroys the nested group.
+        if locked && DllCall("IsWindow", "Ptr", owner)
+            DllCall("EnableWindow", "Ptr", owner, "Int", 1)
         if IsObject(popup)
             try CloseGoldNativePrompt(popup)
         if IsObject(editor)
             ExtensionReviewReleaseBars({ScrollEditor: editor})
-        if locked && DllCall("IsWindow", "Ptr", owner)
-            DllCall("EnableWindow", "Ptr", owner, "Int", 1)
+        if !state.Closed && LiveInterfaceWindowHwnd(state.Panel)
+            PaintPreparedWindow(state.Panel)
         if IsObject(state.ScrollEditor)
             state.ScrollEditor.Busy := false
         state.PopupOpen := false

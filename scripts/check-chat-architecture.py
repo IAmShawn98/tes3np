@@ -3545,6 +3545,22 @@ expect(
     and 'CheckNativeListV2TransferData()' in launcher_smoke_tests
     and 'CheckNativeListV2DragTransfer(editor)' in launcher_smoke_tests,
 )
+extension_environment = (ROOT / "src" / "ui" / "extension-environment.ahk").read_text(encoding="utf-8-sig")
+affected_extensions_close = section_between(extension_environment, "\nExtensionReviewAffectedMenu(state, *)\n{", "\nExtensionReviewDismissPopup(")
+expect(
+    "Nested affected extension review restores its eligible owner before teardown and verifies desktop scrollbars",
+    in_order(affected_extensions_close, 'if locked && DllCall("IsWindow", "Ptr", owner)',
+             'DllCall("EnableWindow", "Ptr", owner, "Int", 1)', 'CloseGoldNativePrompt(popup)',
+             'ExtensionReviewReleaseBars({ScrollEditor: editor})', 'PaintPreparedWindow(state.Panel)',
+             'state.PopupOpen := false')
+    and not any(token in affected_extensions_close for token in ['WinActivate(', 'WinRestore(', 'Show("Restore")'])
+    and 'CheckExtensionReviewScrollbars(review, "before affected popup")' in launcher_smoke_tests
+    and 'CheckExtensionReviewScrollbars(review, "after affected popup")' in launcher_smoke_tests
+    and 'NativeListScrollVisibleProbe(review.Views[1].Bar, "incoming " stage)' in launcher_smoke_tests
+    and 'NativeListScrollVisibleProbe(review.InstalledBar, "installed " stage)' in launcher_smoke_tests
+    and 'NativeListScrollVisibleProbe(state.Bar, "amendment")' in launcher_smoke_tests
+    and 'NativeListScrollProbeFailure(context, reason)' in launcher_smoke_tests
+)
 expect(
     "List modal closes re-enable their settings owner before popup destruction without forcing focus",
     in_order(v1_close, 'DllCall("EnableWindow", "Ptr", panel.Gui.Hwnd, "Int", 1)', 'CloseGoldNativePrompt(editor.Gui)')

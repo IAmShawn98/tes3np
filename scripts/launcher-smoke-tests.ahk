@@ -7971,10 +7971,11 @@ NativeListScrollPixelColor(control, x, y)
 
 ; Compare real desktop pixels with the cap artwork and a known thumb color.
 ; A WM_PRINTCLIENT-only test cannot detect a background covering the controls.
-NativeListScrollVisibleProbe(bar)
+NativeListScrollVisibleProbe(bar, context := "")
 {
     if bar.Thumb.Visible || !bar.Up.Visible || !bar.Track.Visible || !bar.Down.Visible
-        return false
+        return NativeListScrollProbeFailure(context, "overflow " bar.Page.MaxOffset ", thumb " (bar.Thumb.Visible ? 1 : 0)
+            ", up " (bar.Up.Visible ? 1 : 0) ", track " (bar.Track.Visible ? 1 : 0) ", down " (bar.Down.Visible ? 1 : 0))
     bar.Track.GetPos(&tx, &ty, &tw, &th)
     bar.Thumb.GetPos(&mx, &my, &mw, &mh)
     samples := []
@@ -7984,7 +7985,7 @@ NativeListScrollVisibleProbe(bar)
         x := cw // 2, y := ch // 2
         expected := NativeListScrollPixelColor(control, x, y)
         if expected = 0xFFFFFFFF || expected = 0x081017
-            return false
+            return NativeListScrollProbeFailure(context, "cap memory pixel " Format("{:08X}", expected))
         samples.Push({Control: control, X: x, Y: y, Color: expected})
     }
     samples.Push({Control: bar.Track, X: mx - tx + mw // 2, Y: my - ty + mh // 2, Color: 0x6FA6BC})
@@ -7994,7 +7995,7 @@ NativeListScrollVisibleProbe(bar)
         point := Buffer(8, 0)
         NumPut("Int", sample.X, "Int", sample.Y, point)
         if !DllCall("user32\ClientToScreen", "Ptr", sample.Control.Hwnd, "Ptr", point)
-            return false
+            return NativeListScrollProbeFailure(context, "client coordinate conversion failed")
         sample.ScreenX := NumGet(point, 0, "Int"), sample.ScreenY := NumGet(point, 4, "Int")
     }
     ; Only the desktop fixture waits for composition; production painting
@@ -8003,19 +8004,41 @@ NativeListScrollVisibleProbe(bar)
     {
         screen := DllCall("user32\GetDC", "Ptr", 0, "Ptr")
         if !screen
-            return false
+            return NativeListScrollProbeFailure(context, "desktop DC unavailable")
         matches := true
         try
         {
             for sample in samples
-                if DllCall("gdi32\GetPixel", "Ptr", screen, "Int", sample.ScreenX, "Int", sample.ScreenY, "UInt") != sample.Color
+            {
+                sample.Actual := DllCall("gdi32\GetPixel", "Ptr", screen, "Int", sample.ScreenX, "Int", sample.ScreenY, "UInt")
+                if sample.Actual != sample.Color
                     matches := false
+            }
         }
         finally DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", screen)
         if matches
             return true
         Sleep(25)
     }
+    ; Report fixed sample indices and colors only, never a desktop image or
+    ; absolute screen coordinates. Distinguish painter and presentation.
+    detail := ""
+    for index, sample in samples
+        if sample.Actual != sample.Color
+        {
+            memory := NativeListScrollPixelColor(sample.Control, sample.X, sample.Y)
+            detail .= " sample " index " expected " Format("{:08X}", sample.Color)
+                . " desktop " Format("{:08X}", sample.Actual) " memory " Format("{:08X}", memory)
+        }
+    root := DllCall("GetAncestor", "Ptr", bar.Track.Hwnd, "UInt", 2, "Ptr")
+    foreground := DllCall("GetForegroundWindow", "Ptr") = root
+    return NativeListScrollProbeFailure(context, "foreground " (foreground ? 1 : 0) detail)
+}
+
+NativeListScrollProbeFailure(context, reason)
+{
+    if context != ""
+        WriteMenuSmokeProgress("FAIL: scrollbar " context ": " reason)
     return false
 }
 
@@ -9781,6 +9804,7 @@ PollExtensionReviewInputFixtureCore(state)
             {
                 if review.Groups.Length != 2 || !IsObject(review.AffectedButton)
                     throw Error("Affected extension count lost a confirmed installed peer.")
+                CheckExtensionReviewScrollbars(review, "before affected popup")
                 if !DllCall("PostMessageW", "Ptr", review.AffectedButton.Hwnd, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int")
                     throw Error("Could not open affected extensions popup.")
                 state.Phase := -2
@@ -9794,8 +9818,7 @@ PollExtensionReviewInputFixtureCore(state)
                 if !DllCall("IsWindowEnabled", "Ptr", review.Panel.Hwnd) || !ExtensionReviewSelectionMatches(review)
                     throw Error("Affected extensions popup changed parent selection or owner lock.")
                 CheckExtensionReviewVisibleCopy(panel, state.ExpectedFiles)
-                if !NativeListScrollVisibleProbe(review.Views[1].Bar) || !NativeListScrollVisibleProbe(review.InstalledBar)
-                    throw Error("Conflict comparison did not render the shared native gold scrollbar.")
+                CheckExtensionReviewScrollbars(review, "after affected popup")
                 state.Phase := 0
                 return
             }
@@ -9925,6 +9948,17 @@ PollExtensionReviewInputFixtureCore(state)
 }
 
 
+CheckExtensionReviewScrollbars(review, stage)
+{
+    if review.Views[1].Bar.Page.MaxOffset <= 1 || review.InstalledBar.Page.MaxOffset <= 1
+        throw Error("Conflict comparison lost an overflowing viewport.")
+    if !NativeListScrollVisibleProbe(review.Views[1].Bar, "incoming " stage)
+        throw Error("Conflict comparison did not render the shared native gold scrollbar: incoming " stage ".")
+    if !NativeListScrollVisibleProbe(review.InstalledBar, "installed " stage)
+        throw Error("Conflict comparison did not render the shared native gold scrollbar: installed " stage ".")
+    WriteMenuSmokeProgress("PHASE | Extension review many scrollbars visible " stage)
+}
+
 PollExtensionAmendmentInputFixture(testState)
 {
     global ButtonFaces, LauncherRestoreModalDepth
@@ -9951,7 +9985,7 @@ PollExtensionAmendmentInputFixture(testState)
             if testState.AmendmentPhase = 1
             {
                 if state.Length != 12 || state.Cards.Length != 2 || state.Bar.Page.MaxOffset != 11
-                    || !NativeListScrollVisibleProbe(state.Bar)
+                    || !NativeListScrollVisibleProbe(state.Bar, "amendment")
                     throw Error("Amendment cards did not use bounded gold scrollbar recycling.")
                 CheckExtensionAmendmentVisibleCards(state)
                 card := state.Cards[1]
