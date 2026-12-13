@@ -7,6 +7,7 @@ $script:RegressionResults = [System.Collections.Generic.List[string]]::new()
 $buildStarted = [DateTime]::UtcNow.ToString('o')
 $buildCompleted = $false
 $menuReceipt = $null
+$extensionReviewReceipt = $null
 
 function Step([string]$Message) { Write-Host "BUILD CHECKPOINT | $Message" }
 
@@ -82,9 +83,11 @@ function Save-RegressionReport {
         $status = if ($buildCompleted) { 'PASS' } else { 'FAILED OR INCOMPLETE' }
         $lines = @("Build started UTC: $buildStarted", "Distribution build: $status")
         $lines += @($script:RegressionResults.ToArray())
-        if ($menuReceipt -and (Test-Path -LiteralPath $menuReceipt -PathType Leaf)) {
-            $lines += @(Get-Content -LiteralPath $menuReceipt -Encoding UTF8 |
-                Where-Object { $_ -match '^(PHASE \| [A-Za-z0-9 /-]+|TEST \| [A-Za-z0-9 /-]+ \| (START|(?:PASS|FAIL) \| [0-9]+ ms)|COMPLETE \| Compiled menu smoke test)$' })
+        foreach ($receipt in @($extensionReviewReceipt, $menuReceipt)) {
+            if ($receipt -and (Test-Path -LiteralPath $receipt -PathType Leaf)) {
+                $lines += @(Get-Content -LiteralPath $receipt -Encoding UTF8 |
+                    Where-Object { $_ -match '^(PHASE \| [A-Za-z0-9 /-]+|TEST \| [A-Za-z0-9 /-]+ \| (START|(?:PASS|FAIL) \| [0-9]+ ms)|COMPLETE \| Compiled (?:menu|extension review) smoke test)$' })
+            }
         }
         Set-Content -LiteralPath (Join-Path $reportFolder 'regression-summary.txt') -Value $lines -Encoding UTF8
         Step 'Local regression timing report: build/regression-summary.txt'
@@ -857,11 +860,35 @@ Bethesda Morrowind game data is not bundled and must be supplied by users.
     # compilation and logic validation. Preserve their actual visible windows,
     # z-order, foreground and pixel assertions rather than hiding the desktop.
     Step 'Desktop regression phase: temporary test windows may appear; avoid interacting with them.'
+    # Keep both suites mandatory and independently bounded. Extension input
+    # fixtures have their own watchdogs and must not inherit elapsed menu time.
+    $extensionReviewReceipt = Join-Path $buildRoot 'extension-review-smoke-failure.txt'
+    if (Test-Path -LiteralPath $extensionReviewReceipt) {
+        throw 'Compiled extension review smoke receipt must start absent.'
+    }
+    $extensionReviewArguments = '--check-extension-review-input "' + $extensionReviewReceipt + '"'
+    $extensionReviewCode = Invoke-BuildProcess $executable $extensionReviewArguments 'Compiled extension review smoke test' 30000 `
+        -WorkingDirectory $package -ShowOutput
+    if ($extensionReviewCode -ne 0) {
+        if (Test-Path -LiteralPath $extensionReviewReceipt -PathType Leaf) {
+            Write-Host (Get-Content -LiteralPath $extensionReviewReceipt -Raw -Encoding UTF8)
+        }
+        throw "Compiled extension review smoke test failed with code $extensionReviewCode."
+    }
+    if (!(Test-Path -LiteralPath $extensionReviewReceipt -PathType Leaf)) {
+        throw 'Compiled extension review smoke test did not produce a completion receipt.'
+    }
+    $extensionReviewLines = @(Get-Content -LiteralPath $extensionReviewReceipt -Encoding UTF8)
+    if ($extensionReviewLines.Count -eq 0 -or $extensionReviewLines[-1] -cne 'COMPLETE | Compiled extension review smoke test' -or
+        @($extensionReviewLines | Where-Object { $_ -match '^(FAIL:|TEST \| .+ \| FAIL \|)' }).Count -ne 0) {
+        throw 'Compiled extension review smoke test exited without successful completion of all checks.'
+    }
+    Step 'Compiled extension review smoke completion receipt verified.'
     $menuReceipt = Join-Path $buildRoot 'menu-smoke-failure.txt'
     if (Test-Path -LiteralPath $menuReceipt) {
         throw 'Compiled menu smoke receipt must start absent.'
     }
-    $menuArguments = '--check-owned-menu-scaling "' + $menuReceipt + '"'
+    $menuArguments = '--check-owned-menu-scaling "' + $menuReceipt + '" --extension-review-tested-separately'
     $menuCode = Invoke-BuildProcess $executable $menuArguments 'Compiled menu smoke test' 30000 `
         -WorkingDirectory $package -ShowOutput
     if ($menuCode -ne 0) {

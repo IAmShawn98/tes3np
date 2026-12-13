@@ -3311,7 +3311,7 @@ expect(
     '(!A_IsCompiled && args[1] = "--check")' in theme_probe
     and all(flag in theme_probe for flag in [
         "-expansion-window", "-page-compositor", "-cached-character-return",
-        "-owned-menu-scaling", "-game-login-card"])
+        "-owned-menu-scaling", "-extension-review-input", "-game-login-card"])
     and "-expansion-ui" not in theme_probe.split("return (!A_IsCompiled", 1)[-1]
     and in_order(theme_dispatch, "if LauncherCheckUsesThemeFont(args)", "InitializeLauncherMorrowindFont()")
     and "if LauncherCheckUsesThemeFont(A_Args)\n    PrepareBundledResources()\nRunLauncherChecks(A_Args)" in windows_build,
@@ -3615,6 +3615,27 @@ expect(
                  "$menuLines[-1] -cne 'COMPLETE | Compiled menu smoke test'",
                  'Compiled menu smoke completion receipt verified.', "'--check-chat-owner-visibility'",
                  "Step 'Packaging standalone executable'")
+)
+extension_review_smoke = section_between(launcher_smoke_tests, "\nCheckExtensionReviewSmoke()\n{", "\nCheckExtensionReviewInputDispatch()")
+expect(
+    "Compiled extension input regression is separately bounded and required before the remaining menu checks",
+    'case "--check-extension-review-input":' in launcher_smoke_tests
+    and in_order(extension_review_smoke, 'LauncherGui := Gui(', 'InitButtonPainter()',
+                 'CheckExtensionReviewInputDispatch()', 'ExitApp(217)',
+                 'WriteMenuSmokeProgress("COMPLETE | Compiled extension review smoke test")', 'ExitApp(0)')
+    and 'A_Args.Length = 3 && A_Args[1] = "--check-owned-menu-scaling" && A_Args[3] = "--extension-review-tested-separately"' in launcher_smoke_tests
+    and in_order(windows_build, 'Compiled extension review smoke receipt must start absent.',
+                 "'Compiled extension review smoke test' 30000", 'if ($extensionReviewCode -ne 0)',
+                 'Compiled extension review smoke test did not produce a completion receipt.',
+                 "$extensionReviewLines[-1] -cne 'COMPLETE | Compiled extension review smoke test'",
+                 'Compiled extension review smoke completion receipt verified.',
+                 'Compiled menu smoke receipt must start absent.', '--extension-review-tested-separately',
+                 "'Compiled menu smoke test' 30000", 'Compiled menu smoke completion receipt verified.',
+                 "'--check-chat-owner-visibility'")
+    and 'foreach ($receipt in @($extensionReviewReceipt, $menuReceipt))' in windows_build
+    and 'WriteMenuSmokeProgress("TEST | Extension review " action " | START")' in launcher_smoke_tests
+    and 'WriteMenuSmokeProgress("TEST | Extension review " action " | PASS | "' in launcher_smoke_tests
+    and 'state.Started > 15000' in launcher_smoke_tests
 )
 chat_typography = (chat_root / "GameChatTypography.cs").read_text(encoding="utf-8-sig")
 chat_web_loader = (chat_root / "GameChatWeb.cs").read_text(encoding="utf-8-sig")

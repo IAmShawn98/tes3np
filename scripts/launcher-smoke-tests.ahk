@@ -8,7 +8,7 @@ LauncherCheckUsesThemeFont(args)
     ; Keep the compiled --check and --check-expansion-ui probes resource-free.
     ; Source checks can use the source assets; compiled UI checks need extraction.
     return (!A_IsCompiled && args[1] = "--check")
-        || args[1] ~= "^--check(?:-expansion-window|-page-compositor|-cached-character-return|-owned-menu-scaling|-game-login-card)$"
+        || args[1] ~= "^--check(?:-expansion-window|-page-compositor|-cached-character-return|-owned-menu-scaling|-extension-review-input|-game-login-card)$"
 }
 
 RunLauncherChecks(args)
@@ -55,6 +55,8 @@ RunLauncherChecks(args)
             CheckCachedCharacterReturn()
         case "--check-owned-menu-scaling":
             CheckOwnedMenuScaling()
+        case "--check-extension-review-input":
+            CheckExtensionReviewSmoke()
         case "--check-game-login-card":
             ExitApp(CheckGameLoginCardStacking() && CheckNativeMacroOverlayStacking() ? 0 : 231)
     }
@@ -1143,7 +1145,7 @@ CheckCachedCharacterReturn()
 WriteMenuSmokeProgress(line)
 {
     try FileAppend(line Chr(10), "*")
-    if A_Args.Length = 2 && A_Args[1] = "--check-owned-menu-scaling"
+    if A_Args.Length >= 2 && (A_Args[1] = "--check-owned-menu-scaling" || A_Args[1] = "--check-extension-review-input")
         try FileAppend(line Chr(10), A_Args[2], "UTF-8-RAW")
 }
 
@@ -1312,7 +1314,7 @@ CheckOwnedMenuScaling()
         try FileAppend(detail, "**")
         ; The GUI-subsystem executable may lack usable stderr. The build owns
         ; this disposable receipt and prints it before reporting code 217.
-        if A_Args.Length = 2 && A_Args[1] = "--check-owned-menu-scaling"
+        if A_Args.Length >= 2 && A_Args[1] = "--check-owned-menu-scaling"
             try FileAppend(detail, A_Args[2], "UTF-8-RAW")
         ExitApp(217)
     }
@@ -4922,7 +4924,10 @@ CheckDisplaySettingsAndReleaseNotes()
     global V016SettingsGuiHwnd, InterfaceFrameCover
     RunMenuSmokeCase("Destroyed owner cleanup", () => CheckDestroyedInterfaceUpdateTarget())
     RunMenuSmokeCase("Prepared and replacement prompts", () => CheckPreparedNativePromptPresentation())
-    RunMenuSmokeCase("Extension path review input dispatch", () => CheckExtensionReviewInputDispatch())
+    ; The canonical build runs this fixture in its own required process.
+    ; A standalone menu check retains the complete original coverage.
+    if !(A_Args.Length = 3 && A_Args[1] = "--check-owned-menu-scaling" && A_Args[3] = "--extension-review-tested-separately")
+        RunMenuSmokeCase("Extension path review input dispatch", () => CheckExtensionReviewInputDispatch())
     RunMenuSmokeCase("Restore group and cloak ownership", () => CheckLauncherRestorePresentation())
     RunMenuSmokeCase("Real desktop frame capture", () => CheckExtremeDisplayFrameCoverage())
     if GetLauncherScaleForWorkArea(1920, 1040, 1.0) != 100
@@ -9384,6 +9389,28 @@ CheckExtensionEnvironmentFixture()
 
 ; Exercise both the initiating and closing messages through the production
 ; OnMessage handlers. Directly calling the close action would miss reentrancy.
+CheckExtensionReviewSmoke()
+{
+    global LauncherGui, LauncherScale, LauncherHeading
+    LauncherScale := 100, LauncherHeading := 0
+    LauncherGui := Gui("-Caption -Border", "Extension review smoke")
+    try
+    {
+        InitButtonPainter()
+        WriteMenuSmokeProgress("PHASE | Native extension review regression")
+        RunMenuSmokeCase("Extension path review input dispatch", () => CheckExtensionReviewInputDispatch())
+        LauncherGui.Destroy()
+    }
+    catch Error as err
+    {
+        detail := Format("FAIL: extension review - {} in {} at line {}: {}", Type(err), err.What, err.Line, SanitizeDiagnosticText(err.Message))
+        WriteMenuSmokeProgress(detail)
+        ExitApp(217)
+    }
+    WriteMenuSmokeProgress("COMPLETE | Compiled extension review smoke test")
+    ExitApp(0)
+}
+
 CheckExtensionReviewInputDispatch()
 {
     global LauncherGui, CharacterPage, ButtonFaces, LauncherScale, AccessibilityTextSize, MacroItems, MacroRoot
@@ -9421,6 +9448,8 @@ CheckExtensionReviewInputDispatch()
         CheckThemedReleaseIsolation(owner)
         for index, action in ["accept", "resolve", "cancel", "partial", "many", "deferred-cancel"]
         {
+            WriteMenuSmokeProgress("TEST | Extension review " action " | START")
+            caseBegan := A_TickCount
             LauncherScale := index = 2 ? 50 : index = 4 ? 70 : 100
             AccessibilityTextSize := index = 1 ? "Normal" : index = 2 ? "Large" : "Extra Large"
             folder := root "\import-20261211000000-" NewLauncherFileId()
@@ -9505,6 +9534,7 @@ CheckExtensionReviewInputDispatch()
                 SetTimer(probe, 0)
                 DestroyBookControl(button)
             }
+            WriteMenuSmokeProgress("TEST | Extension review " action " | PASS | " (A_TickCount - caseBegan) " ms")
         }
         FileAppend("PASS: extension review long paths, full text and action geometry fit at Normal, Large and Extra Large text." Chr(10), "*")
         FileAppend("PASS: extension review accept, resolve, partial acceptance and cancel return through real mouse/key dispatch." Chr(10), "*")
@@ -9594,12 +9624,24 @@ RunExtensionReviewInputFixture(folder, state, *)
 
 PollExtensionReviewInputFixture(state)
 {
+    try PollExtensionReviewInputFixtureCore(state)
+    catch Error as err
+    {
+        WriteMenuSmokeProgress("TEST | Extension review " state.Action " | FAIL | " (A_TickCount - state.Started) " ms")
+        WriteMenuSmokeProgress("FAIL: extension review input: " SanitizeDiagnosticText(err.Message))
+        ExitApp(217)
+    }
+}
+
+PollExtensionReviewInputFixtureCore(state)
+{
     global ButtonFaces, LauncherRestoreModalDepth
     if state.Done
         return
     if A_TickCount - state.Started > 15000
     {
-        FileAppend("FAIL: extension review input did not return." Chr(10), "**")
+        WriteMenuSmokeProgress("TEST | Extension review " state.Action " | FAIL | " (A_TickCount - state.Started) " ms")
+        WriteMenuSmokeProgress("FAIL: extension review input did not return. Review phase " state.Phase ", amendment phase " state.AmendmentPhase ".")
         ExitApp(217)
     }
     ; Resolve/partial/many use the actual new destination modal. Do not
