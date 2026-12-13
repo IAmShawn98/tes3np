@@ -3637,6 +3637,19 @@ expect(
     and 'WriteMenuSmokeProgress("TEST | Extension review " action " | PASS | "' in launcher_smoke_tests
     and 'state.Started > 15000' in launcher_smoke_tests
 )
+extension_start_fixture = section_between(launcher_smoke_tests, "\nStartExtensionReviewFixtureAction(state)\n{", "\nPostExtensionReviewFixtureAction(")
+expect(
+    "Native extension review initiation acknowledges the captured press before posting release",
+    'StartExtensionReviewFixtureAction(state)' in launcher_smoke_tests
+    and in_order(extension_start_fixture, 'if PressedButton || DllCall("GetCapture", "Ptr")',
+                 '"UInt", 0x0201', 'while PressedButton != handle || DllCall("GetCapture", "Ptr") != handle',
+                 'A_TickCount - began >= 1000', '"UInt", 0x0202')
+    and 'PostExtensionReviewFixtureAction(handle, state.Message)' in extension_start_fixture
+    and 'state.Entered := true' in launcher_smoke_tests
+    and 'state.ReviewSeen := true' in launcher_smoke_tests
+    and 'testState.AmendmentSeen := true' in launcher_smoke_tests
+    and 'state.Started > 15000' in launcher_smoke_tests
+)
 chat_typography = (chat_root / "GameChatTypography.cs").read_text(encoding="utf-8-sig")
 chat_web_loader = (chat_root / "GameChatWeb.cs").read_text(encoding="utf-8-sig")
 updates_html = (chat_web / "server-updates.html").read_text(encoding="utf-8-sig")

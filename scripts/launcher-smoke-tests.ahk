@@ -9474,7 +9474,7 @@ CheckExtensionReviewInputDispatch()
             FileAppend(fixtureSource, path, "UTF-8-RAW")
             state := {Done: false, Result: "", Failure: 0, Sent: false, Started: A_TickCount,
                 Action: action, Phase: action = "many" ? -3 : 0, Review: 0, AmendmentPhase: 0,
-                CustomFolder: customFolder,
+                CustomFolder: customFolder, Entered: false, ReviewSeen: false, AmendmentSeen: false, InitialHandle: 0,
                 ExpectedFiles: action = "many" ? 12 : action = "cancel" ? 1 : 2,
                 Caption: action = "accept" ? "Ignore Conflicts and Upload"
                     : action = "resolve" ? "Amend 2 Conflicts and Upload"
@@ -9483,12 +9483,12 @@ CheckExtensionReviewInputDispatch()
             button := AddStyledButton(owner, 10, 10, 300, 40, "Review fixture",
                 RunExtensionReviewInputFixture.Bind(folder, state))
             ButtonFaces[button.Hwnd].DeferredAction := true
+            state.InitialHandle := button.Hwnd
             probe := PollExtensionReviewInputFixture.Bind(state)
             SetTimer(probe, 25)
             try
             {
-                if !PostExtensionReviewFixtureAction(button.Hwnd, state.Message)
-                    throw Error("Could not post initiating review input.")
+                StartExtensionReviewFixtureAction(state)
                 while !state.Done
                     Sleep(20)
                 if IsObject(state.Failure)
@@ -9557,6 +9557,41 @@ CheckExtensionReviewInputDispatch()
     }
 }
 
+; Dispatch the initiating native click in two acknowledged steps. A queued
+; mouse-up is not evidence that the preceding mouse-down captured its target.
+StartExtensionReviewFixtureAction(state)
+{
+    global ButtonFaces, PressedButton
+    handle := state.InitialHandle
+    if !ButtonFaces.Has(handle) || !DllCall("IsWindowVisible", "Ptr", handle)
+        || !DllCall("IsWindowEnabled", "Ptr", handle)
+        || !DllCall("IsWindowEnabled", "Ptr", ButtonFaces[handle].Window)
+        throw Error("Initiating review button or its owner is not ready.")
+    if state.Message = 0x0100
+    {
+        if !PostExtensionReviewFixtureAction(handle, state.Message)
+            throw Error("Could not post initiating review key input.")
+        WriteMenuSmokeProgress("PHASE | Extension review " state.Action " key posted")
+        return
+    }
+    if PressedButton || DllCall("GetCapture", "Ptr")
+        throw Error("Initiating review click inherited an active capture.")
+    point := 5 | (5 << 16)
+    if !DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0201, "Ptr", 1, "Ptr", point, "Int")
+        throw Error("Could not post initiating review press.")
+    began := A_TickCount
+    while PressedButton != handle || DllCall("GetCapture", "Ptr") != handle
+    {
+        if A_TickCount - began >= 1000
+            throw Error("Initiating review press did not acquire native capture.")
+        Sleep(10)
+    }
+    WriteMenuSmokeProgress("PHASE | Extension review " state.Action " press captured")
+    if !DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0202, "Ptr", 0, "Ptr", point, "Int")
+        throw Error("Could not post initiating review release.")
+    WriteMenuSmokeProgress("PHASE | Extension review " state.Action " release posted")
+}
+
 PostExtensionReviewFixtureAction(handle, message)
 {
     if message = 0x0100
@@ -9616,6 +9651,8 @@ CheckThemedReleaseIsolation(owner)
 
 RunExtensionReviewInputFixture(folder, state, *)
 {
+    state.Entered := true
+    WriteMenuSmokeProgress("PHASE | Extension review " state.Action " callback entered")
     try state.Result := CheckExtensionPathReview(folder, "Conflict review fixture with a deliberately long extension display name", true)
     catch Error as err
         state.Failure := err
@@ -9635,13 +9672,20 @@ PollExtensionReviewInputFixture(state)
 
 PollExtensionReviewInputFixtureCore(state)
 {
-    global ButtonFaces, LauncherRestoreModalDepth
+    global ButtonFaces, LauncherRestoreModalDepth, PressedButton
     if state.Done
         return
     if A_TickCount - state.Started > 15000
     {
         WriteMenuSmokeProgress("TEST | Extension review " state.Action " | FAIL | " (A_TickCount - state.Started) " ms")
-        WriteMenuSmokeProgress("FAIL: extension review input did not return. Review phase " state.Phase ", amendment phase " state.AmendmentPhase ".")
+        pending := ButtonFaces.Has(state.InitialHandle) && ButtonFaces[state.InitialHandle].HasOwnProp("ActionPending")
+            && ButtonFaces[state.InitialHandle].ActionPending
+        visible := !!WinExist("tes3np - Extension Conflict Detected ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
+        WriteMenuSmokeProgress("FAIL: extension review input did not return. Review phase " state.Phase ", amendment phase " state.AmendmentPhase
+            ". Entered " (state.Entered ? 1 : 0) ", review seen " (state.ReviewSeen ? 1 : 0)
+            ", review visible " (visible ? 1 : 0) ", amendment seen " (state.AmendmentSeen ? 1 : 0)
+            ", initial pending " (pending ? 1 : 0) ", initial pressed " (PressedButton = state.InitialHandle ? 1 : 0)
+            ", initial captured " (DllCall("GetCapture", "Ptr") = state.InitialHandle ? 1 : 0) ".")
         ExitApp(217)
     }
     ; Resolve/partial/many use the actual new destination modal. Do not
@@ -9681,6 +9725,11 @@ PollExtensionReviewInputFixtureCore(state)
         if !IsObject(review) || review.Closed || review.CallbackDepth
             continue
         state.Review := review
+        if !state.ReviewSeen
+        {
+            state.ReviewSeen := true
+            WriteMenuSmokeProgress("PHASE | Extension review " state.Action " comparison visible")
+        }
         if LauncherRestoreModalDepth < 1
             throw Error("Live conflict review lacks its native restore scope.")
         if state.Action = "deferred-cancel"
@@ -9735,6 +9784,7 @@ PollExtensionReviewInputFixtureCore(state)
                 if !DllCall("PostMessageW", "Ptr", review.AffectedButton.Hwnd, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int")
                     throw Error("Could not open affected extensions popup.")
                 state.Phase := -2
+                WriteMenuSmokeProgress("PHASE | Extension review many affected popup queued")
                 return
             }
             if state.Phase = -1
@@ -9887,6 +9937,11 @@ PollExtensionAmendmentInputFixture(testState)
         state := panel.ExtensionAmendmentState
         if state.Closed || state.Busy
             return true
+        if !testState.AmendmentSeen
+        {
+            testState.AmendmentSeen := true
+            WriteMenuSmokeProgress("PHASE | Extension review " testState.Action " amendment visible")
+        }
         if LauncherRestoreModalDepth < 1 || !IsObject(state.Plan) || !state.Cards.Length
             throw Error("Amendment modal did not preserve its native ownership scope.")
         if testState.AmendmentPhase = 3
