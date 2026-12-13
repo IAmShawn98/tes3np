@@ -9748,9 +9748,9 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
         ; pixel for independent rounding of the native child bounds.
         cardScale := fw / (card.Index <= expectedFiles ? Floor((panel.NativePromptWidth - 56 - 24) / 2) - 36 : panel.NativePromptWidth - 56 - 36)
         minInset := Max(0, Floor(8 * cardScale) - 1)
-        minBody := card.Index <= expectedFiles ? 48 : 64
+        minBody := card.Index <= expectedFiles ? 46 : 132
         if bx - fx < minInset || fx + fw - bx - bw < minInset
-            || by - hy - hh + 1 < Floor(4 * cardScale)
+            || by - hy - hh + 1 < Floor(3 * cardScale)
             || bh + 1 < Floor(minBody * cardScale)
             throw Error("Conflict card reading area or padding is too small.")
         controls := [card.Check, card.Title, card.Body, card.Copy, card.Status]
@@ -9758,10 +9758,24 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
         {
             if card.Body.Visible || !card.Summary.Visible || card.Details.Text != "View Details"
                 throw Error("Diagnostic details must start collapsed.")
+            card.Frame.GetPos(, , , &collapsedFrame)
+            state.Resolve.GetPos(, &collapsedActionY)
             ExtensionReviewToggleDetails(state, card)
+            card.Frame.GetPos(, , , &expandedFrame)
+            state.Resolve.GetPos(, &expandedActionY)
+            DllCall("GetClientRect", "Ptr", panel.Hwnd, "Ptr", bounds)
+            card.Body.GetPos(&detailX, &detailY, &detailW, &detailH)
             if !card.Body.Visible || card.Summary.Visible || card.Details.Text != "Hide Details"
+                || expandedFrame <= collapsedFrame || expandedActionY <= collapsedActionY
+                || NumGet(bounds, 12, "Int") <= height
+                || detailY + detailH > expandedActionY || !ExtensionReviewSelectionMatches(state)
                 throw Error("Diagnostic details did not expand.")
             ExtensionReviewToggleDetails(state, card)
+            card.Frame.GetPos(, , , &restoredFrame)
+            state.Resolve.GetPos(, &restoredActionY)
+            DllCall("GetClientRect", "Ptr", panel.Hwnd, "Ptr", bounds)
+            if restoredFrame != collapsedFrame || restoredActionY != collapsedActionY || NumGet(bounds, 12, "Int") != height
+                throw Error("Diagnostic collapse did not restore the original layout.")
             controls.Push(card.Summary, card.Details)
         }
         for control in controls
@@ -9789,6 +9803,14 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
     if state.Views[1].RowOffset != 0 || state.Views[1].Length != expectedFiles
         || state.Views[1].Cards.Length != Min(expectedFiles, 4)
         throw Error("Wrong bounded file-card viewport.")
+    if expectedFiles = 1
+    {
+        view := state.Views[1]
+        view.Cards[1].Frame.GetPos(, , , &rowHeight)
+        view.Bar.Lane.GetPos(, , , &viewportHeight)
+        if viewportHeight > rowHeight + 2 || view.Bar.Page.MaxOffset != 1
+            throw Error("Single conflict reserved unused row space.")
+    }
     if state.Rows.Length > expectedFiles
     {
         if state.Views.Length != 2 || state.Views[2].RowOffset != expectedFiles
@@ -9829,8 +9851,23 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
                 {
                     row := state.Rows[card.Index]
                     seen[card.Index] := true
-                    if !(StrReplace(card.Body.Value, Chr(13)) == StrReplace(ExtensionReviewCardText(row), Chr(13)))
-                        throw Error("Full card text or path lost.")
+                    if !(StrReplace(card.Body.Value, Chr(13)) == StrReplace(ExtensionReviewRenderedBody(card, row), Chr(13)))
+                        throw Error("Conflict row display text lost.")
+                    if view.Files
+                    {
+                        editRect := Buffer(16, 0)
+                        DllCall("SendMessageW", "Ptr", card.Body.Hwnd, "UInt", 0x00B2, "Ptr", 0, "Ptr", editRect)
+                        nativeWidth := NumGet(editRect, 8, "Int") - NumGet(editRect, 0, "Int")
+                        nativeHeight := NumGet(editRect, 12, "Int") - NumGet(editRect, 4, "Int")
+                        lines := StrSplit(StrReplace(card.Body.Value, Chr(13)), Chr(10))
+                        if lines.Length < 2 || lines[2] = "" || MeasureAccessibleSingleLineText(card.Body, lines[2]).Width > nativeWidth
+                            || MeasureAccessibleWrappedText(card.Body, card.Body.Value, Max(1, nativeWidth)) > nativeHeight + 1
+                            throw Error("Conflict row path or explanation is clipped.")
+                        SplitPath(row.Path, &leaf)
+                        if MeasureAccessibleSingleLineText(card.Body, "...\" leaf).Width <= nativeWidth - 16
+                            && SubStr(lines[2], -StrLen(leaf)) != leaf
+                            throw Error("Abbreviated conflict path lost its filename.")
+                    }
                     if card.Status.Text != ExtensionReviewCardStatus(row, state.Selected)
                         throw Error("Card selection status is stale.")
                     if row.Path != ""

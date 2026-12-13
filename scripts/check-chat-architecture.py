@@ -3499,6 +3499,10 @@ expect(
     and 'Installed scrolling changed incoming selection or position.' in launcher_smoke_tests
     and 'Diagnostic details must start collapsed.' in launcher_smoke_tests
     and 'Diagnostic details did not expand.' in launcher_smoke_tests
+    and 'Diagnostic collapse did not restore the original layout.' in launcher_smoke_tests
+    and 'Single conflict reserved unused row space.' in launcher_smoke_tests
+    and 'Conflict row path or explanation is clipped.' in launcher_smoke_tests
+    and 'Abbreviated conflict path lost its filename.' in launcher_smoke_tests
     and 'Installed group rendering lost the exact matching file.' in launcher_smoke_tests
     and 'Affected extensions popup lost a peer or its owner lock.' in launcher_smoke_tests
     and '+0x100 Hidden Background000000' in macro_menu_ui
