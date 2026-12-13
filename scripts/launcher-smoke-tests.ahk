@@ -9470,12 +9470,13 @@ CheckExtensionReviewInputDispatch()
         OnMessage(0x0215, HandleCaptureLost)
         OnMessage(0x0100, HandleThemedButtonKey)
         CheckThemedReleaseIsolation(owner)
-        for index, action in ["accept", "resolve", "cancel", "partial", "many", "deferred-cancel"]
+        for index, action in ["accept", "resolve", "cancel", "partial", "many", "deferred-cancel",
+            "warning-accept", "warning-cancel", "warning-extra"]
         {
             WriteMenuSmokeProgress("TEST | Extension review " action " | START")
             caseBegan := A_TickCount
-            LauncherScale := index = 2 ? 50 : index = 4 ? 70 : 100
-            AccessibilityTextSize := index = 1 ? "Normal" : index = 2 ? "Large" : "Extra Large"
+            LauncherScale := (index = 2 || index = 8) ? 50 : index = 4 ? 70 : 100
+            AccessibilityTextSize := (index = 1 || index = 7) ? "Normal" : (index = 2 || index = 8) ? "Large" : "Extra Large"
             folder := root "\import-20261211000000-" NewLauncherFileId()
             DirCreate(folder)
             path := folder "\fixture.ahk"
@@ -9495,16 +9496,26 @@ CheckExtensionReviewInputDispatch()
                 ExtensionWriteText(secondPeer "\fixture.ahk", fixtureSource, "UTF-8-RAW")
                 MacroItems.Push({Folder: secondPeer, Name: "Second installed fixture", Kind: "Macro", ProcessHandle: 0})
             }
+            warningOnly := InStr(action, "warning-") = 1
+            if warningOnly
+            {
+                MacroItems := []
+                ; Known external file and directory accesses, plus an unresolved path.
+                fixtureSource .= Chr(10) 'DirCreate(FixtureDataDir)' Chr(10)
+                    . 'FileAppend("unverified", UnknownFixturePath)' Chr(10)
+            }
             FileAppend(fixtureSource, path, "UTF-8-RAW")
             state := {Done: false, Result: "", Failure: 0, Sent: false, Started: A_TickCount,
                 Action: action, Phase: action = "many" ? -3 : 0, Review: 0, AmendmentPhase: 0,
                 CustomFolder: customFolder, Entered: false, ReviewSeen: false, AmendmentSeen: false, InitialHandle: 0,
                 PresentationWaits: Map(),
-                ExpectedFiles: action = "many" ? 12 : action = "cancel" ? 1 : 2,
-                Caption: action = "accept" ? "Ignore Conflicts and Upload"
+                ExpectedFiles: warningOnly ? 0 : action = "many" ? 12 : action = "cancel" ? 1 : 2,
+                WarningOnly: warningOnly,
+                Caption: warningOnly ? (action = "warning-cancel" ? "Cancel Upload" : "Finish and Upload")
+                    : action = "accept" ? "Ignore Conflicts and Upload"
                     : action = "resolve" ? "Amend 2 Conflicts and Upload"
                     : action = "partial" ? "Amend 1 Conflict and Upload" : "Cancel Extension Upload",
-                Message: index = 2 ? 0x0100 : 0x0202}
+                Message: (index = 2 || index = 8) ? 0x0100 : 0x0202}
             button := AddStyledButton(owner, 10, 10, 300, 40, "Review fixture",
                 RunExtensionReviewInputFixture.Bind(folder, state))
             ButtonFaces[button.Hwnd].DeferredAction := true
@@ -9518,7 +9529,8 @@ CheckExtensionReviewInputDispatch()
                     Sleep(20)
                 if IsObject(state.Failure)
                     throw state.Failure
-                expected := action = "accept" || action = "partial" ? "accepted" : action = "resolve" ? "resolved" : false
+                expected := (action = "accept" || action = "partial" || action = "warning-accept" || action = "warning-extra")
+                    ? "accepted" : action = "resolve" ? "resolved" : false
                 if !state.Sent || state.Result != expected
                     throw Error("Extension review choice did not return the expected result.")
                 if (action = "resolve" || action = "partial") && state.AmendmentPhase != 3
@@ -9538,6 +9550,7 @@ CheckExtensionReviewInputDispatch()
                 if !DllCall("IsWindowEnabled", "Ptr", owner.Hwnd)
                     || WinExist("tes3np - Extension Conflict Detected ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
                     || WinExist("tes3np - Amend Extension Conflicts ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
+                    || WinExist("tes3np - Extension Warning ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
                     throw Error("Extension review did not release its modal owner.")
                 if action = "resolve"
                 {
@@ -9566,6 +9579,7 @@ CheckExtensionReviewInputDispatch()
         FileAppend("PASS: extension review single-file native row and Select All input updates count, caption and enabled state." Chr(10), "*")
         FileAppend("PASS: extension review native scrollbar navigation preserves off-screen selection and complete path access." Chr(10), "*")
         FileAppend("PASS: extension review defers close during active callbacks and ignores disposed notifications." Chr(10), "*")
+        FileAppend("PASS: warning-only upload review has fixed controls, readable findings, exact path copy and explicit accept/cancel." Chr(10), "*")
     }
     finally
     {
@@ -9705,7 +9719,8 @@ PollExtensionReviewInputFixtureCore(state)
         WriteMenuSmokeProgress("TEST | Extension review " state.Action " | FAIL | " (A_TickCount - state.Started) " ms")
         pending := ButtonFaces.Has(state.InitialHandle) && ButtonFaces[state.InitialHandle].HasOwnProp("ActionPending")
             && ButtonFaces[state.InitialHandle].ActionPending
-        visible := !!WinExist("tes3np - Extension Conflict Detected ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
+        visible := !!WinExist((state.WarningOnly ? "tes3np - Extension Warning" : "tes3np - Extension Conflict Detected")
+            " ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
         WriteMenuSmokeProgress("FAIL: extension review input did not return. Review phase " state.Phase ", amendment phase " state.AmendmentPhase
             ". Entered " (state.Entered ? 1 : 0) ", review seen " (state.ReviewSeen ? 1 : 0)
             ", review visible " (visible ? 1 : 0) ", amendment seen " (state.AmendmentSeen ? 1 : 0)
@@ -9746,7 +9761,7 @@ PollExtensionReviewInputFixtureCore(state)
     for handle, face in ButtonFaces
     {
         if face.HasOwnProp("IsLabel") || !DllCall("IsWindowVisible", "Ptr", handle)
-            || face.Gui.Title != "tes3np - Extension Conflict Detected"
+            || face.Gui.Title != (state.WarningOnly ? "tes3np - Extension Warning" : "tes3np - Extension Conflict Detected")
             continue
         panel := face.Gui
         review := panel.ExtensionReviewState
@@ -9762,6 +9777,49 @@ PollExtensionReviewInputFixtureCore(state)
         }
         if LauncherRestoreModalDepth < 1
             throw Error("Live conflict review lacks its native restore scope.")
+        if state.WarningOnly
+        {
+            card := review.Cards[1]
+            if state.Phase = 0
+            {
+                if review.DetailExpanded || !PostExtensionReviewFixtureAction(card.Details.Hwnd, 0x0100)
+                    throw Error("Warning details did not start collapsed or accept native input.")
+                state.Phase := 1
+                return
+            }
+            if state.Phase = 1
+            {
+                if !review.DetailExpanded
+                    return
+                if card.Details.Text != "Hide Details" || !PostExtensionReviewFixtureAction(card.Details.Hwnd, 0x0100)
+                    throw Error("Warning details did not expand through native input.")
+                state.Phase := 2
+                return
+            }
+            if state.Phase = 2
+            {
+                if review.DetailExpanded
+                    return
+                if !PostExtensionReviewFixtureAction(review.Views[1].Next.Hwnd, 0x0100)
+                    throw Error("Could not post warning next-finding input.")
+                state.Phase := 3
+                return
+            }
+            if state.Phase = 3
+            {
+                if review.Views[1].First != 2
+                    return
+                if !PostExtensionReviewFixtureAction(review.Views[1].Previous.Hwnd, 0x0100)
+                    throw Error("Could not post warning previous-finding input.")
+                state.Phase := 4
+                return
+            }
+            if review.Views[1].First != 1 || face.Control.Text != state.Caption
+                continue
+            CheckExtensionWarningVisibleCopy(panel)
+            state.Sent := PostExtensionReviewFixtureAction(handle, state.Message)
+            return
+        }
         if state.Action = "deferred-cancel"
         {
             CheckExtensionReviewVisibleCopy(panel, state.ExpectedFiles)
@@ -10158,6 +10216,163 @@ CheckExtensionReviewInstalledIcons(view)
                 throw Error("Installed file icon overlaps the file label.")
         }
     }
+}
+
+CheckExtensionWarningVisibleCopy(panel)
+{
+    global ButtonFaces
+    state := panel.ExtensionReviewState
+    if !state.WarningOnly || state.Review.Files.Length || state.Selected.Count || IsObject(state.Resolve)
+        || state.Views.Length != 1 || state.Cards.Length != 1
+        || state.Accept.Text != "Finish and Upload" || state.Cancel.Text != "Cancel Upload"
+        || !state.Accept.Enabled || !state.Cancel.Enabled
+        throw Error("Warning-only review exposes conflict resolution or incorrect upload actions.")
+    footerActions := 0, warningTitle := false, incomingRole := false
+    for control in state.FooterControls
+        if ButtonFaces.Has(control.Hwnd) && !ButtonFaces[control.Hwnd].HasOwnProp("IsLabel")
+            footerActions += 1
+    for control in panel
+        if control.HasOwnProp("ChoiceCopySource")
+        {
+            warningTitle := warningTitle || control.ChoiceCopySource = "Extension Warning"
+            incomingRole := incomingRole || control.ChoiceCopySource = "NEW EXTENSION"
+        }
+    if footerActions != 2 || !warningTitle || !incomingRole
+        throw Error("Warning-only review lacks its distinct heading or two footer actions.")
+    view := state.Views[1], card := view.Cards[1]
+    if view.Length != state.Rows.Length || view.Length < 3 || IsObject(view.Bar)
+        throw Error("Warning findings lack independent fixed navigation.")
+    scale := panel.HasOwnProp("OwnedContentScale") ? panel.OwnedContentScale : 1.0
+    card.Body.GetPos(, , , &bodyH)
+    if bodyH + 1 < Floor(180 * scale)
+        throw Error("Warning information reading area is too small.")
+    controls := [view.Previous, view.Position, view.Next, card.Title, card.Details, card.Body,
+        card.PathLabel, card.Path, card.Copy, card.Feedback, state.Accept, state.Cancel]
+    fixed := []
+    for control in controls
+    {
+        control.GetPos(&x, &y, &w, &h)
+        fixed.Push({X: x, Y: y, W: w, H: h})
+    }
+    clipboard := ClipboardAll()
+    sawFile := false, sawDirectory := false, sawPathless := false
+    try
+    {
+        Loop view.Length
+        {
+            index := A_Index
+            if card.Index != index || view.Position.Text != "Finding " index " of " view.Length
+                || view.Previous.Enabled != (index > 1) || view.Next.Enabled != (index < view.Length)
+                throw Error("Warning finding navigation lost its identity.")
+            row := state.Rows[index], labels := ExtensionReviewWarningPathLabels(row)
+            if card.Title.Text != ExtensionReviewDisplayName(row)
+                || card.PathLabel.Text != labels.Label || !(card.Path.Value == row.Path)
+                || card.Copy.Visible != (row.Path != "") || card.Copy.Enabled != (row.Path != "")
+                || card.Path.Visible != (row.Path != "") || card.Feedback.Text != ""
+                throw Error("Warning path presentation does not match the retained finding.")
+            if row.Path != ""
+            {
+                sawFile := sawFile || labels.Button = "Copy File Path"
+                sawDirectory := sawDirectory || labels.Button = "Copy Directory Path"
+                if card.Copy.Text != labels.Button
+                    throw Error("Warning copy button does not identify its path.")
+                ExtensionReviewCopyPath(state, card)
+                if !(A_Clipboard == row.Path) || card.Feedback.Text != "Path copied."
+                    throw Error("Warning copy did not retain the exact path.")
+            }
+            else
+            {
+                sawPathless := true
+                previousClipboard := A_Clipboard
+                ExtensionReviewCopyPath(state, card)
+                if !(A_Clipboard == previousClipboard) || card.Feedback.Text != ""
+                    throw Error("Pathless warning changed the clipboard.")
+            }
+            for expanded in [false, true]
+            {
+                if state.DetailExpanded != expanded
+                    ExtensionReviewToggleDetails(state, card)
+                if !(StrReplace(card.Body.Value, Chr(13)) == StrReplace(ExtensionReviewWarningText(row, expanded), Chr(13)))
+                    || card.Details.Text != (expanded ? "Hide Details" : "View Details")
+                    throw Error("Warning detail text changed its finding identity.")
+                if !expanded && card.DetailBar.Page.MaxOffset != 1
+                    throw Error("A short warning summary requires scrolling.")
+                for slot, control in controls
+                {
+                    control.GetPos(&x, &y, &w, &h)
+                    rect := fixed[slot]
+                    if x != rect.X || y != rect.Y || w != rect.W || h != rect.H
+                        throw Error("Warning detail toggle moved a fixed control.")
+                }
+                if row.Path != "" && card.Feedback.Text != "Path copied."
+                    throw Error("Details toggle reset unrelated copy feedback.")
+            }
+            if row.HasOwnProp("Diagnostic")
+            {
+                ; Exercise overflow with fixture-only diagnostic text. Restore
+                ; the actual retained analysis before leaving this finding.
+                diagnostic := row.Diagnostic
+                try
+                {
+                    Loop 40
+                        row.Diagnostic .= Chr(13) Chr(10) "Synthetic diagnostic line " A_Index
+                    ExtensionReviewBindWarningDetails(state, card)
+                    bar := card.DetailBar
+                    if bar.Page.MaxOffset <= 1 || !bar.Down.Visible
+                        throw Error("Long warning diagnostic did not expose its scrollbar.")
+                    bar.Page.Offset := bar.Page.MaxOffset
+                    NativeListScrollApply(bar)
+                    if bar.Page.Offset <= 1 || card.Index != index
+                        throw Error("Warning diagnostic scrolling did not preserve finding identity.")
+                    for slot, control in controls
+                    {
+                        control.GetPos(&x, &y, &w, &h)
+                        rect := fixed[slot]
+                        if x != rect.X || y != rect.Y || w != rect.W || h != rect.H
+                            throw Error("Warning diagnostic scrolling moved a fixed control.")
+                    }
+                }
+                finally
+                {
+                    row.Diagnostic := diagnostic
+                    ExtensionReviewBindWarningDetails(state, card)
+                }
+            }
+            if index < view.Length && !ExtensionReviewScroll(state, view, 1)
+                throw Error("Warning navigation did not reach the next finding.")
+        }
+        if !sawFile || !sawDirectory || !sawPathless
+            throw Error("Warning fixture did not exercise file, directory and pathless findings.")
+        ExtensionReviewScroll(state, view, 1 - view.First)
+        if state.DetailExpanded
+            ExtensionReviewToggleDetails(state, card)
+        if card.Index != 1 || card.Feedback.Text != ""
+            throw Error("Warning navigation did not reset copy feedback.")
+    }
+    finally A_Clipboard := clipboard
+    bounds := Buffer(16, 0), rectangles := []
+    if !DllCall("GetClientRect", "Ptr", panel.Hwnd, "Ptr", bounds)
+        throw Error("Warning review client bounds unavailable.")
+    width := NumGet(bounds, 8, "Int"), height := NumGet(bounds, 12, "Int")
+    for control in panel
+    {
+        if control = panel.NativePromptBackground || !control.Visible || control.HasOwnProp("ExtensionReviewDecoration")
+            continue
+        control.GetPos(&x, &y, &w, &h)
+        if x < 2 || y < 2 || x + w > width - 2 || y + h > height - 2
+            throw Error("Warning control outside the gold frame.")
+        rectangles.Push({Id: control.Hwnd, X: x, Y: y, Width: w, Height: h})
+        if ButtonFaces.Has(control.Hwnd) && !ButtonFaces[control.Hwnd].HasOwnProp("IsLabel")
+        {
+            captions := control = card.Copy ? ["Copy Directory Path", "Copy File Path", "Copy Path"]
+                : control = card.Details ? ["View Details", "Hide Details"] : [control.Text]
+            for caption in captions
+                if MeasureAccessibleWrappedText(control, caption, Max(1, w - 8)) > h
+                    throw Error("Warning action caption exceeds its native height: " caption)
+        }
+    }
+    if ValidateAccessibleControlRectangles(rectangles, width, height).Errors.Length
+        throw Error("Warning controls overlap.")
 }
 
 CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)

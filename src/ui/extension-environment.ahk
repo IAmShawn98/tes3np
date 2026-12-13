@@ -1485,12 +1485,13 @@ ExtensionReviewRows(review)
     for item in review.Potential
     {
         rows.Push({Name: "Possible shared files", Path: item.Incoming.Key,
-            Peer: item.Peer, Group: "", Detail: "These extensions may use the same files or folder. No matching file was confirmed." Chr(13) Chr(10)
+            PathKind: item.Incoming.HasOwnProp("Kind") ? item.Incoming.Kind : "", Peer: item.Peer, Group: "", Detail: "These extensions may use the same files or folder. No matching file was confirmed." Chr(13) Chr(10)
             . "Other path: " item.Installed.Key})
     }
     for item in review.External
         rows.Push({Name: "Files outside extension", Path: item.Key, Peer: "",
-            Group: "", Detail: "This extension refers to files outside its own folder. No matching file in another extension was confirmed."})
+            PathKind: item.HasOwnProp("Kind") ? item.Kind : "", Group: "",
+            Detail: "This extension refers to a location outside its own directory. No matching file in another extension was confirmed."})
     for item in review.Hotkeys
         rows.Push({Name: "Possible shared hotkey", Path: "", Peer: item.Peer,
             Group: "", Detail: item.Key})
@@ -1509,7 +1510,7 @@ ExtensionReviewActionCaption(count, verb)
 
 ExtensionReviewAcceptCaption(count, verb)
 {
-    return verb = "Install" ? "Ignore Conflicts and Upload" : verb " Anyway"
+    return verb = "Install" ? (count ? "Ignore Conflicts and Upload" : "Finish and Upload") : verb " Anyway"
 }
 
 ExtensionReviewNativeCheck(control)
@@ -1689,6 +1690,8 @@ ExtensionReviewCardStatus(row, selected)
 
 ExtensionReviewSelectionMatches(state)
 {
+    if state.WarningOnly
+        return !state.Selected.Count && !IsObject(state.Resolve)
     eligible := ExtensionEvidenceMap()
     for row in state.Rows
         if row.Group != ""
@@ -1780,6 +1783,11 @@ ExtensionReviewRefreshCore(state)
 {
     if state.Closed
         return
+    if state.WarningOnly
+    {
+        state.Syncing := false
+        return
+    }
     state.Syncing := true
     try
     {
@@ -1822,7 +1830,7 @@ ExtensionReviewReconcile(state, *)
 
 ExtensionReviewReconcileCore(state)
 {
-    if state.Closed || state.Syncing || state.Closing
+    if state.Closed || state.Syncing || state.Closing || state.WarningOnly
         return false
     total := 0
     for row in state.Rows
@@ -1878,6 +1886,11 @@ ExtensionReviewReconcileCore(state)
 
 ExtensionReviewBindView(state, view)
 {
+    if state.WarningOnly
+    {
+        ExtensionReviewBindWarningView(state, view)
+        return
+    }
     for slot, card in view.Cards
     {
         index := view.RowOffset + view.First + slot - 1
@@ -1934,7 +1947,7 @@ ExtensionReviewScrollCore(state, view, delta)
     state.Syncing := true
     try
     {
-        if !view.Files && state.DetailExpanded
+        if !state.WarningOnly && !view.Files && state.DetailExpanded
             ExtensionReviewSetDetails(state, view.Cards[1], false)
         view.First := first
         ExtensionReviewBindView(state, view)
@@ -1975,7 +1988,7 @@ ExtensionReviewWheel(state, wParam, lParam, message, hwnd)
                     if Type(result) = "Integer"
                         return result
                 }
-        if view.Bar.Page.MaxOffset > 1
+        if IsObject(view.Bar) && view.Bar.Page.MaxOffset > 1
         {
             ; Whole-pane wheel routing includes the filename/path rows, not
             ; just the narrow scrollbar lane.
@@ -1999,7 +2012,11 @@ ExtensionReviewCopyPathCore(state, card)
         return
     row := state.Rows[card.Index]
     if row.Path != ""
+    {
         A_Clipboard := row.Path
+        if state.WarningOnly
+            card.Feedback.Text := "Path copied."
+    }
 }
 
 ExtensionReviewCardButton(panel, x, y, width, caption, action, cardSurface := false, compact := false)
@@ -2198,6 +2215,12 @@ ExtensionReviewToggleDetailsCore(state, card)
 {
     if state.Closed || state.Closing || state.PopupOpen || !IsObject(card)
         return
+    if state.WarningOnly
+    {
+        state.DetailExpanded := !state.DetailExpanded
+        ExtensionReviewBindWarningDetails(state, card)
+        return
+    }
     ExtensionReviewSetDetails(state, card, !state.DetailExpanded)
 }
 
@@ -2414,6 +2437,146 @@ ExtensionReviewSetFileIconVisible(parts, shown)
 {
     for part in parts
         part.Visible := shown
+}
+
+ExtensionReviewWarningText(row, expanded)
+{
+    if !expanded
+        return row.Name = "Files outside extension"
+            ? "This extension refers to a location outside its own directory. Review the path below before uploading."
+            : ExtensionReviewConcernSummary(row)
+    detail := row.HasOwnProp("Diagnostic") ? row.Diagnostic : row.Detail
+    if row.Peer != ""
+        detail := "Affected extension: " row.Peer Chr(13) Chr(10) detail
+    return detail
+}
+
+ExtensionReviewWarningPathLabels(row)
+{
+    if row.Path = ""
+        return {Label: "No path was retained for this finding.", Button: "Copy Path"}
+    kind := row.HasOwnProp("PathKind") ? row.PathKind : ""
+    if kind = "file"
+        return {Label: "Referenced file path:", Button: "Copy File Path"}
+    if kind = "directory"
+        return {Label: "Referenced directory path:", Button: "Copy Directory Path"}
+    return {Label: "Referenced path:", Button: "Copy Path"}
+}
+
+ExtensionReviewResetEditPosition(control)
+{
+    DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x00B1, "Ptr", 0, "Ptr", 0)
+    DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x00B7, "Ptr", 0, "Ptr", 0)
+}
+
+ExtensionReviewBindWarningDetails(state, card)
+{
+    row := state.Rows[card.Index]
+    card.Body.Value := ExtensionReviewWarningText(row, state.DetailExpanded)
+    ExtensionReviewResetEditPosition(card.Body)
+    card.Details.Text := state.DetailExpanded ? "Hide Details" : "View Details"
+    NativeListScrollSync(card.DetailBar)
+}
+
+ExtensionReviewBindWarningView(state, view)
+{
+    card := view.Cards[1], card.Index := view.First
+    row := state.Rows[card.Index]
+    card.Title.Text := ExtensionReviewDisplayName(row)
+    view.Position.Text := "Finding " view.First " of " view.Length
+    view.Previous.Enabled := view.First > 1
+    view.Next.Enabled := view.First < view.Length
+    labels := ExtensionReviewWarningPathLabels(row)
+    card.PathLabel.Text := labels.Label
+    card.Path.Value := row.Path
+    ExtensionReviewResetEditPosition(card.Path)
+    card.Path.Visible := row.Path != ""
+    card.Copy.Text := labels.Button
+    card.Copy.Visible := row.Path != ""
+    card.Copy.Enabled := row.Path != ""
+    card.Feedback.Text := ""
+    ExtensionReviewBindWarningDetails(state, card)
+}
+
+ExtensionReviewBuildWarningView(state, y, width)
+{
+    panel := state.Panel, x := 28, left := x + 16, inner := width - 32
+    view := {RowOffset: 0, Length: state.Rows.Length, First: 1, Cards: [], Files: false, Bar: 0}
+    frame := ExtensionReviewFrame(panel, x, y, width, 100, "C5A45C")
+    view.Frame := frame.Frame, view.Surface := frame.Surface
+    top := y + 12
+    card := {Index: 1, Frame: frame.Frame, Surface: frame.Surface}
+    ; Navigation and actions have their own fixed lanes. Only the read-only
+    ; information field uses the diagnostic scrollbar.
+    navW := 160, actionW := 230
+    previous := ExtensionReviewCardButton(panel, left, top, navW, "Previous",
+        ExtensionReviewScroll.Bind(state, view, -1), true)
+    next := ExtensionReviewCardButton(panel, left + inner - navW, top, navW, "Next",
+        ExtensionReviewScroll.Bind(state, view, 1), true)
+    view.Previous := previous.Control, view.Next := next.Control
+    SetAccessibleTextFont(panel, "s11 Bold cE5C477", LauncherThemeFont())
+    view.Position := AddGoldPromptText(panel, "x" (left + navW + 12) " y" top " w" (inner - 2 * navW - 24)
+        " h36 Background1C140B +Wrap", "", true)
+    navH := Max(previous.Height, next.Height,
+        MeasureAccessibleWrappedText(view.Position, "Finding 999 of 999", inner - 2 * navW - 32) + 14)
+    MoveStyledButton(view.Previous, left, top, navW, navH)
+    MoveStyledButton(view.Next, left + inner - navW, top, navW, navH)
+    view.Position.Move(, top + 4, , navH - 8)
+    top += navH + 14
+    SetAccessibleTextFont(panel, "s12 Bold cE5C477", LauncherThemeFont())
+    card.Title := AddGoldPromptText(panel, "x" left " y" top " w" (inner - actionW - 16)
+        " h40 Background1C140B +Wrap", "")
+    details := ExtensionReviewCardButton(panel, left + inner - actionW, top, actionW, "View Details",
+        ExtensionReviewToggleDetails.Bind(state, card), true)
+    card.Details := details.Control
+    titleH := Max(details.Height, MeasureAccessibleWrappedText(card.Details, "Hide Details", actionW - 24) + 20)
+    for row in state.Rows
+        titleH := Max(titleH, MeasureAccessibleWrappedText(card.Title, ExtensionReviewDisplayName(row), inner - actionW - 24) + 10)
+    card.Title.Move(, , , titleH)
+    MoveStyledButton(card.Details, left + inner - actionW, top, actionW, titleH)
+    top += titleH + 10
+    SetAccessibleTextFont(panel, "s12 Norm cEDE1C9", LauncherThemeFont())
+    bodyW := inner - 26
+    card.Body := panel.Add("Edit", "x" left " y" top " w" bodyW
+        " h180 ReadOnly Multi +0x40 -VScroll -Border -E0x200 Background1C140B cEDE1C9", "")
+    bodyH := 180
+    for row in state.Rows
+        for expanded in [false, true]
+            bodyH := Max(bodyH, Min(250, MeasureAccessibleWrappedText(card.Body,
+                ExtensionReviewWarningText(row, expanded), bodyW - 24) + 24))
+    card.Body.Move(, , , bodyH)
+    card.DetailBar := ExtensionReviewAddBar(state, 0, card.Body, left + inner - 20, top, bodyH)
+    card.DetailBar.SyncViewport := ExtensionReviewSyncDetail.Bind(card)
+    card.DetailBar.ApplyViewport := ExtensionReviewApplyDetail.Bind(card)
+    top += bodyH + 14
+    SetAccessibleTextFont(panel, "s10 Bold cE5C477", LauncherThemeFont())
+    card.PathLabel := AddGoldPromptText(panel, "x" left " y" top " w" inner " h28 Background1C140B +Wrap", "")
+    labelH := Max(28, MeasureAccessibleWrappedText(card.PathLabel, "No path was retained for this finding.", inner - 16) + 10)
+    card.PathLabel.Move(, , , labelH)
+    top += labelH + 4
+    SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
+    pathW := inner - actionW - 16
+    card.Path := panel.Add("Edit", "x" left " y" top " w" pathW
+        " h70 ReadOnly Multi +0x40 -VScroll -Border -E0x200 Background1C140B cEDE1C9", "")
+    copy := ExtensionReviewCardButton(panel, left + inner - actionW, top, actionW, "Copy Directory Path",
+        ExtensionReviewCopyPath.Bind(state, card), true)
+    card.Copy := copy.Control
+    SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+    card.Feedback := AddGoldPromptText(panel, "x" (left + inner - actionW) " y" (top + copy.Height + 4)
+        " w" actionW " h28 Background1C140B +Wrap", "", true)
+    feedbackH := Max(28, MeasureAccessibleWrappedText(card.Feedback, "Path copied.", actionW - 16) + 10)
+    card.Feedback.Move(, , , feedbackH)
+    pathH := Max(70, copy.Height + 4 + feedbackH)
+    for row in state.Rows
+        if row.Path != ""
+            pathH := Max(pathH, Min(110, MeasureAccessibleWrappedText(card.Path, row.Path, pathW - 24) + 20))
+    card.Path.Move(, , , pathH)
+    bottom := top + pathH + 12
+    frame.Frame.Move(, , , bottom - y)
+    frame.Surface.Move(, , , bottom - y - 2)
+    state.Cards.Push(card), view.Cards.Push(card), state.Views.Push(view)
+    ExtensionReviewBindWarningView(state, view)
+    return bottom
 }
 
 ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
@@ -2777,6 +2940,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         ? CharacterPage.Hwnd : LauncherGui.Hwnd
     state := {Owner: owner, OwnerDisabled: false, Panel: 0, Closed: false,
         Value: 0, Review: review, Verb: verb, Rows: [], Cards: [], Views: [], All: 0, Count: 0,
+        WarningOnly: verb = "Install" && !review.Files.Length, Resolve: 0,
         Selected: ExtensionEvidenceMap(), Syncing: true, CallbackDepth: 0, PendingClose: "", Closing: false,
         ScrollEditor: 0, Groups: [], InstalledView: 0, InstalledBar: 0, PopupOpen: false, AffectedButton: 0,
         AllowRewrite: allowRewrite, DetailCard: 0, DetailReserve: 0, DetailExpanded: false, DetailPixels: 0,
@@ -2784,7 +2948,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
     try
     {
         width := 1040, contentWidth := width - 56
-        panel := CreateGoldNativePrompt(owner, "tes3np - Extension Conflict Detected", width, 400)
+        panel := CreateGoldNativePrompt(owner, state.WarningOnly ? "tes3np - Extension Warning" : "tes3np - Extension Conflict Detected", width, 400)
         state.Panel := panel
         panel.ExtensionReviewState := state
         state.ScrollEditor := {Gui: panel, Closed: false, Busy: false, Child: 0, ScrollBars: [],
@@ -2792,6 +2956,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         state.Groups := ExtensionReviewInstalledGroups(review)
         y := 18
         heading := review.Files.Length ? "Extension Conflict Detected"
+            : state.WarningOnly ? "Extension Warning"
             : verb = "Run" ? "Possible Extension Conflict" : "Extension Resource Review"
         SetAccessibleTextFont(panel, "s17 Bold cC5A45C", LauncherThemeFont())
         y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 34, heading, true) + 6
@@ -2806,7 +2971,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         installedX := 28 + roleWidth + roleGap
         incomingRole := verb = "Install" ? "NEW EXTENSION" : verb = "Run" ? "EXTENSION TO RUN"
             : verb = "Update" ? "EXTENSION TO UPDATE" : "EXTENSION BEING REVIEWED"
-        SetAccessibleTextFont(panel, "s10 Bold cD98B81", LauncherThemeFont())
+        SetAccessibleTextFont(panel, state.WarningOnly ? "s10 Bold cFFFF00" : "s10 Bold cD98B81", LauncherThemeFont())
         roleHeight := AddBoundedMacroChoiceCopy(panel, 28, y, incomingWidth, 20, incomingRole, true)
         if peers.Count
         {
@@ -2815,7 +2980,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
                 "ALREADY INSTALLED", true))
         }
         y += roleHeight + 2
-        SetAccessibleTextFont(panel, "s12 Bold cEF9185", LauncherThemeFont())
+        SetAccessibleTextFont(panel, state.WarningOnly ? "s12 Bold cFFFF00" : "s12 Bold cEF9185", LauncherThemeFont())
         nameHeight := AddBoundedMacroChoiceCopy(panel, 28, y, incomingWidth, 26, name, true)
         if peers.Count
         {
@@ -2845,6 +3010,8 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
             ? "These extensions share the same file paths, which could damage saved data across the affected extensions."
             : verb = "Run" ? "These extensions may share files or keyboard shortcuts. No matching file was confirmed."
                 : "The launcher could not check every file or operation. Review the concerns below before continuing."
+        if state.WarningOnly
+            warning := "No matching file conflict was confirmed. Review these warnings before uploading; not every possible file or operation can be verified."
         if review.Files.Length
             warning .= allowRewrite ? " Unless you understand the risks of these conflicts, we recommend amending them by assigning unique file paths to the selected conflicts below." : " The launcher cannot fix these files automatically."
         y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 36, warning, true) + 12
@@ -2874,28 +3041,33 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
             SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
             y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26,
                 "Additional Information (" other ")", true) + 6
-            y := ExtensionReviewBuildView(state, y, contentWidth, review.Files.Length, other, 1, false)
+            y := state.WarningOnly ? ExtensionReviewBuildWarningView(state, y, contentWidth)
+                : ExtensionReviewBuildView(state, y, contentWidth, review.Files.Length, other, 1, false)
         }
         y += 10
         beforeFooter := Map()
         for control in panel
             beforeFooter[control.Hwnd] := true
-        resolveCaptions := []
-        for count in [0, 1, 2, 9, 10, 11, 99, 100, 256]
-            resolveCaptions.Push(ExtensionReviewActionCaption(count, verb))
-        action := ExtensionReviewAddAction(panel, y, contentWidth, ExtensionReviewActionCaption(11, verb),
-            verb = "Install" ? "Fix the selected conflicts and install the new extension." : "Keep the selected files separate. Existing files stay unchanged.",
-            ExtensionReviewClose.Bind(state, "resolve"),
-            resolveCaptions)
-        state.Resolve := action.Button
-        y := action.NextY
+        if !state.WarningOnly
+        {
+            resolveCaptions := []
+            for count in [0, 1, 2, 9, 10, 11, 99, 100, 256]
+                resolveCaptions.Push(ExtensionReviewActionCaption(count, verb))
+            action := ExtensionReviewAddAction(panel, y, contentWidth, ExtensionReviewActionCaption(11, verb),
+                verb = "Install" ? "Fix the selected conflicts and install the new extension." : "Keep the selected files separate. Existing files stay unchanged.",
+                ExtensionReviewClose.Bind(state, "resolve"),
+                resolveCaptions)
+            state.Resolve := action.Button
+            y := action.NextY
+        }
         action := ExtensionReviewAddAction(panel, y, contentWidth, ExtensionReviewAcceptCaption(review.Files.Length, verb),
-            verb = "Install" ? "Ignore the warnings and install anyway." : "Continue without fixing the concerns above. Your data may be at risk.",
+            state.WarningOnly ? "Upload after reviewing the warnings. Unverified file or operation conflicts may still exist."
+                : verb = "Install" ? "Ignore the warnings and install anyway." : "Continue without fixing the concerns above. Your data may be at risk.",
             ExtensionReviewClose.Bind(state, "accept"))
         state.Accept := action.Button
         y := action.NextY
-        action := ExtensionReviewAddAction(panel, y, contentWidth, verb = "Install" ? "Cancel Extension Upload" : "Cancel",
-            verb = "Install" ? "Abort, abort, abort!" : "",
+        action := ExtensionReviewAddAction(panel, y, contentWidth, state.WarningOnly ? "Cancel Upload" : verb = "Install" ? "Cancel Extension Upload" : "Cancel",
+            state.WarningOnly ? "" : verb = "Install" ? "Abort, abort, abort!" : "",
             ExtensionReviewClose.Bind(state, "cancel"))
         state.Cancel := action.Button
         for control in panel

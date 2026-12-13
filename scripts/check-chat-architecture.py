@@ -3580,6 +3580,30 @@ expect(
     and 'state.Started > 15000' in launcher_smoke_tests
 )
 expect(
+    "Warning-only uploads have distinct presentation and no conflict amendment action",
+    'WarningOnly: verb = "Install" && !review.Files.Length, Resolve: 0' in extension_comparison_modal
+    and 'state.WarningOnly ? "tes3np - Extension Warning"' in extension_comparison_modal
+    and 'state.WarningOnly ? "s10 Bold cFFFF00"' in extension_comparison_modal
+    and 'state.WarningOnly ? "s12 Bold cFFFF00"' in extension_comparison_modal
+    and 'No matching file conflict was confirmed.' in extension_comparison_modal
+    and 'if !state.WarningOnly' in extension_comparison_modal
+    and 'state.WarningOnly ? "Cancel Upload"' in extension_comparison_modal
+    and '(count ? "Ignore Conflicts and Upload" : "Finish and Upload")' in extension_environment
+    and 'ExtensionReviewBuildWarningView(state, y, contentWidth)' in extension_comparison_modal
+    and all(token in extension_environment for token in (
+        'card.Path.Value := row.Path', 'A_Clipboard := row.Path', 'card.Feedback.Text := "Path copied."',
+        'card.Copy.Visible := row.Path != ""', 'Copy File Path', 'Copy Directory Path',
+        'card.DetailBar.ApplyViewport := ExtensionReviewApplyDetail.Bind(card)',
+    ))
+    and all(token in launcher_smoke_tests for token in (
+        '"warning-accept", "warning-cancel", "warning-extra"',
+        'CheckExtensionWarningVisibleCopy(panel)',
+        'A short warning summary requires scrolling.',
+        'Warning diagnostic scrolling moved a fixed control.',
+        'Warning copy did not retain the exact path.',
+    ))
+)
+expect(
     "List modal closes re-enable their settings owner before popup destruction without forcing focus",
     in_order(v1_close, 'DllCall("EnableWindow", "Ptr", panel.Gui.Hwnd, "Int", 1)', 'CloseGoldNativePrompt(editor.Gui)')
     and in_order(v2_close, 'DllCall("EnableWindow", "Ptr", editor.Parent.Gui.Hwnd, "Int", 1)', 'CloseGoldNativePrompt(editor.Gui)', 'NativeListV2ReleaseCallback(editor)')
