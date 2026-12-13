@@ -1908,14 +1908,14 @@ ExtensionReviewCopyPathCore(state, card)
         A_Clipboard := row.Path
 }
 
-ExtensionReviewCardButton(panel, x, y, width, caption, action, cardSurface := false)
+ExtensionReviewCardButton(panel, x, y, width, caption, action, cardSurface := false, compact := false)
 {
     global ButtonFaces
     if cardSurface
     {
         hadBackground := panel.HasOwnProp("ThemedButtonBackground")
         previous := hadBackground ? panel.ThemedButtonBackground : 0
-        panel.ThemedButtonBackground := 0xFF241B10
+        panel.ThemedButtonBackground := 0xFF1C140B
         try button := AddStyledButton(panel, x, y, width, 40, caption, action)
         finally
         {
@@ -1928,7 +1928,8 @@ ExtensionReviewCardButton(panel, x, y, width, caption, action, cardSurface := fa
     else
         button := AddStyledButton(panel, x, y, width, 40, caption, action)
     ButtonFaces[button.Hwnd].AccessibleWrappedButton := true
-    height := Max(40, MeasureAccessibleWrappedText(button, caption, Max(1, width - 24)) + 20)
+    height := compact ? Max(32, MeasureAccessibleWrappedText(button, caption, Max(1, width - 16)) + 12)
+        : Max(40, MeasureAccessibleWrappedText(button, caption, Max(1, width - 24)) + 20)
     MoveStyledButton(button, x, y, width, height)
     return {Control: button, Height: height}
 }
@@ -1999,12 +2000,15 @@ ExtensionReviewAffectedMenu(state, *)
         for group in state.Groups
             lines.Push(group.Label " - " group.Files.Length " matching files")
         SetAccessibleTextFont(popup, "s11 Norm cEDE1C9", LauncherThemeFont())
-        rows := popup.Add("ListBox", "x24 y" y " w468 h220 -0x200000 -0x100000 +0x4000 -Border -E0x200 Background241B10 cEDE1C9", lines)
+        rows := popup.Add("ListBox", "x24 y" y " w468 h220 -0x200000 -0x100000 +0x4000 -Border -E0x200 Background1C140B cEDE1C9", lines)
         editor := {Gui: popup, Closed: false, Busy: false, Child: 0, ScrollBars: [],
             Subclasses: [], DrawHandles: [], ParentDrawHandle: 0, ParentDrawCallback: 0, SubclassCallback: 0}
         nested := {ScrollEditor: editor}
-        bar := ExtensionReviewAddBar(nested, 0, rows, 496, y, 220)
-        y += 232
+        rowHeight := Max(24, DllCall("SendMessageW", "Ptr", rows.Hwnd, "UInt", 0x01A1, "Ptr", 0, "Ptr", 0, "Int"))
+        listHeight := Min(220, Max(56, rowHeight * Min(lines.Length, 8) + 4))
+        rows.Move(, , , listHeight)
+        bar := ExtensionReviewAddBar(nested, 0, rows, 496, y, listHeight)
+        y += listHeight + 12
         close := ExtensionReviewCardButton(popup, 24, y, 492, "Close", ExtensionReviewDismissPopup.Bind(result))
         popup.NativePromptHeight := y + close.Height + 18
         popup.NativePromptBackground.Move(, , , popup.NativePromptHeight - 4)
@@ -2277,7 +2281,7 @@ ExtensionReviewFrame(panel, x, y, width, height, color)
 {
     frame := panel.Add("Text", "x" x " y" y " w" width " h" height " Background" color)
     frame.ExtensionReviewDecoration := true
-    surface := panel.Add("Text", "x" (x + 1) " y" (y + 1) " w" (width - 2) " h" (height - 2) " Background241B10")
+    surface := panel.Add("Text", "x" (x + 1) " y" (y + 1) " w" (width - 2) " h" (height - 2) " Background1C140B")
     surface.ExtensionReviewDecoration := true
     return {Frame: frame, Surface: surface}
 }
@@ -2289,7 +2293,7 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
     view := {RowOffset: base, Length: length, First: 1, Cards: [], Position: 0,
         Previous: 0, Next: 0, Bar: 0, Files: files}
     firstY := y
-    frame := ExtensionReviewFrame(panel, x, y, width, 100, files ? "79534B" : "C5A45C")
+    frame := ExtensionReviewFrame(panel, x, y, width, 100, "C5A45C")
     view.Frame := frame.Frame, view.Surface := frame.Surface
     y += 10
     if files
@@ -2297,21 +2301,23 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
         SetAccessibleTextFont(panel, "s12 Bold cEF9185", LauncherThemeFont())
         caption := state.Verb = "Install" ? "Incoming Extension Upload" : "Extension Under Review"
         y += AddBoundedMacroChoiceCopy(panel, x + 12, y, width - 24, 26, caption) + 3
-        divider := panel.Add("Text", "x" (x + 12) " y" y " w" (width - 24) " h1 Background79534B")
+        divider := panel.Add("Text", "x" (x + 12) " y" y " w" (width - 24) " h2 BackgroundAD6C61")
         divider.ExtensionReviewDecoration := true
         y += 5
         SetAccessibleTextFont(panel, "s10 Norm cEF9185", LauncherThemeFont())
-        y += AddBoundedMacroChoiceCopy(panel, x + 12, y, width - 24, 22, "Matching Files (" length ")") + 4
+        y += AddBoundedMacroChoiceCopy(panel, x + 12, y, width - 24, 20, "Matching Files (" length ")") + 2
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
         if state.AllowRewrite
             y += AddBoundedMacroChoiceCopy(panel, x + 12, y, width - 24, 20,
-                "Deselect any conflicts you wish to leave unchanged before submitting.") + 4
-        state.All := panel.Add("CheckBox", "x" (x + 12) " y" y " w" (width - 24) " h30 cEDE1C9 Background241B10", "Select All")
-        checkHeight := Max(30, MeasureAccessibleWrappedText(state.All, "Select All", width - 60) + 10)
+                "Deselect any conflicts you wish to leave unchanged before submitting.") + 2
+        state.All := panel.Add("CheckBox", "x" (x + 12) " y" y " w" (width - 24) " h30 cEDE1C9 Background1C140B", "Select All")
+        checkHeight := Max(26, MeasureAccessibleWrappedText(state.All, "Select All", width - 60) + 6)
         state.All.Move(, , , checkHeight)
-        y += checkHeight + 6
+        y += checkHeight + 4
     }
     rowsTop := y
+    if files
+        view.ListFrame := ExtensionReviewFrame(panel, x + 6, rowsTop - 1, width - 32, 100, "79633C")
     showConcernCopy := false
     if !files
         Loop length
@@ -2320,49 +2326,57 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
     Loop Min(length, slots)
     {
         card := {Index: 0, Frame: 0}
-        rowFrame := ExtensionReviewFrame(panel, x + 8, y, width - 36, 100, "59472D")
+        ; Shared list outline and thin row separators, not individual bordered cards.
+        rowFrame := ExtensionReviewFrame(panel, x + 8, y, width - 36, 100, "1C140B")
         card.Frame := rowFrame.Frame, card.Surface := rowFrame.Surface
-        left := x + 16, top := y + 8
-        copyWidth := files ? 112 : 186
+        left := x + 16, top := y + (files ? 4 : 8)
+        copyWidth := files ? 142 : 186
         headingWidth := inner - copyWidth - 12
-        SetAccessibleTextFont(panel, "s11 Bold cE5C477", LauncherThemeFont())
-        card.Check := panel.Add("CheckBox", "x" left " y" top " w" headingWidth " h30 cE5C477 Background241B10", "")
-        card.Title := AddGoldPromptText(panel, "x" left " y" top " w" headingWidth " h30 Background241B10 +0x4000", "")
-        headingHeight := Max(30, MeasureAccessibleSingleLineText(card.Check, "File name").Height + 10)
+        SetAccessibleTextFont(panel, files ? "s11 Norm cEDE1C9" : "s11 Bold cE5C477", LauncherThemeFont())
+        card.Check := panel.Add("CheckBox", "x" left " y" top " w" headingWidth " h30 cEDE1C9 Background1C140B", "")
+        card.Title := AddGoldPromptText(panel, "x" left " y" top " w" headingWidth " h30 Background1C140B +0x4000", "")
+        headingHeight := files ? Max(22, MeasureAccessibleSingleLineText(card.Check, "File name").Height + 5)
+            : Max(30, MeasureAccessibleSingleLineText(card.Check, "File name").Height + 10)
         if files
         {
             copy := ExtensionReviewCardButton(panel, left + inner - copyWidth, top, copyWidth, "Copy Path",
-                ExtensionReviewCopyPath.Bind(state, card), true)
+                ExtensionReviewCopyPath.Bind(state, card), true, true)
             card.Copy := copy.Control
+            ; Size from the actual native button font, including larger text modes.
+            copyWidth := Min(inner - 144, Max(copyWidth,
+                MeasureAccessibleSingleLineText(card.Copy, "Copy Path").Width + 24))
+            copy.Height := Max(32, MeasureAccessibleWrappedText(card.Copy, "Copy Path", copyWidth - 16) + 12)
+            headingWidth := inner - copyWidth - 12
         }
         else
         {
             details := ExtensionReviewCardButton(panel, left + inner - copyWidth, top, copyWidth,
-                "View Details", ExtensionReviewToggleDetails.Bind(state, card), true)
+                "View Details", ExtensionReviewToggleDetails.Bind(state, card), true, true)
             card.Details := details.Control
             headingHeight := Max(headingHeight, details.Height)
         }
-        card.Check.Move(, , , headingHeight), card.Title.Move(, , , headingHeight)
-        top += headingHeight + 3
-        SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
+        card.Check.Move(, , headingWidth, headingHeight), card.Title.Move(, , headingWidth, headingHeight)
+        top += headingHeight + (files ? 1 : 3)
+        SetAccessibleTextFont(panel, files ? "s9 Norm cEDE1C9" : "s10 Norm cEDE1C9", LauncherThemeFont())
         bodyX := files ? left + 25 : left
         bodyWidth := files ? headingWidth - 25 : inner - 24
-        card.Body := panel.Add("Edit", "x" bodyX " y" top " w" bodyWidth " h70 ReadOnly Multi +0x40 -VScroll -Border -E0x200 Background241B10 cEDE1C9", "")
+        card.Body := panel.Add("Edit", "x" bodyX " y" top " w" bodyWidth " h70 ReadOnly Multi +0x40 -VScroll -Border -E0x200 Background1C140B cEDE1C9", "")
         if files
         {
             ; The common case uses exactly two measured lines. Extra linked
             ; or read-only explanation gets its own measured space.
             lineHeight := MeasureAccessibleSingleLineText(card.Body, "File location:").Height
-            bodyHeight := Max(46, lineHeight * 2 + 14)
+            labelHeight := MeasureAccessibleWrappedText(card.Body, "File location:", bodyWidth - 16)
+            bodyHeight := Max(38, labelHeight + lineHeight + 12)
             Loop length
             {
                 note := ExtensionReviewFileNote(state.Rows[base + A_Index])
                 if note != ""
-                    bodyHeight := Max(bodyHeight, lineHeight * 2
+                    bodyHeight := Max(bodyHeight, labelHeight + lineHeight
                         + MeasureAccessibleWrappedText(card.Body, note, bodyWidth - 16) + 18)
             }
             card.Body.Move(, , , bodyHeight)
-            bottom := Max(top + bodyHeight + 8, y + copy.Height + 16)
+            bottom := Max(top + bodyHeight + 4, y + copy.Height + 10)
             MoveStyledButton(card.Copy, left + inner - copyWidth,
                 y + Floor((bottom - y - copy.Height) / 2), copyWidth, copy.Height)
         }
@@ -2370,8 +2384,8 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
         {
             ; Collapsed summary and expanded detail use different measured
             ; heights; reserve the largest bounded expansion for this list.
-            card.Summary := AddGoldPromptText(panel, "x" left " y" top " w" inner " h50 Background241B10 +Wrap", "")
-            summaryHeight := 52, detailHeight := 132
+            card.Summary := AddGoldPromptText(panel, "x" left " y" top " w" inner " h50 Background1C140B +Wrap", "")
+            summaryHeight := 36, detailHeight := 132
             Loop length
             {
                 concern := state.Rows[base + A_Index]
@@ -2394,21 +2408,31 @@ ExtensionReviewBuildView(state, y, width, base, length, slots, files := true)
             card.Copy := copy.Control
             bottom := top + (showConcernCopy ? copy.Height : 0) + 8
         }
-        card.Status := AddGoldPromptText(panel, "x" left " y" top " w" inner " h20 Hidden Background241B10", "")
+        card.Status := AddGoldPromptText(panel, "x" left " y" top " w" inner " h20 Hidden Background1C140B", "")
         card.Frame.Move(, , , bottom - y), card.Surface.Move(, , , bottom - y - 2)
         state.Cards.Push(card), view.Cards.Push(card)
-        y := bottom + 4
+        if files && A_Index < Min(length, slots)
+        {
+            card.Separator := panel.Add("Text", "x" left " y" bottom " w" inner " h1 Background79633C")
+            card.Separator.ExtensionReviewDecoration := true
+        }
+        y := bottom + (files ? 2 : 4)
     }
     ; Grow only for actual visible rows; the existing four-row cap bounds overflow.
-    view.RowsTop := rowsTop, view.RowsHeight := y - rowsTop - 4
+    view.RowsTop := rowsTop, view.RowsHeight := y - rowsTop - (files ? 2 : 4)
+    if files
+    {
+        view.ListFrame.Frame.Move(, , , view.RowsHeight + 2)
+        view.ListFrame.Surface.Move(, , , view.RowsHeight)
+    }
     ExtensionReviewAddBar(state, view, view.Cards[1].Frame, x + width - 25, rowsTop, view.RowsHeight)
     if files
     {
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-        state.Count := AddGoldPromptText(panel, "x" (x + 8) " y" (y + 2) " w" (width - 16) " h30 Background241B10 +Wrap", "", true)
-        countHeight := Max(30, MeasureAccessibleWrappedText(state.Count, "256 of 256 selected | 256 left unchanged", width - 24) + 8)
+        state.Count := AddGoldPromptText(panel, "x" (x + 8) " y" (y + 2) " w" (width - 16) " h30 Background1C140B +Wrap", "", true)
+        countHeight := Max(26, MeasureAccessibleWrappedText(state.Count, "256 of 256 selected | 256 left unchanged", width - 24) + 6)
         state.Count.Move(, , , countHeight)
-        y += countHeight + 8
+        y += countHeight + 4
     }
     y += 6
     frame.Frame.Move(, , , y - firstY), frame.Surface.Move(, , , y - firstY - 2)
@@ -2443,6 +2467,7 @@ ExtensionReviewBindInstalled(view)
         }
         card.Heading.Visible := item.Heading
         card.File.Visible := !item.Heading
+        card.Divider.Visible := item.Heading
     }
 }
 
@@ -2470,7 +2495,7 @@ ExtensionReviewBuildInstalled(state, x, y, width, bottom)
     SetAccessibleTextFont(panel, "s12 Bold cE5C477", LauncherThemeFont())
     y += 10
     y += AddBoundedMacroChoiceCopy(panel, x + 12, y, width - 24, 26, "Affected Installed Extensions") + 3
-    divider := panel.Add("Text", "x" (x + 12) " y" y " w" (width - 24) " h1 Background79633C")
+    divider := panel.Add("Text", "x" (x + 12) " y" y " w" (width - 24) " h2 BackgroundC5A45C")
     divider.ExtensionReviewDecoration := true
     y += 5
     state.InstalledLines := ExtensionReviewInstalledLines(state.Groups)
@@ -2490,14 +2515,16 @@ ExtensionReviewBuildInstalled(state, x, y, width, bottom)
         if pitch && y + pitch > bottom - 10
             break
         SetAccessibleTextFont(panel, "s11 Bold cE5C477", LauncherThemeFont())
-        heading := panel.Add("Edit", "x" rowX " y" y " w" rowWidth " h26 ReadOnly -Border -E0x200 Background241B10 cE5C477", "")
+        heading := panel.Add("Edit", "x" rowX " y" y " w" rowWidth " h26 ReadOnly -Border -E0x200 Background1C140B cE5C477", "")
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-        file := panel.Add("Edit", "x" rowX " y" y " w" rowWidth " h26 ReadOnly -Border -E0x200 Background241B10 cEDE1C9", "")
+        file := panel.Add("Edit", "x" rowX " y" y " w" rowWidth " h26 ReadOnly -Border -E0x200 Background1C140B cEDE1C9", "")
         if !pitch
             pitch := Max(26, MeasureAccessibleSingleLineText(heading, "Extension").Height + 8,
                 MeasureAccessibleSingleLineText(file, "File name").Height + 8)
         heading.Move(, , , pitch - 2), file.Move(, , , pitch - 2)
-        view.Cards.Push({Heading: heading, File: file})
+        line := panel.Add("Text", "x" rowX " y" (y + pitch - 1) " w" rowWidth " h1 Background79633C")
+        line.ExtensionReviewDecoration := true
+        view.Cards.Push({Heading: heading, File: file, Divider: line})
         y += pitch
     }
     ExtensionReviewBindInstalled(view)
@@ -2559,20 +2586,21 @@ ExtensionReviewClose(state, action, *)
 ExtensionReviewAddAction(panel, y, width, caption, description, action, alternatives := unset)
 {
     global ButtonFaces
-    button := AddStyledButton(panel, 28, y, width, 48, caption, action)
+    x := 38, width -= 20
+    button := AddStyledButton(panel, x, y, width, 44, caption, action)
     ButtonFaces[button.Hwnd].AccessibleWrappedButton := true
     extent := MeasureAccessibleWrappedText(button, caption, Max(1, width - 24))
     ; Reserve space for every dynamic caption before scaling the dialog.
     if IsSet(alternatives)
         for alternative in alternatives
             extent := Max(extent, MeasureAccessibleWrappedText(button, alternative, Max(1, width - 24)))
-    height := Max(48, extent + 20)
-    MoveStyledButton(button, 28, y, width, height)
-    y += height + 6
+    height := Max(44, extent + 18)
+    MoveStyledButton(button, x, y, width, height)
+    y += height + 4
     if description != ""
     {
         SetAccessibleTextFont(panel, "s10 Norm cEDE1C9", LauncherThemeFont())
-        y += AddBoundedMacroChoiceCopy(panel, 28, y, width, 20, description, true) + 10
+        y += AddBoundedMacroChoiceCopy(panel, x, y, width, 20, description, true) + 8
     }
     return {Button: button, NextY: y}
 }
@@ -2598,11 +2626,11 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         state.ScrollEditor := {Gui: panel, Closed: false, Busy: false, Child: 0, ScrollBars: [],
             Subclasses: [], DrawHandles: [], ParentDrawHandle: 0, ParentDrawCallback: 0, SubclassCallback: 0}
         state.Groups := ExtensionReviewInstalledGroups(review)
-        y := 20
+        y := 18
         heading := review.Files.Length ? "Extension Conflict Detected"
             : verb = "Run" ? "Possible Extension Conflict" : "Extension Resource Review"
         SetAccessibleTextFont(panel, "s17 Bold cC5A45C", LauncherThemeFont())
-        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 34, heading, true) + 8
+        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 34, heading, true) + 6
         peers := ExtensionEvidenceMap()
         for group in state.Groups
             peers[group.Identity] := group.Label
@@ -2622,7 +2650,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
             roleHeight := Max(roleHeight, AddBoundedMacroChoiceCopy(panel, installedX, y, roleWidth, 20,
                 "ALREADY INSTALLED", true))
         }
-        y += roleHeight + 4
+        y += roleHeight + 2
         SetAccessibleTextFont(panel, "s12 Bold cEF9185", LauncherThemeFont())
         nameHeight := AddBoundedMacroChoiceCopy(panel, 28, y, incomingWidth, 26, name, true)
         if peers.Count
@@ -2640,14 +2668,14 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
             {
                 menuWidth := Min(roleWidth, 220)
                 menuButton := ExtensionReviewCardButton(panel, installedX + Floor((roleWidth - menuWidth) / 2), y,
-                    menuWidth, peers.Count " Extensions", ExtensionReviewAffectedMenu.Bind(state))
+                    menuWidth, peers.Count " Extensions", ExtensionReviewAffectedMenu.Bind(state), false, true)
                 state.AffectedButton := menuButton.Control
                 ; Do not enter a nested modal inside the native key/mouse message handler.
                 ButtonFaces[state.AffectedButton.Hwnd].DeferredAction := true
                 nameHeight := Max(nameHeight, menuButton.Height)
             }
         }
-        y += nameHeight + 12
+        y += nameHeight + 10
         SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
         warning := review.Files.Length
             ? "These extensions share the same file paths, which could damage saved data across the affected extensions."
@@ -2681,7 +2709,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         {
             SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
             y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26,
-                "Additional Information (" other ")", true) + 8
+                "Additional Information (" other ")", true) + 6
             y := ExtensionReviewBuildView(state, y, contentWidth, review.Files.Length, other, 1, false)
         }
         y += 10

@@ -9748,11 +9748,18 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
         ; pixel for independent rounding of the native child bounds.
         cardScale := fw / (card.Index <= expectedFiles ? Floor((panel.NativePromptWidth - 56 - 24) / 2) - 36 : panel.NativePromptWidth - 56 - 36)
         minInset := Max(0, Floor(8 * cardScale) - 1)
-        minBody := card.Index <= expectedFiles ? 46 : 132
+        minBody := card.Index <= expectedFiles ? 38 : 132
         if bx - fx < minInset || fx + fw - bx - bw < minInset
-            || by - hy - hh + 1 < Floor(3 * cardScale)
+            || by - hy - hh + 1 < Floor((card.Index <= expectedFiles ? 1 : 3) * cardScale)
             || bh + 1 < Floor(minBody * cardScale)
             throw Error("Conflict card reading area or padding is too small.")
+        if card.Index <= expectedFiles
+        {
+            card.Copy.GetPos(&copyX, &copyY, &copyW, &copyH)
+            if copyX < bx + bw || Abs((copyY + copyH / 2) - (fy + fh / 2)) > 2
+                || MeasureAccessibleSingleLineText(card.Copy, "Copy Path").Width + Floor(8 * cardScale) > copyW
+                throw Error("Compact Copy Path alignment or caption padding is incorrect.")
+        }
         controls := [card.Check, card.Title, card.Body, card.Copy, card.Status]
         if card.HasOwnProp("Details")
         {
@@ -9803,6 +9810,12 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
     if state.Views[1].RowOffset != 0 || state.Views[1].Length != expectedFiles
         || state.Views[1].Cards.Length != Min(expectedFiles, 4)
         throw Error("Wrong bounded file-card viewport.")
+    view := state.Views[1]
+    if !IsObject(view.ListFrame)
+        throw Error("Incoming rows lost their shared list outline.")
+    for slot, card in view.Cards
+        if card.HasOwnProp("Separator") != (slot < view.Cards.Length)
+            throw Error("Incoming list separator count is incorrect.")
     if expectedFiles = 1
     {
         view := state.Views[1]
@@ -9821,6 +9834,7 @@ CheckExtensionReviewVisibleCopy(panel, expectedFiles := 2)
     {
         item := state.InstalledView.Items[slot]
         if entry.Heading.Visible != item.Heading || entry.File.Visible = item.Heading
+            || entry.Divider.Visible != item.Heading
             || entry.Heading.Value != item.Text || entry.File.Value != item.Text
             throw Error("Installed group rendering lost the exact matching file.")
     }
