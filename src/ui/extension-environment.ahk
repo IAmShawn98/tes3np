@@ -284,7 +284,7 @@ ExtensionReviewPaths(folder, exclude := "")
             if peer.Scan.Unknown
             {
                 result.Unknown := true
-                result.AnalysisNotes.Push({Incoming: false, Name: peer.Name, Reason: "Source analysis of this installed extension was incomplete."})
+                result.AnalysisNotes.Push({Incoming: false, Name: peer.Name, Identity: peer.Folder, Reason: "Source analysis of this installed extension was incomplete."})
             }
     if incomplete
         for item in result.Files
@@ -2435,33 +2435,131 @@ ExtensionReviewSetFileIconVisible(parts, shown)
         part.Visible := shown
 }
 
+ExtensionReviewWarningPeerLabel(review, identity, name)
+{
+    ; The display name alone is not a stable installed-extension identity.
+    if !review.HasOwnProp("Peers")
+        return name " (installed)"
+    total := 0, position := 0
+    for peer in review.Peers
+        if peer.Name = name
+        {
+            total += 1
+            if peer.Folder = identity
+                position := total
+        }
+    return name (total > 1 && position ? " (" position " of " total ")" : "") " (installed)"
+}
+
+ExtensionReviewWarningAdd(rows, groups, kind, identity, owner, title, key, detail, pathKind := "", path := "")
+{
+    groupKey := kind Chr(10) identity
+    if !groups.Has(groupKey)
+    {
+        row := {Name: title, Kind: kind, Owner: owner, Group: "", Path: "", Peer: "",
+            Entries: [], Seen: ExtensionEvidenceMap(), Detail: "", Summary: ""}
+        groups[groupKey] := row
+        rows.Push(row)
+    }
+    row := groups[groupKey]
+    if row.Seen.Has(key)
+    {
+        ; Prefer a known file/directory type over an unresolved reference.
+        entry := row.Entries[row.Seen[key]]
+        if path != "" && entry.PathKind = "" && pathKind != ""
+            entry.PathKind := pathKind, entry.Text := detail
+        return
+    }
+    row.Entries.Push({Text: detail, PathKind: pathKind, Path: path})
+    row.Seen[key] := row.Entries.Length
+}
+
+ExtensionReviewWarningRows(review, incomingName)
+{
+    rows := [], groups := ExtensionEvidenceMap()
+    incoming := incomingName " (incoming)"
+    for item in review.External
+    {
+        kind := item.HasOwnProp("Kind") ? item.Kind : ""
+        kind := kind = "file" || kind = "directory" ? kind : ""
+        label := kind = "file" ? "File: " : kind = "directory" ? "Directory: " : "Location: "
+        ExtensionReviewWarningAdd(rows, groups, "external", "incoming", incoming, "External File References",
+            item.Key, label item.Key, kind, item.Key)
+    }
+    for item in review.Potential
+    {
+        owner := ExtensionReviewWarningPeerLabel(review, item.Identity, item.Peer)
+        ; Keep distinct path pairs and operations; don't repeat identical findings.
+        key := item.Incoming.Key Chr(10) item.Installed.Key Chr(10) item.Incoming.Operation Chr(10) item.Installed.Operation
+        detail := "Incoming: " item.Incoming.Key " (" item.Incoming.Operation ")" Chr(13) Chr(10)
+            . "Installed: " item.Installed.Key " (" item.Installed.Operation ")"
+        ExtensionReviewWarningAdd(rows, groups, "shared", "peer:" item.Identity, owner, "Possible Shared Files", key, detail)
+    }
+    for item in review.Hotkeys
+    {
+        owner := ExtensionReviewWarningPeerLabel(review, item.Identity, item.Peer)
+        ExtensionReviewWarningAdd(rows, groups, "hotkey", "peer:" item.Identity, owner, "Possible Shared Hotkeys",
+            item.Key, "Shortcut: " item.Key)
+    }
+    if review.HasOwnProp("AnalysisNotes")
+        for note in review.AnalysisNotes
+        {
+            identity := note.HasOwnProp("Identity") ? note.Identity : note.Name
+            owner := note.Incoming ? incoming : note.Name != ""
+                ? ExtensionReviewWarningPeerLabel(review, identity, note.Name) : "Installed extension review"
+            key := note.Incoming ? "incoming" : note.Name != "" ? "peer:" identity : "review"
+            ExtensionReviewWarningAdd(rows, groups, "analysis", key, owner, "Incomplete File Analysis", note.Reason, note.Reason)
+        }
+    if review.Unknown && !(review.HasOwnProp("AnalysisNotes") && review.AnalysisNotes.Length)
+        ExtensionReviewWarningAdd(rows, groups, "analysis", "review", "Extension review", "Incomplete File Analysis",
+            "unattributed", "The scan could not verify every file or operation. The exact extension or source operation was not retained.")
+    for row in rows
+    {
+        files := 0, directories := 0, locations := 0
+        for entry in row.Entries
+        {
+            if row.Kind = "external"
+            {
+                if entry.PathKind = "file"
+                    files += 1
+                else if entry.PathKind = "directory"
+                    directories += 1
+                else
+                    locations += 1
+            }
+            row.Detail .= (row.Detail = "" ? "" : Chr(13) Chr(10) Chr(13) Chr(10)) entry.Text
+        }
+        count := row.Entries.Length
+        if row.Kind = "external"
+        {
+            counts := ""
+            for item in [[files, "file", "files"], [directories, "directory", "directories"], [locations, "location", "locations"]]
+                if item[1]
+                    counts .= (counts = "" ? "" : ", ") item[1] " " (item[1] = 1 ? item[2] : item[3])
+            row.Summary := "References " counts " outside its own installation directory."
+        }
+        else if row.Kind = "shared"
+            row.Summary := count (count = 1 ? " possible overlapping location pair" : " possible overlapping location pairs")
+                . " with the incoming extension. No matching file was confirmed."
+        else if row.Kind = "hotkey"
+            row.Summary := count (count = 1 ? " keyboard shortcut may also be used" : " keyboard shortcuts may also be used") " by the incoming extension."
+        else
+        {
+            row.Summary := "Source analysis was incomplete. See the retained reasons in View Details."
+            row.Diagnostic := row.Detail
+        }
+    }
+    return rows
+}
+
 ExtensionReviewWarningTitle(row)
 {
-    return row.Name = "Files outside extension" ? "External Reference" : ExtensionReviewDisplayName(row)
+    return row.Owner " - " row.Name
 }
 
 ExtensionReviewWarningText(row, expanded)
 {
-    if !expanded
-    {
-        if row.Name = "Files outside extension"
-        {
-            kind := row.HasOwnProp("PathKind") ? row.PathKind : ""
-            return "This extension references a " (kind = "directory" ? "directory" : kind = "file" ? "file" : "location")
-                . " outside its own directory."
-        }
-        return ExtensionReviewConcernSummary(row)
-    }
-    detail := row.HasOwnProp("Diagnostic") ? row.Diagnostic : row.Detail
-    if row.Peer != ""
-        detail := "Affected extension: " row.Peer Chr(13) Chr(10) detail
-    if row.Path != ""
-    {
-        kind := row.HasOwnProp("PathKind") ? row.PathKind : ""
-        label := kind = "file" ? "Referenced file path:" : kind = "directory" ? "Referenced directory path:" : "Referenced path:"
-        detail .= Chr(13) Chr(10) Chr(13) Chr(10) label Chr(13) Chr(10) row.Path
-    }
-    return detail
+    return expanded ? (row.HasOwnProp("Diagnostic") ? row.Diagnostic : row.Detail) : row.Summary
 }
 
 ExtensionReviewResetEditPosition(control)
@@ -3001,12 +3099,12 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
                 : "The launcher could not check every file or operation. Review the concerns below before continuing."
         if state.WarningOnly
             warning := review.External.Length
-                ? "This extension references files or directories outside its own directory. This may affect other extensions or existing files. Review the warnings below before continuing."
+                ? "The extensions listed above could not be fully scanned for conflicts because they reference files or directories outside their own installation directories. This isn't typically an issue, but be warned that there may be unforeseen problems we haven't been able to detect. Review the warnings below for each extension before uploading."
                 : "No matching file conflict was confirmed. Review these warnings before uploading; not every possible file or operation can be verified."
         if review.Files.Length
             warning .= allowRewrite ? " Unless you understand the risks of these conflicts, we recommend amending them by assigning unique file paths to the selected conflicts below." : " The launcher cannot fix these files automatically."
         y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 36, warning, true) + 12
-        state.Rows := ExtensionReviewRows(review)
+        state.Rows := state.WarningOnly ? ExtensionReviewWarningRows(review, name) : ExtensionReviewRows(review)
         for row in state.Rows
         {
             if row.Name = "Other file use unclear"

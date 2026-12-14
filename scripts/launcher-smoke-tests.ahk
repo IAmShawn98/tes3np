@@ -9309,10 +9309,41 @@ CheckExtensionSelectedTransactionFixture(root)
     }
 }
 
+CheckExtensionGroupedWarningFixture()
+{
+    pathA := "C:\fixture\one.log", pathB := "C:\fixture\logs"
+    incoming := {Key: pathA, Operation: "fileappend"}
+    installed := {Key: pathB, Operation: "dircreate"}
+    peerA := {Name: "Same name", Folder: "peer-a"}
+    peerB := {Name: "Same name", Folder: "peer-b"}
+    shared := {Incoming: incoming, Installed: installed, Peer: peerA.Name, Identity: peerA.Folder}
+    hotkey := {Key: "^a", Peer: peerA.Name, Identity: peerA.Folder}
+    noteA := {Incoming: false, Name: peerA.Name, Identity: peerA.Folder, Reason: "Could not read source."}
+    noteB := {Incoming: false, Name: peerB.Name, Identity: peerB.Folder, Reason: "Could not read source."}
+    review := {External: [{Key: pathA}, {Key: pathA, Kind: "file"}, {Key: pathB, Kind: "directory"}],
+        Potential: [shared, shared], Hotkeys: [hotkey, hotkey], Unknown: true,
+        Peers: [peerA, peerB], AnalysisNotes: [noteA, noteA, noteB,
+            {Incoming: true, Name: "", Reason: "Unresolved operation."}]}
+    rows := ExtensionReviewWarningRows(review, "Incoming fixture")
+    if rows.Length != 6 || rows[1].Entries.Length != 2 || rows[1].Entries[1].PathKind != "file"
+        || rows[2].Entries.Length != 1 || rows[3].Entries.Length != 1
+        || rows[4].Entries.Length != 1 || rows[5].Entries.Length != 1
+        || rows[4].Owner = rows[5].Owner || rows[6].Owner != "Incoming fixture (incoming)"
+        return false
+    if !InStr(rows[1].Summary, "1 file, 1 directory") || !InStr(rows[1].Detail, pathA)
+        || !InStr(rows[1].Detail, pathB) || !InStr(rows[2].Detail, "fileappend")
+        || !InStr(rows[2].Detail, "dircreate") || !InStr(rows[3].Detail, "^a")
+        || !InStr(rows[4].Diagnostic, noteA.Reason) || !InStr(rows[6].Diagnostic, "Unresolved operation.")
+        return false
+    fallback := ExtensionReviewWarningRows({External: [], Potential: [], Hotkeys: [], Unknown: true}, "Incoming fixture")
+    return fallback.Length = 1 && fallback[1].Owner = "Extension review"
+        && InStr(fallback[1].Diagnostic, "not retained")
+}
+
 CheckExtensionEnvironmentFixture()
 {
     global MacroRoot, MacroItems
-    if !CheckExtensionFileEvidenceFixture()
+    if !CheckExtensionFileEvidenceFixture() || !CheckExtensionGroupedWarningFixture()
         return false
     original := MacroRoot, originalItems := MacroItems
     root := A_Temp "\tes3np-environment-check-" NewLauncherFileId()
@@ -10236,7 +10267,7 @@ CheckExtensionWarningVisibleCopy(panel)
         {
             warningTitle := warningTitle || control.ChoiceCopySource = "Extension Warning"
             incomingRole := incomingRole || control.ChoiceCopySource = "Incoming Extension Upload"
-            warningCopy := warningCopy || control.ChoiceCopySource = "This extension references files or directories outside its own directory. This may affect other extensions or existing files. Review the warnings below before continuing."
+            warningCopy := warningCopy || control.ChoiceCopySource = "The extensions listed above could not be fully scanned for conflicts because they reference files or directories outside their own installation directories. This isn't typically an issue, but be warned that there may be unforeseen problems we haven't been able to detect. Review the warnings below for each extension before uploading."
             if control.ChoiceCopySource = "ALREADY INSTALLED" || control.ChoiceCopySource = "Affected Installed Extensions"
                 throw Error("Warning-only upload displays an installed comparison.")
         }
@@ -10244,7 +10275,7 @@ CheckExtensionWarningVisibleCopy(panel)
         || state.FooterControls.Length != 2
         throw Error("Warning-only review lacks its distinct heading or two footer actions.")
     view := state.Views[1], card := view.Cards[1]
-    if view.Length != state.Rows.Length || view.Length < 3 || IsObject(view.Bar)
+    if view.Length != state.Rows.Length || view.Length != 2 || IsObject(view.Bar)
         || view.Previous.Text != "Previous Warning" || view.Next.Text != "Next Warning"
         || card.HasOwnProp("Copy") || card.HasOwnProp("Path")
         throw Error("Warning findings lack independent fixed navigation.")
@@ -10262,6 +10293,7 @@ CheckExtensionWarningVisibleCopy(panel)
     }
     clipboard := ClipboardAll()
     sawFile := false, sawDirectory := false, sawPathless := false
+    seenPaths := ExtensionEvidenceMap()
     try
     {
         Loop view.Length
@@ -10273,13 +10305,18 @@ CheckExtensionWarningVisibleCopy(panel)
             row := state.Rows[index]
             if card.Title.Text != ExtensionReviewWarningTitle(row)
                 throw Error("Warning heading does not match the retained finding.")
-            if row.Path != ""
+            if row.Kind = "external"
             {
-                kind := row.HasOwnProp("PathKind") ? row.PathKind : ""
-                sawFile := sawFile || kind = "file"
-                sawDirectory := sawDirectory || kind = "directory"
+                for entry in row.Entries
+                {
+                    if seenPaths.Has(entry.Path)
+                        throw Error("Grouped warning repeated a referenced path.")
+                    seenPaths[entry.Path] := true
+                    sawFile := sawFile || entry.PathKind = "file"
+                    sawDirectory := sawDirectory || entry.PathKind = "directory"
+                }
             }
-            else
+            else if row.Kind = "analysis"
                 sawPathless := true
             previousClipboard := A_Clipboard
             ExtensionReviewCopyPath(state, card)
@@ -10301,8 +10338,10 @@ CheckExtensionWarningVisibleCopy(panel)
                     if x != rect.X || y != rect.Y || w != rect.W || h != rect.H
                         throw Error("Warning detail toggle moved a fixed control.")
                 }
-                if expanded && row.Path != "" && !InStr(card.Body.Value, row.Path, true)
-                    throw Error("Warning details did not retain the exact referenced path.")
+                if expanded
+                    for entry in row.Entries
+                        if entry.Path != "" && !InStr(card.Body.Value, entry.Path, true)
+                            throw Error("Warning details did not retain the exact referenced path.")
             }
             if row.HasOwnProp("Diagnostic")
             {
@@ -10340,6 +10379,9 @@ CheckExtensionWarningVisibleCopy(panel)
         }
         if !sawFile || !sawDirectory || !sawPathless
             throw Error("Warning fixture did not exercise file, directory and pathless findings.")
+        for item in state.Review.External
+            if !seenPaths.Has(item.Key)
+                throw Error("Grouped warning omitted a retained path.")
         ExtensionReviewScroll(state, view, 1 - view.First)
         if state.DetailExpanded
             ExtensionReviewToggleDetails(state, card)

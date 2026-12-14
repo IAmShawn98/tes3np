@@ -3585,7 +3585,7 @@ expect(
     and 'state.WarningOnly ? "tes3np - Extension Warning"' in extension_comparison_modal
     and '"Incoming Extension Upload", true' in extension_comparison_modal
     and '"s12 Bold cFFFF00"' in extension_comparison_modal
-    and 'This extension references files or directories outside its own directory. This may affect other extensions or existing files. Review the warnings below before continuing.' in extension_comparison_modal
+    and "The extensions listed above could not be fully scanned for conflicts because they reference files or directories outside their own installation directories. This isn't typically an issue, but be warned that there may be unforeseen problems we haven't been able to detect. Review the warnings below for each extension before uploading." in extension_comparison_modal
     and 'No matching file conflict was confirmed.' in extension_comparison_modal
     and 'if !state.WarningOnly' in extension_comparison_modal
     and 'state.WarningOnly ? "Cancel Upload"' in extension_comparison_modal
@@ -3593,7 +3593,8 @@ expect(
     and 'ExtensionReviewBuildWarningView(state, y, contentWidth)' in extension_comparison_modal
     and all(token in extension_environment for token in (
         '"Previous Warning"', '"Next Warning"', 'view.Position.Text := view.First " of " view.Length',
-        'label Chr(13) Chr(10) row.Path', 'A_Clipboard := row.Path',
+        'ExtensionReviewWarningRows(review, name)', 'ExtensionReviewWarningAdd(rows, groups',
+        'row.Owner " - " row.Name', 'A_Clipboard := row.Path',
         'card.DetailBar.ApplyViewport := ExtensionReviewApplyDetail.Bind(card)',
     ))
     and all(token in launcher_smoke_tests for token in (
@@ -3604,6 +3605,8 @@ expect(
         'Warning details did not retain the exact referenced path.',
         'Warning review unexpectedly changed the clipboard.',
         'Warning-only upload displays an installed comparison.',
+        'CheckExtensionGroupedWarningFixture()', 'Grouped warning repeated a referenced path.',
+        'Grouped warning omitted a retained path.',
     ))
 )
 expect(
