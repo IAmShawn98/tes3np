@@ -9330,7 +9330,7 @@ CheckExtensionGroupedWarningFixture()
     rows := ExtensionReviewWarningRows(review, "Incoming fixture")
     if rows.Length != 6 || rows[1].Entries.Length != 2 || rows[1].Entries[1].PathKind != "file"
         || rows[2].Entries.Length != 1 || rows[3].Entries.Length != 1
-        || rows[4].Entries.Length != 2 || rows[5].Entries.Length != 1
+        || rows[4].Entries.Length != 1 || rows[5].Entries.Length != 1
         || rows[4].Owner = rows[5].Owner || rows[6].Owner != "Incoming fixture"
         || rows[1].Owner != "Incoming fixture" || ExtensionReviewWarningHasDetails(rows[5])
         || ExtensionReviewWarningHasDetails(rows[6]) || !ExtensionReviewWarningHasDetails(rows[4])
@@ -9351,14 +9351,56 @@ CheckExtensionGroupedWarningFixture()
         || !InStr(rows[1].Detail, pathB) || !InStr(rows[2].Detail, "fileappend")
         || !InStr(rows[2].Detail, "dircreate") || !InStr(rows[3].Detail, "^a")
         || !InStr(rows[4].Diagnostic, noteA.Reason) || !InStr(rows[6].Diagnostic, "Unresolved operation.")
-        || !InStr(rows[4].Diagnostic, noteA.Source ", line 7")
-        || !InStr(rows[4].Diagnostic, noteA.Source ", line 8")
+        || !InStr(rows[4].Diagnostic, noteA.Source ", lines 7, 8")
         || !InStr(rows[4].Diagnostic, "Operation: FileAppend")
         return false
     fallback := ExtensionReviewWarningRows({External: [], Potential: [], Hotkeys: [], Unknown: true}, "Incoming fixture")
     return fallback.Length = 1 && fallback[1].Owner = "Extension review"
         && InStr(fallback[1].Diagnostic, "not retained")
         && !ExtensionReviewWarningHasDetails(fallback[1]) && ExtensionReviewWarningInstalledNames(fallback) = ""
+}
+
+CheckExtensionConsolidatedDiagnosticsFixture()
+{
+    ; Identical reason/operation in the same source combines distinct lines,
+    ; while different files, arguments and extension identities stay separate.
+    reason := "The path could not be resolved to a fixed location."
+    operation := "IniRead (path argument 1, variable file)"
+    notes := []
+    for lineNo in [168, 171, 172, 175, 171]
+        notes.Push({Incoming: false, Name: "Fixture", Identity: "peer-a", Reason: reason,
+            Source: "AutoFish.ahk", Operation: operation, LineNo: lineNo})
+    notes.Push({Incoming: false, Name: "Fixture", Identity: "peer-a", Reason: reason,
+        Source: "AutoFish.ahk", Operation: "IniRead (path argument 1, variable source)", LineNo: 197})
+    notes.Push({Incoming: false, Name: "Fixture", Identity: "peer-a", Reason: reason,
+        Source: "Other.ahk", Operation: operation, LineNo: 168})
+    notes.Push({Incoming: false, Name: "Fixture", Identity: "peer-b", Reason: reason,
+        Source: "AutoFish.ahk", Operation: operation, LineNo: 168})
+    notes.Push({Incoming: true, Name: "", Reason: reason,
+        Source: "AutoFish.ahk", Operation: operation, LineNo: 168})
+    notes.Push({Incoming: false, Name: "Fixture", Identity: "peer-a", Reason: "More findings were omitted."})
+    groups := ExtensionReviewGroupAnalysisNotes(notes)
+    if groups.Length != 6 || groups[1].Lines.Length != 4 || groups[2].Lines[1] != 197
+        || groups[3].Source != "Other.ahk" || groups[4].Identity != "peer-b" || !groups[5].Incoming
+        || groups[6].Lines.Length || notes.Length != 10
+        return false
+    detail := ExtensionReviewAnalysisNoteText(groups[1])
+    if !InStr(detail, "AutoFish.ahk, lines 168, 171, 172, 175") || !InStr(detail, "Access: Read / inspect")
+        || ExtensionReviewAnalysisAccessHint("FileAppend (path argument 2)") != "May modify files or folders"
+        || ExtensionReviewAnalysisAccessHint("FileDelete (path argument 1, variable file)") != "May modify files or folders"
+        || ExtensionReviewAnalysisAccessHint("FileCopy (path argument 1)") != "Read / inspect"
+        || ExtensionReviewAnalysisAccessHint("FileCopy (path argument 2)") != "May modify files or folders"
+        || ExtensionReviewAnalysisAccessHint("FileOpen (path argument 1)") != "File access mode not retained."
+        || ExtensionReviewAnalysisAccessHint("AFBindingDefaults") != ""
+        || ExtensionReviewAnalysisAccessHint("RegExMatch") != ""
+        return false
+    review := {External: [], Potential: [], Hotkeys: [], Unknown: true, AnalysisNotes: notes,
+        Peers: [{Name: "Fixture", Folder: "peer-a"}, {Name: "Fixture", Folder: "peer-b"}]}
+    rows := ExtensionReviewWarningRows(review, "Incoming fixture")
+    return rows.Length = 3 && rows[1].Entries.Length = 4 && rows[2].Entries.Length = 1
+        && InStr(rows[1].Diagnostic, "lines 168, 171, 172, 175")
+        && InStr(rows[1].Diagnostic, "More findings were omitted.")
+        && InStr(ExtensionReviewAnalysisText(review, "Incoming fixture"), "lines 168, 171, 172, 175")
 }
 
 CheckExtensionTroubleshootingFixture()
@@ -9403,7 +9445,7 @@ CheckExtensionEnvironmentFixture()
 {
     global MacroRoot, MacroItems
     if !CheckExtensionFileEvidenceFixture() || !CheckExtensionGroupedWarningFixture()
-        || !CheckExtensionTroubleshootingFixture()
+        || !CheckExtensionTroubleshootingFixture() || !CheckExtensionConsolidatedDiagnosticsFixture()
         return false
     original := MacroRoot, originalItems := MacroItems
     root := A_Temp "\tes3np-environment-check-" NewLauncherFileId()
@@ -10433,6 +10475,7 @@ CheckExtensionWarningVisibleCopy(panel)
                 sawPathless := true
                 if !InStr(row.Diagnostic, "fixture.ahk, line ") || !InStr(row.Diagnostic, "Operation: FileAppend")
                     || !InStr(row.Diagnostic, "UnknownFixturePath")
+                    || !InStr(row.Diagnostic, "Access: May modify files or folders")
                     throw Error("Warning details did not retain the unresolved operation and source location.")
             }
             previousClipboard := A_Clipboard

@@ -2279,13 +2279,72 @@ ExtensionReviewDismissPopup(result, *)
 
 
 
+ExtensionReviewGroupAnalysisNotes(notes)
+{
+    ; Consolidate presentation only. Preserve the original bounded evidence,
+    ; extension identity, filename, exact reason and operation/argument.
+    groups := [], seen := Map()
+    for note in notes
+    {
+        identity := note.HasOwnProp("Identity") ? note.Identity : note.Name
+        source := note.HasOwnProp("Source") ? note.Source : ""
+        operation := note.HasOwnProp("Operation") ? note.Operation : ""
+        lineNo := note.HasOwnProp("LineNo") ? note.LineNo : 0
+        key := ""
+        for value in [note.Incoming ? "incoming" : "installed", identity, note.Name,
+            note.Reason, source, operation, lineNo ? "known line" : "unknown line"]
+            key .= ExtensionReviewSignatureValue(value)
+        if !seen.Has(key)
+        {
+            group := {Incoming: note.Incoming, Name: note.Name, Identity: identity,
+                Reason: note.Reason, Source: source, Operation: operation, Lines: [], SeenLines: Map()}
+            groups.Push(group), seen[key] := group
+        }
+        group := seen[key]
+        if lineNo && !group.SeenLines.Has(lineNo)
+        {
+            group.SeenLines[lineNo] := true
+            group.Lines.Push(lineNo)
+        }
+    }
+    return groups
+}
+
+ExtensionReviewAnalysisAccessHint(operation)
+{
+    ; Use only the retained path-argument identifier and existing operation
+    ; definitions. FileOpen's mode was not retained, so do not guess it.
+    if !RegExMatch(operation, "i)^([a-z_][a-z0-9_]*) \(path argument ([0-9]+)(?:, variable [a-z_][a-z0-9_]*)?\)$", &match)
+        return ""
+    if StrLower(match[1]) = "fileopen"
+        return "File access mode not retained."
+    for item in ExtensionEvidenceOperation(match[1], [])
+        if item[1] = match[2] + 0
+            return item[2] = "read" ? "Read / inspect" : item[2] = "write" ? "May modify files or folders" : "Access type unverified"
+    return ""
+}
+
 ExtensionReviewAnalysisNoteText(note)
 {
     detail := note.Reason
-    if note.HasOwnProp("Source") && note.Source != ""
-        detail .= Chr(13) Chr(10) "Source: " note.Source (note.LineNo ? ", line " note.LineNo : "")
-    if note.HasOwnProp("Operation") && note.Operation != ""
+    if note.Source != ""
+    {
+        detail .= Chr(13) Chr(10) "Source: " note.Source
+        if note.Lines.Length
+        {
+            lines := ""
+            for lineNo in note.Lines
+                lines .= (lines = "" ? "" : ", ") lineNo
+            detail .= (note.Lines.Length = 1 ? ", line " : ", lines ") lines
+        }
+    }
+    if note.Operation != ""
+    {
         detail .= Chr(13) Chr(10) "Operation: " note.Operation
+        access := ExtensionReviewAnalysisAccessHint(note.Operation)
+        if access != ""
+            detail .= Chr(13) Chr(10) "Access: " access
+    }
     return detail
 }
 
@@ -2293,7 +2352,7 @@ ExtensionReviewAnalysisText(review, incomingName)
 {
     result := "No additional matching file conflict has been confirmed."
     if review.HasOwnProp("AnalysisNotes")
-        for note in review.AnalysisNotes
+        for note in ExtensionReviewGroupAnalysisNotes(review.AnalysisNotes)
         {
             name := note.Incoming ? incomingName : note.Name
             entry := Chr(13) Chr(10) Chr(13) Chr(10) (name = "" ? "Review: " : name ": ") ExtensionReviewAnalysisNoteText(note)
@@ -2650,7 +2709,7 @@ ExtensionReviewWarningRows(review, incomingName)
             item.Key, "Shortcut: " item.Key)
     }
     if review.HasOwnProp("AnalysisNotes")
-        for note in review.AnalysisNotes
+        for note in ExtensionReviewGroupAnalysisNotes(review.AnalysisNotes)
         {
             identity := note.HasOwnProp("Identity") ? note.Identity : note.Name
             owner := note.Incoming ? incoming : note.Name != ""
@@ -2697,7 +2756,7 @@ ExtensionReviewWarningRows(review, incomingName)
         {
             row.Diagnostic := row.Detail
             row.Summary := count = 1 && !InStr(row.Detail, Chr(10)) ? row.Detail
-                : "Source analysis was incomplete. " count (count = 1 ? " retained finding." : " retained findings.")
+                : "Source analysis was incomplete. " count (count = 1 ? " diagnostic group." : " diagnostic groups.")
         }
     }
     return rows

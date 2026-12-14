@@ -3602,6 +3602,8 @@ expect(
         'ExtensionScanNote(scan, reason', 'ExtensionReviewAppendScanNotes(result,',
         'card.Details.Enabled := hasDetails', 'incoming := incomingName',
         'ExtensionReviewAnalysisNoteText(note)', 'ExtensionReviewWarningInstalledNames(rows)',
+        'ExtensionReviewGroupAnalysisNotes(review.AnalysisNotes)', 'ExtensionReviewAnalysisAccessHint(operation)',
+        'group.SeenLines.Has(lineNo)', 'File access mode not retained.',
         'ExtensionReviewExternalDetails(row.Entries)', 'Other locations (type unverified)',
         'OwnerIdentity: identity', 'seen.Has(row.OwnerIdentity)', '", ") name',
     ))
@@ -3623,6 +3625,8 @@ expect(
         'Warning review displays an empty installed-extension section.',
         'Warning review omitted or repeated an installed warning owner.',
         'External warning details did not separate folders and files.',
+        'CheckExtensionConsolidatedDiagnosticsFixture()',
+        'AutoFish.ahk, lines 168, 171, 172, 175', 'Access: Read / inspect',
     ))
 )
 expect(
