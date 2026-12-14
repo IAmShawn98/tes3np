@@ -3591,11 +3591,15 @@ expect(
     and 'state.WarningOnly ? "Cancel Upload"' in extension_comparison_modal
     and '(count ? "Ignore Conflicts and Upload" : "Finish and Upload")' in extension_environment
     and 'ExtensionReviewBuildWarningView(state, y, contentWidth)' in extension_comparison_modal
+    and "Here are all the warnings for each extension listed above. If these warnings are expected, feel free to continue uploading. Otherwise, the info below will help you troubleshoot the problems." in extension_comparison_modal
     and all(token in extension_environment for token in (
         '"Previous Warning"', '"Next Warning"', 'view.Position.Text := view.First " of " view.Length',
         'ExtensionReviewWarningRows(review, name)', 'ExtensionReviewWarningAdd(rows, groups',
         'row.Owner " - " row.Name', 'A_Clipboard := row.Path',
         'card.DetailBar.ApplyViewport := ExtensionReviewApplyDetail.Bind(card)',
+        'ExtensionScanNote(scan, reason', 'ExtensionReviewAppendScanNotes(result,',
+        'card.Details.Enabled := hasDetails', 'incoming := incomingName',
+        'ExtensionReviewAnalysisNoteText(note)',
     ))
     and all(token in launcher_smoke_tests for token in (
         '"warning-accept", "warning-cancel", "warning-extra"',
@@ -3607,6 +3611,10 @@ expect(
         'Warning-only upload displays an installed comparison.',
         'CheckExtensionGroupedWarningFixture()', 'Grouped warning repeated a referenced path.',
         'Grouped warning omitted a retained path.',
+        'CheckExtensionTroubleshootingFixture()',
+        'Warning details did not retain the unresolved operation and source location.',
+        'Warning details remained available without additional information.',
+        'Warning troubleshooting guidance overlaps the information box.',
     ))
 )
 expect(

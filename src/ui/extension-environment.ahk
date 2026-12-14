@@ -80,13 +80,44 @@ IsExtensionDataLeaf(name)
     return name = ".tes3np-data" || RegExMatch(name, "i)\A\.tes3np-data-import-[0-9a-f]{32}\z")
 }
 
+; Retain bounded, local-only troubleshooting metadata. Never retain raw
+; source lines or argument values, which may contain private information.
+ExtensionScanNote(scan, reason, file := "", lineNo := 0, operation := "")
+{
+    scan.Unknown := true
+    if !scan.HasOwnProp("Notes")
+        scan.Notes := []
+    operation := SubStr(operation, 1, 100)
+    for old in scan.Notes
+        if old.Reason = reason && old.File = file && old.LineNo = lineNo && old.Operation = operation
+            return
+    if scan.Notes.Length >= 32
+    {
+        scan.NotesTruncated := true
+        return
+    }
+    scan.Notes.Push({Reason: reason, File: file, LineNo: lineNo, Operation: operation})
+}
+
+ExtensionScanMergeNotes(target, source)
+{
+    if source.HasOwnProp("Notes")
+        for note in source.Notes
+            ExtensionScanNote(target, note.Reason, note.File, note.LineNo, note.Operation)
+    if source.HasOwnProp("NotesTruncated") && source.NotesTruncated
+        target.NotesTruncated := true
+}
+
 ExtensionScanPaths(folder)
 {
     scan := {Paths: [], Hotkeys: [], Unknown: false, Files: 0, Bytes: 0, Visited: 0,
         Evidence: {Records: [], Groups: [], References: [], Unknown: false}}
     try ExtensionScanFolder(folder, "", scan, 0)
     catch
+    {
         scan.Unknown := true, scan.Evidence.Unknown := true
+        ExtensionScanNote(scan.Evidence, "Source traversal stopped before all entries could be reviewed.")
+    }
     ; The legacy scan also catches literals in unsupported syntax. Do not
     ; turn those literals into file collisions, but do retain uncertainty.
     for reference in scan.Paths
@@ -100,7 +131,8 @@ ExtensionScanPaths(folder)
                 if item.File = reference.File && item.Key = reference.Key
                     represented := true
         if !represented
-            scan.Evidence.Unknown := true
+            ExtensionScanNote(scan.Evidence, "A possible external path was found in syntax that could not be resolved as a fixed reference.",
+                reference.File, reference.LineNo, "External path reference")
     }
     if scan.Files != 1 || scan.Evidence.Unknown
         for group in scan.Evidence.Groups
@@ -112,14 +144,22 @@ ExtensionScanFolder(folder, relative, scan, depth)
 {
     directory := relative = "" ? folder : folder "\" relative
     if depth > 16 || !IsPlainLauncherFolder(directory)
+    {
+        ExtensionScanNote(scan.Evidence, depth > 16 ? "Source directory nesting exceeds the review limit."
+            : "Source directory could not be verified as an ordinary folder.", directory)
         throw Error("Unverifiable source directory.")
+    }
     Loop Files directory "\*", "FD"
     {
         if ++scan.Visited > 4000
+        {
+            ExtensionScanNote(scan.Evidence, "The source directory entry review limit was reached.", directory)
             throw Error("Source review limit exceeded.")
+        }
         if InStr(A_LoopFileAttrib, "L")
         {
-            scan.Unknown := true, scan.Evidence.Unknown := true
+            scan.Unknown := true
+            ExtensionScanNote(scan.Evidence, "A linked or redirected filesystem entry was not scanned.", A_LoopFileFullPath)
             continue
         }
         if !depth && IsExtensionDataLeaf(A_LoopFileName)
@@ -134,8 +174,16 @@ ExtensionScanFolder(folder, relative, scan, depth)
             continue
         scan.Bytes += A_LoopFileSize
         if ++scan.Files > 500 || scan.Bytes > 26214400 || A_LoopFileSize > 4194304
+        {
+            ExtensionScanNote(scan.Evidence, "The source file count or byte review limit was reached.", A_LoopFileFullPath)
             throw Error("Source review limit exceeded.")
-        source := FileRead(A_LoopFileFullPath, "UTF-8")
+        }
+        try source := FileRead(A_LoopFileFullPath, "UTF-8")
+        catch as err
+        {
+            ExtensionScanNote(scan.Evidence, "Source file could not be read.", A_LoopFileFullPath)
+            throw err
+        }
         ; Never automatically rewrite source with ambiguous multiline lexical structure.
         simple := !depth && !InStr(source, "/*") && !RegExMatch(source, "m)^\s*\(")
             && !RegExMatch(source, "im)^\s*#Include")
@@ -147,18 +195,20 @@ ExtensionScanFolder(folder, relative, scan, depth)
                 if scan.Evidence.%field%.Length < 256
                     scan.Evidence.%field%.Push(item)
                 else
-                    scan.Evidence.Unknown := true
+                    ExtensionScanNote(scan.Evidence, "The combined " field " evidence limit was reached.", A_LoopFileFullPath)
             }
         scan.Evidence.Unknown := scan.Evidence.Unknown || evidence.Unknown
+        ExtensionScanMergeNotes(scan.Evidence, evidence)
     }
 }
 
 ExtensionScanText(source, file, simple, scan)
 {
     basePattern := "A_AppDataCommon|A_AppData|A_Temp|A_MyDocuments|A_DesktopCommon|A_Desktop"
-    inComment := false
+    inComment := false, lineNo := 0
     for line in StrSplit(source, Chr(10))
     {
+        lineNo += 1
         line := RTrim(line, Chr(13)), trimmed := Trim(line)
         if InStr(trimmed, "/*") = 1
             inComment := true
@@ -170,16 +220,18 @@ ExtensionScanText(source, file, simple, scan)
         }
         if trimmed = "" || SubStr(trimmed, 1, 1) = ";"
             continue
-        if RegExMatch(trimmed, "i)^#Include") || RegExMatch(trimmed, "i)\b(?:RegWrite|RegDelete)\b")
-            scan.Unknown := true
+        if RegExMatch(trimmed, "i)^#Include")
+            ExtensionScanNote(scan, "An include directive was found. The scan does not verify all include targets.", file, lineNo, "#Include")
+        else if RegExMatch(trimmed, "i)\b(?:RegWrite|RegDelete)\b", &registry)
+            ExtensionScanNote(scan, "A possible registry operation was detected. Registry targets are not verified by this scan.", file, lineNo, registry[0])
         if RegExMatch(trimmed, 'i)^([~*$<>^!+#a-z0-9_ &]{1,48})::', &hotkey)
-            ExtensionAddHotkey(scan, hotkey[1])
+            ExtensionAddHotkey(scan, hotkey[1], file, lineNo)
         else if RegExMatch(trimmed, 'i)\bHotkey\s*\(\s*"([^"\r\n]{1,48})"', &hotkey)
-            ExtensionAddHotkey(scan, hotkey[1])
+            ExtensionAddHotkey(scan, hotkey[1], file, lineNo)
         else if RegExMatch(trimmed, "i)\bHotkey\s*\(")
-            scan.Unknown := true
+            ExtensionScanNote(scan, "The keyboard shortcut is not a supported fixed literal.", file, lineNo, "Hotkey")
         if RegExMatch(trimmed, "i)\bEnvGet\s*\(") && !InStr(trimmed, 'EnvGet("TES3NP_EXTENSION_DATA")')
-            scan.Unknown := true
+            ExtensionScanNote(scan, "The environment-dependent value cannot be verified as a fixed location.", file, lineNo, "EnvGet")
         position := 1, found := false
         pattern := 'i)\b(' basePattern ')\s+"(\\[^"\r\n]+)"'
         while position := RegExMatch(line, pattern, &m, position)
@@ -187,7 +239,7 @@ ExtensionScanText(source, file, simple, scan)
             found := true
             key := ExtensionPathKey(ExtensionExternalBase(m[1]) m[2])
             if key = ""
-                scan.Unknown := true
+                ExtensionScanNote(scan, "The external path could not be normalized.", file, lineNo, "External path reference")
             else
             {
                 rewrite := false, prefix := ""
@@ -198,25 +250,25 @@ ExtensionScanText(source, file, simple, scan)
                     rewrite := true
                     prefix := decl[1]
                 }
-                ExtensionAddPath(scan, {Key: key, File: file, Line: line, Prefix: prefix, Rewrite: rewrite})
+                ExtensionAddPath(scan, {Key: key, File: file, Line: line, LineNo: lineNo, Prefix: prefix, Rewrite: rewrite})
             }
             position += StrLen(m[0])
         }
         if !found && RegExMatch(line, "i)\b(?:" basePattern ")\b")
-            scan.Unknown := true
+            ExtensionScanNote(scan, "The external directory expression is not a supported fixed path.", file, lineNo, "External path reference")
         position := 1
         while position := RegExMatch(line, 'i)"([a-z]:\\[^"\r\n]+|\\\\[^"\r\n]+)"', &literal, position)
         {
             key := ExtensionPathKey(literal[1])
             if key != ""
-                ExtensionAddPath(scan, {Key: key, File: file, Line: line, Prefix: "", Rewrite: false})
+                ExtensionAddPath(scan, {Key: key, File: file, Line: line, LineNo: lineNo, Prefix: "", Rewrite: false})
             else
-                scan.Unknown := true
+                ExtensionScanNote(scan, "The absolute path could not be normalized.", file, lineNo, "Absolute path reference")
             position += StrLen(literal[0])
         }
         if RegExMatch(line, 'i)"(?:\.\.[\\/]|%[^%]+%[\\/])') || RegExMatch(line, "i)\bA_WorkingDir\b")
             || (RegExMatch(line, "i)\bSetWorkingDir\b") && !RegExMatch(line, "i)\bSetWorkingDir\s*\(?\s*A_ScriptDir\s*\)?\s*$"))
-            scan.Unknown := true
+            ExtensionScanNote(scan, "The path may depend on a parent directory, environment value or working directory.", file, lineNo, "Relative path reference")
     }
 }
 
@@ -224,7 +276,7 @@ ExtensionAddPath(scan, record)
 {
     if scan.Paths.Length >= 256
     {
-        scan.Unknown := true
+        ExtensionScanNote(scan, "The external path reference limit was reached.", record.File, record.LineNo)
         return
     }
     for old in scan.Paths
@@ -233,7 +285,7 @@ ExtensionAddPath(scan, record)
     scan.Paths.Push(record)
 }
 
-ExtensionAddHotkey(scan, value)
+ExtensionAddHotkey(scan, value, file := "", lineNo := 0)
 {
     key := StrLower(Trim(value))
     if key = ""
@@ -244,7 +296,7 @@ ExtensionAddHotkey(scan, value)
     if scan.Hotkeys.Length < 128
         scan.Hotkeys.Push(key)
     else
-        scan.Unknown := true
+        ExtensionScanNote(scan, "The keyboard shortcut review limit was reached.", file, lineNo, "Hotkey")
 }
 
 ExtensionReviewPaths(folder, exclude := "")
@@ -274,17 +326,19 @@ ExtensionReviewPaths(folder, exclude := "")
     result.Unknown := result.Unknown || incoming.Unknown || incomplete
     result.AnalysisNotes := []
     if incoming.Unknown || incoming.Evidence.Unknown
-        result.AnalysisNotes.Push({Incoming: true, Name: "", Reason: "Source analysis could not verify every file or operation."})
+        ExtensionReviewAppendScanNotes(result, [incoming, incoming.Evidence], folder, true, "",
+            "Source analysis could not verify every file or operation.")
     if incomplete
         result.AnalysisNotes.Push({Incoming: false, Name: "", Reason: "The installed extension review limit was reached."})
     ; Unverified peer code cannot be promoted to a file collision.
     ; Surface uncertainty when the incoming package has external references.
     if incoming.Evidence.Records.Length || incoming.Evidence.References.Length
-        for peer in peers
+        for index, peer in peers
             if peer.Scan.Unknown
             {
                 result.Unknown := true
-                result.AnalysisNotes.Push({Incoming: false, Name: peer.Name, Identity: peer.Folder, Reason: "Source analysis of this installed extension was incomplete."})
+                ExtensionReviewAppendScanNotes(result, [peer.Scan, installed[index].Scan], peer.Folder, false, peer.Name,
+                    "Source analysis of this installed extension was incomplete.")
             }
     if incomplete
         for item in result.Files
@@ -324,7 +378,7 @@ ExtensionReviewPaths(folder, exclude := "")
         if result.External.Length < 256
             result.External.Push(item)
         else
-            result.Unknown := true
+            ExtensionScanNote(result, "The external reference display limit was reached.")
     }
     for key in incoming.Hotkeys
         for other in installed
@@ -334,10 +388,50 @@ ExtensionReviewPaths(folder, exclude := "")
                     if result.Hotkeys.Length < 128
                         result.Hotkeys.Push({Key: key, Peer: other.Name, Identity: other.Folder})
                     else
-                        result.Unknown := true
+                        ExtensionScanNote(result, "The shared keyboard shortcut display limit was reached.")
                     break
                 }
+    if result.HasOwnProp("Notes")
+        ExtensionReviewAppendScanNotes(result, [result], "", false, "")
     return result
+}
+
+ExtensionReviewAppendScanNotes(review, scans, folder, incoming, name, fallback := "")
+{
+    collected := {Unknown: false}
+    for scan in scans
+        ExtensionScanMergeNotes(collected, scan)
+    if collected.HasOwnProp("Notes")
+    {
+        for note in collected.Notes
+        {
+            source := note.File
+            if folder != "" && InStr(source, RTrim(folder, "\") "\") = 1
+                source := SubStr(source, StrLen(RTrim(folder, "\")) + 2)
+            else if source != ""
+            {
+                if source = folder
+                    source := "(extension folder)"
+                else
+                {
+                    SplitPath(source, &leaf)
+                    source := leaf
+                }
+            }
+            if StrLen(source) > 384
+            {
+                SplitPath(source, &leaf)
+                source := "...\" leaf
+            }
+            review.AnalysisNotes.Push({Incoming: incoming, Name: name, Identity: folder,
+                Reason: note.Reason, Source: source, LineNo: note.LineNo, Operation: note.Operation})
+        }
+    }
+    else if fallback != ""
+        review.AnalysisNotes.Push({Incoming: incoming, Name: name, Identity: folder, Reason: fallback})
+    if collected.HasOwnProp("NotesTruncated") && collected.NotesTruncated
+        review.AnalysisNotes.Push({Incoming: incoming, Name: name, Identity: folder,
+            Reason: "More analysis findings were encountered than can be displayed. Review the source around the listed findings."})
 }
 
 ExtensionWriteText(path, content, encoding)
@@ -995,7 +1089,7 @@ ExtensionEvidenceAdd(scan, item)
 {
     if scan.Records.Length >= 256
     {
-        scan.Unknown := true
+        ExtensionScanNote(scan, "The file operation evidence limit was reached.", item.File, item.LineNo, item.Operation)
         return
     }
     scan.Records.Push(item)
@@ -1029,7 +1123,8 @@ ExtensionEvidenceScanText(source, file, simple := false)
         line := RTrim(raw, Chr(13)), trimmed := Trim(line)
         if StrLen(line) > 65536
         {
-            scan.Unknown := true, rewriteSafe := false
+            ExtensionScanNote(scan, "The source line exceeds the supported lexical review length.", file, lineNo)
+            rewriteSafe := false
             for variable, known in aliases
                 if IsObject(known.Group)
                     known.Group.Safe := false
@@ -1044,14 +1139,16 @@ ExtensionEvidenceScanText(source, file, simple := false)
         }
         if SubStr(trimmed, 1, 1) = "("
         {
-            inContinuation := true, scan.Unknown := true, rewriteSafe := false
+            inContinuation := true, rewriteSafe := false
+            ExtensionScanNote(scan, "Continuation syntax was not analyzed as a fixed file expression.", file, lineNo)
             aliases := ExtensionEvidenceMap()
             continue
         }
         if InStr(trimmed, "/*") = 1
         {
             inComment := true
-            scan.Unknown := true, rewriteSafe := false
+            ExtensionScanNote(scan, "Block-comment syntax was marked uncertain by the conservative lexical scan.", file, lineNo)
+            rewriteSafe := false
             aliases := ExtensionEvidenceMap()
         }
         if inComment
@@ -1065,7 +1162,8 @@ ExtensionEvidenceScanText(source, file, simple := false)
         lex := ExtensionEvidenceLine(line)
         if !lex.Complete
         {
-            scan.Unknown := true, simple := false, rewriteSafe := false
+            ExtensionScanNote(scan, "The source line could not be parsed completely.", file, lineNo)
+            simple := false, rewriteSafe := false
             for variable, known in aliases
                 if IsObject(known.Group)
                     known.Group.Safe := false
@@ -1080,7 +1178,7 @@ ExtensionEvidenceScanText(source, file, simple := false)
             aliases := ExtensionEvidenceMap()
             rewriteSafe := false
             if RegExMatch(lex.Mask, 'i)\b(?:A_AppData(?:Common)?|A_Temp|A_MyDocuments|A_Desktop(?:Common)?|A_WorkingDir|EnvGet|FileRead|FileAppend|FileOpen|FileCopy|FileMove|FileDelete|IniRead|IniWrite|IniDelete|DirCreate|DirDelete|DirMove|DirCopy|RegWrite|RegDelete)\b')
-                scan.Unknown := true
+                ExtensionScanNote(scan, "A file-related operation appeared in unsupported control-flow syntax.", file, lineNo)
             continue
         }
         if RegExMatch(lex.Code, 'i)\A(?:(?:global|local|static)\s+)?([a-z_][a-z0-9_]*)\s*:=\s*(.+)\z', &assignment)
@@ -1105,7 +1203,7 @@ ExtensionEvidenceScanText(source, file, simple := false)
                     if scan.References.Length < 256
                         scan.References.Push({Key: value.Key, File: file, LineNo: lineNo, Group: value.Group})
                     else
-                        scan.Unknown := true
+                        ExtensionScanNote(scan, "The source reference evidence limit was reached.", file, lineNo, "Path declaration")
                 }
                 ; A source declaration alone does not establish a file access.
                 continue
@@ -1127,7 +1225,8 @@ ExtensionEvidenceScanText(source, file, simple := false)
             args := ExtensionEvidenceArguments(call[2])
             if !IsObject(args)
             {
-                scan.Unknown := true, rewriteSafe := false
+                ExtensionScanNote(scan, "The operation arguments could not be parsed completely.", file, lineNo, call[1])
+                rewriteSafe := false
                 for variable, known in aliases
                     if IsObject(known.Group)
                         known.Group.Safe := false
@@ -1142,14 +1241,20 @@ ExtensionEvidenceScanText(source, file, simple := false)
                 {
                     if args.Length < operation[1]
                     {
-                        scan.Unknown := true
+                        ExtensionScanNote(scan, "The expected path argument could not be identified.", file, lineNo,
+                            call[1] " (path argument " operation[1] ")")
                         continue
                     }
                     value := ExtensionEvidenceExpression(args[operation[1]], aliases)
                     if !IsObject(value)
                     {
                         if args[operation[1]] != '"*"' && args[operation[1]] != '"**"'
-                            scan.Unknown := true
+                        {
+                            argument := Trim(args[operation[1]])
+                            variableHint := RegExMatch(argument, "i)\A[a-z_][a-z0-9_]{0,63}\z") ? ", variable " argument : ""
+                            ExtensionScanNote(scan, "The path could not be resolved to a fixed location. Check how the path argument is constructed.",
+                                file, lineNo, call[1] " (path argument " operation[1] variableHint ")")
+                        }
                         rewriteSafe := false
                         continue
                     }
@@ -1212,7 +1317,7 @@ ExtensionEvidenceScanText(source, file, simple := false)
             aliases := ExtensionEvidenceMap()
         }
         if RegExMatch(lex.Mask, 'i)\b(?:A_AppData(?:Common)?|A_Temp|A_MyDocuments|A_Desktop(?:Common)?|A_WorkingDir|EnvGet|FileRead|FileAppend|FileOpen|FileCopy|FileMove|FileDelete|IniRead|IniWrite|IniDelete|DirCreate|DirDelete|DirMove|DirCopy|RegWrite|RegDelete)\b')
-            scan.Unknown := true
+            ExtensionScanNote(scan, "A file-related expression uses syntax the scanner cannot verify.", file, lineNo)
     }
     for group in scan.Groups
     {
@@ -1256,7 +1361,7 @@ ExtensionEvidenceConflicts(incoming, peers)
                 {
                     if result.Files.Length >= 256
                     {
-                        result.Unknown := true
+                        ExtensionScanNote(result, "The exact file conflict evidence limit was reached.")
                         continue
                     }
                     entry := {Key: item.Key, Incoming: [], Peers: [], Groups: []}
@@ -1268,7 +1373,7 @@ ExtensionEvidenceConflicts(incoming, peers)
                 if entry.Incoming.Length < 256
                     entry.Incoming.Push(item)
                 else
-                    result.Unknown := true
+                    ExtensionScanNote(result, "The incoming file evidence limit was reached.")
                 peerKnown := false
                 for knownPeer in entry.Peers
                     if knownPeer.Identity = identity
@@ -1278,7 +1383,7 @@ ExtensionEvidenceConflicts(incoming, peers)
                     if entry.Peers.Length < 128
                         entry.Peers.Push({Name: peer.Name, Identity: identity, Record: other})
                     else
-                        result.Unknown := true
+                        ExtensionScanNote(result, "The installed file evidence limit was reached.")
                 }
                 if IsObject(item.Group)
                 {
@@ -1394,7 +1499,7 @@ ExtensionEvidenceConflicts(incoming, peers)
                     continue
                 if result.Potential.Length >= 256
                 {
-                    result.Unknown := true
+                    ExtensionScanNote(result, "The possible shared location evidence limit was reached.")
                     continue
                 }
                 possible[key] := true
@@ -1409,7 +1514,7 @@ ExtensionEvidenceConflicts(incoming, peers)
 
 ExtensionEvidenceIncomplete(result)
 {
-    result.Unknown := true
+    ExtensionScanNote(result, "The file comparison work limit was reached before every location could be checked.")
     for entry in result.Files
         entry.Eligible := false
     return result
@@ -2174,6 +2279,16 @@ ExtensionReviewDismissPopup(result, *)
 
 
 
+ExtensionReviewAnalysisNoteText(note)
+{
+    detail := note.Reason
+    if note.HasOwnProp("Source") && note.Source != ""
+        detail .= Chr(13) Chr(10) "Source: " note.Source (note.LineNo ? ", line " note.LineNo : "")
+    if note.HasOwnProp("Operation") && note.Operation != ""
+        detail .= Chr(13) Chr(10) "Operation: " note.Operation
+    return detail
+}
+
 ExtensionReviewAnalysisText(review, incomingName)
 {
     result := "No additional matching file conflict has been confirmed."
@@ -2181,9 +2296,15 @@ ExtensionReviewAnalysisText(review, incomingName)
         for note in review.AnalysisNotes
         {
             name := note.Incoming ? incomingName : note.Name
-            result .= Chr(13) Chr(10) Chr(13) Chr(10) (name = "" ? "Review: " : name ": ") note.Reason
+            entry := Chr(13) Chr(10) Chr(13) Chr(10) (name = "" ? "Review: " : name ": ") ExtensionReviewAnalysisNoteText(note)
+            if StrLen(result) + StrLen(entry) > 12000
+            {
+                result .= Chr(13) Chr(10) Chr(13) Chr(10) "More findings were retained than can be displayed in this comparison."
+                break
+            }
+            result .= entry
         }
-    return result Chr(13) Chr(10) Chr(13) Chr(10) "The exact source line or operation was not retained by this scan."
+    return result Chr(13) Chr(10) Chr(13) Chr(10) "Only retained source locations and operations are listed. Unverified behavior is not a confirmed conflict."
 }
 
 ExtensionReviewDisplayName(row)
@@ -2213,6 +2334,8 @@ ExtensionReviewToggleDetailsCore(state, card)
         return
     if state.WarningOnly
     {
+        if !ExtensionReviewWarningHasDetails(state.Rows[card.Index])
+            return
         state.DetailExpanded := !state.DetailExpanded
         ExtensionReviewBindWarningDetails(state, card)
         return
@@ -2477,7 +2600,7 @@ ExtensionReviewWarningAdd(rows, groups, kind, identity, owner, title, key, detai
 ExtensionReviewWarningRows(review, incomingName)
 {
     rows := [], groups := ExtensionEvidenceMap()
-    incoming := incomingName " (incoming)"
+    incoming := incomingName
     for item in review.External
     {
         kind := item.HasOwnProp("Kind") ? item.Kind : ""
@@ -2508,7 +2631,8 @@ ExtensionReviewWarningRows(review, incomingName)
             owner := note.Incoming ? incoming : note.Name != ""
                 ? ExtensionReviewWarningPeerLabel(review, identity, note.Name) : "Installed extension review"
             key := note.Incoming ? "incoming" : note.Name != "" ? "peer:" identity : "review"
-            ExtensionReviewWarningAdd(rows, groups, "analysis", key, owner, "Incomplete File Analysis", note.Reason, note.Reason)
+            detail := ExtensionReviewAnalysisNoteText(note)
+            ExtensionReviewWarningAdd(rows, groups, "analysis", key, owner, "Incomplete File Analysis", detail, detail)
         }
     if review.Unknown && !(review.HasOwnProp("AnalysisNotes") && review.AnalysisNotes.Length)
         ExtensionReviewWarningAdd(rows, groups, "analysis", "review", "Extension review", "Incomplete File Analysis",
@@ -2545,8 +2669,9 @@ ExtensionReviewWarningRows(review, incomingName)
             row.Summary := count (count = 1 ? " keyboard shortcut may also be used" : " keyboard shortcuts may also be used") " by the incoming extension."
         else
         {
-            row.Summary := "Source analysis was incomplete. See the retained reasons in View Details."
             row.Diagnostic := row.Detail
+            row.Summary := count = 1 && !InStr(row.Detail, Chr(10)) ? row.Detail
+                : "Source analysis was incomplete. " count (count = 1 ? " retained finding." : " retained findings.")
         }
     }
     return rows
@@ -2562,6 +2687,11 @@ ExtensionReviewWarningText(row, expanded)
     return expanded ? (row.HasOwnProp("Diagnostic") ? row.Diagnostic : row.Detail) : row.Summary
 }
 
+ExtensionReviewWarningHasDetails(row)
+{
+    return !(ExtensionReviewWarningText(row, false) == ExtensionReviewWarningText(row, true))
+}
+
 ExtensionReviewResetEditPosition(control)
 {
     DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x00B1, "Ptr", 0, "Ptr", 0)
@@ -2571,6 +2701,10 @@ ExtensionReviewResetEditPosition(control)
 ExtensionReviewBindWarningDetails(state, card)
 {
     row := state.Rows[card.Index]
+    hasDetails := ExtensionReviewWarningHasDetails(row)
+    if !hasDetails
+        state.DetailExpanded := false
+    card.Details.Enabled := hasDetails
     card.Body.Value := ExtensionReviewWarningText(row, state.DetailExpanded)
     ExtensionReviewResetEditPosition(card.Body)
     card.Details.Text := state.DetailExpanded ? "Hide Details" : "View Details"
@@ -3130,6 +3264,12 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
             SetAccessibleTextFont(panel, "s12 Bold cC5A45C", LauncherThemeFont())
             y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 26,
                 "Additional Information (" other ")", true) + 6
+            if state.WarningOnly
+            {
+                SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
+                y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 36,
+                    "Here are all the warnings for each extension listed above. If these warnings are expected, feel free to continue uploading. Otherwise, the info below will help you troubleshoot the problems.", true) + 10
+            }
             y := state.WarningOnly ? ExtensionReviewBuildWarningView(state, y, contentWidth)
                 : ExtensionReviewBuildView(state, y, contentWidth, review.Files.Length, other, 1, false)
         }

@@ -9318,32 +9318,80 @@ CheckExtensionGroupedWarningFixture()
     peerB := {Name: "Same name", Folder: "peer-b"}
     shared := {Incoming: incoming, Installed: installed, Peer: peerA.Name, Identity: peerA.Folder}
     hotkey := {Key: "^a", Peer: peerA.Name, Identity: peerA.Folder}
-    noteA := {Incoming: false, Name: peerA.Name, Identity: peerA.Folder, Reason: "Could not read source."}
+    noteA := {Incoming: false, Name: peerA.Name, Identity: peerA.Folder, Reason: "Unresolved operation.",
+        Source: "nested\sample.ahk", LineNo: 7, Operation: "FileAppend"}
+    noteAOther := {Incoming: false, Name: peerA.Name, Identity: peerA.Folder, Reason: noteA.Reason,
+        Source: noteA.Source, LineNo: 8, Operation: noteA.Operation}
     noteB := {Incoming: false, Name: peerB.Name, Identity: peerB.Folder, Reason: "Could not read source."}
     review := {External: [{Key: pathA}, {Key: pathA, Kind: "file"}, {Key: pathB, Kind: "directory"}],
         Potential: [shared, shared], Hotkeys: [hotkey, hotkey], Unknown: true,
-        Peers: [peerA, peerB], AnalysisNotes: [noteA, noteA, noteB,
+        Peers: [peerA, peerB], AnalysisNotes: [noteA, noteA, noteAOther, noteB,
             {Incoming: true, Name: "", Reason: "Unresolved operation."}]}
     rows := ExtensionReviewWarningRows(review, "Incoming fixture")
     if rows.Length != 6 || rows[1].Entries.Length != 2 || rows[1].Entries[1].PathKind != "file"
         || rows[2].Entries.Length != 1 || rows[3].Entries.Length != 1
-        || rows[4].Entries.Length != 1 || rows[5].Entries.Length != 1
-        || rows[4].Owner = rows[5].Owner || rows[6].Owner != "Incoming fixture (incoming)"
+        || rows[4].Entries.Length != 2 || rows[5].Entries.Length != 1
+        || rows[4].Owner = rows[5].Owner || rows[6].Owner != "Incoming fixture"
+        || rows[1].Owner != "Incoming fixture" || ExtensionReviewWarningHasDetails(rows[5])
+        || ExtensionReviewWarningHasDetails(rows[6]) || !ExtensionReviewWarningHasDetails(rows[4])
         return false
     if !InStr(rows[1].Summary, "1 file, 1 directory") || !InStr(rows[1].Detail, pathA)
         || !InStr(rows[1].Detail, pathB) || !InStr(rows[2].Detail, "fileappend")
         || !InStr(rows[2].Detail, "dircreate") || !InStr(rows[3].Detail, "^a")
         || !InStr(rows[4].Diagnostic, noteA.Reason) || !InStr(rows[6].Diagnostic, "Unresolved operation.")
+        || !InStr(rows[4].Diagnostic, noteA.Source ", line 7")
+        || !InStr(rows[4].Diagnostic, noteA.Source ", line 8")
+        || !InStr(rows[4].Diagnostic, "Operation: FileAppend")
         return false
     fallback := ExtensionReviewWarningRows({External: [], Potential: [], Hotkeys: [], Unknown: true}, "Incoming fixture")
     return fallback.Length = 1 && fallback[1].Owner = "Extension review"
         && InStr(fallback[1].Diagnostic, "not retained")
+        && !ExtensionReviewWarningHasDetails(fallback[1])
+}
+
+CheckExtensionTroubleshootingFixture()
+{
+    sourcePath := "C:\fixture\nested\sample.ahk"
+    source := "#Requires AutoHotkey v2.0" Chr(10)
+        . 'FileAppend("private-fixture-value", UnknownFixturePath)' Chr(10)
+        . 'DirCreate(OtherFixturePath)'
+    scan := ExtensionEvidenceScanText(source, sourcePath)
+    if !scan.Unknown || scan.Records.Length || scan.Notes.Length != 2
+        || scan.Notes[1].LineNo != 2 || scan.Notes[1].File != sourcePath
+        || scan.Notes[1].Operation != "FileAppend (path argument 2, variable UnknownFixturePath)"
+        || scan.Notes[2].LineNo != 3 || !InStr(scan.Notes[2].Operation, "DirCreate")
+        return false
+    legacy := {Paths: [], Hotkeys: [], Unknown: false}
+    ExtensionScanText("#Include external.ahk" Chr(10) 'Hotkey(ShortcutName, Callback)' Chr(10)
+        . 'EnvGet("HOME")' Chr(10) 'RegWrite(Value, Type, KeyName)', sourcePath, false, legacy)
+    if !legacy.Unknown || legacy.Notes.Length != 4 || legacy.Notes[1].Operation != "#Include"
+        || legacy.Notes[2].LineNo != 2 || legacy.Notes[2].Operation != "Hotkey"
+        || legacy.Notes[3].Operation != "EnvGet" || legacy.Notes[4].Operation != "RegWrite"
+        return false
+    review := {AnalysisNotes: [], External: [], Potential: [], Hotkeys: [], Unknown: true}
+    ExtensionReviewAppendScanNotes(review, [scan, scan], "C:\fixture", true, "")
+    rows := ExtensionReviewWarningRows(review, "Troubleshooting fixture")
+    if rows.Length != 1 || rows[1].Entries.Length != 2 || !ExtensionReviewWarningHasDetails(rows[1])
+        || !InStr(rows[1].Diagnostic, "nested\sample.ahk, line 2")
+        || !InStr(rows[1].Diagnostic, "UnknownFixturePath")
+        || InStr(rows[1].Diagnostic, "private-fixture-value") || InStr(rows[1].Diagnostic, sourcePath)
+        return false
+    capped := {Unknown: false}
+    Loop 40
+        ExtensionScanNote(capped, "Fixture reason", sourcePath, A_Index, "FileAppend")
+    ExtensionScanNote(capped, "Fixture reason", sourcePath, 1, "FileAppend")
+    if capped.Notes.Length != 32 || !capped.NotesTruncated
+        return false
+    review.AnalysisNotes := []
+    ExtensionReviewAppendScanNotes(review, [capped], "C:\fixture", false, "Installed fixture")
+    return review.AnalysisNotes.Length = 33 && InStr(review.AnalysisNotes[33].Reason, "More analysis findings")
 }
 
 CheckExtensionEnvironmentFixture()
 {
     global MacroRoot, MacroItems
     if !CheckExtensionFileEvidenceFixture() || !CheckExtensionGroupedWarningFixture()
+        || !CheckExtensionTroubleshootingFixture()
         return false
     original := MacroRoot, originalItems := MacroItems
     root := A_Temp "\tes3np-environment-check-" NewLauncherFileId()
@@ -9402,6 +9450,8 @@ CheckExtensionEnvironmentFixture()
         FileAppend(Chr(10) 'FileAppend("x", A_AppData "\fixture\" runtimeName)', first "\sample.ahk", "UTF-8-RAW")
         incomplete := ExtensionReviewPaths(second)
         if !incomplete.Unknown || !InStr(ExtensionReviewAnalysisText(incomplete, "Incoming fixture"), "First fixture:")
+            || !InStr(ExtensionReviewAnalysisText(incomplete, "Incoming fixture"), "sample.ahk, line ")
+            || !InStr(ExtensionReviewAnalysisText(incomplete, "Incoming fixture"), "Operation: FileAppend")
             return false
         ExtensionWriteText(first "\sample.ahk", code, "UTF-8-RAW")
         if !ExtensionRedirectPath(second, scan.Paths[1], "redirect-" NewLauncherFileId())
@@ -9610,7 +9660,7 @@ CheckExtensionReviewInputDispatch()
         FileAppend("PASS: extension review single-file native row and Select All input updates count, caption and enabled state." Chr(10), "*")
         FileAppend("PASS: extension review native scrollbar navigation preserves off-screen selection and complete path access." Chr(10), "*")
         FileAppend("PASS: extension review defers close during active callbacks and ignores disposed notifications." Chr(10), "*")
-        FileAppend("PASS: warning-only upload review has fixed controls, readable findings, exact path copy and explicit accept/cancel." Chr(10), "*")
+        FileAppend("PASS: warning-only upload review has fixed controls, troubleshooting details, retained paths and explicit accept/cancel." Chr(10), "*")
     }
     finally
     {
@@ -10258,7 +10308,7 @@ CheckExtensionWarningVisibleCopy(panel)
         || state.Accept.Text != "Finish and Upload" || state.Cancel.Text != "Cancel Upload"
         || !state.Accept.Enabled || !state.Cancel.Enabled
         throw Error("Warning-only review exposes conflict resolution or incorrect upload actions.")
-    footerActions := 0, warningTitle := false, incomingRole := false, warningCopy := false
+    footerActions := 0, warningTitle := false, incomingRole := false, warningCopy := false, helpCopy := 0
     for control in state.FooterControls
         if ButtonFaces.Has(control.Hwnd) && !ButtonFaces[control.Hwnd].HasOwnProp("IsLabel")
             footerActions += 1
@@ -10268,13 +10318,19 @@ CheckExtensionWarningVisibleCopy(panel)
             warningTitle := warningTitle || control.ChoiceCopySource = "Extension Warning"
             incomingRole := incomingRole || control.ChoiceCopySource = "Incoming Extension Upload"
             warningCopy := warningCopy || control.ChoiceCopySource = "The extensions listed above could not be fully scanned for conflicts because they reference files or directories outside their own installation directories. This isn't typically an issue, but be warned that there may be unforeseen problems we haven't been able to detect. Review the warnings below for each extension before uploading."
+            if control.ChoiceCopySource = "Here are all the warnings for each extension listed above. If these warnings are expected, feel free to continue uploading. Otherwise, the info below will help you troubleshoot the problems."
+                helpCopy := control
             if control.ChoiceCopySource = "ALREADY INSTALLED" || control.ChoiceCopySource = "Affected Installed Extensions"
                 throw Error("Warning-only upload displays an installed comparison.")
         }
-    if footerActions != 2 || !warningTitle || !incomingRole || !warningCopy || IsObject(state.AffectedButton)
+    if footerActions != 2 || !warningTitle || !incomingRole || !warningCopy || !IsObject(helpCopy) || IsObject(state.AffectedButton)
         || state.FooterControls.Length != 2
         throw Error("Warning-only review lacks its distinct heading or two footer actions.")
     view := state.Views[1], card := view.Cards[1]
+    helpCopy.GetPos(, &helpY, , &helpH)
+    view.Frame.GetPos(, &frameY)
+    if helpY + helpH > frameY
+        throw Error("Warning troubleshooting guidance overlaps the information box.")
     if view.Length != state.Rows.Length || view.Length != 2 || IsObject(view.Bar)
         || view.Previous.Text != "Previous Warning" || view.Next.Text != "Next Warning"
         || card.HasOwnProp("Copy") || card.HasOwnProp("Path")
@@ -10303,8 +10359,10 @@ CheckExtensionWarningVisibleCopy(panel)
                 || view.Previous.Enabled != (index > 1) || view.Next.Enabled != (index < view.Length)
                 throw Error("Warning finding navigation lost its identity.")
             row := state.Rows[index]
-            if card.Title.Text != ExtensionReviewWarningTitle(row)
-                throw Error("Warning heading does not match the retained finding.")
+            if card.Title.Text != ExtensionReviewWarningTitle(row) || InStr(card.Title.Text, " (incoming)")
+                throw Error("Warning heading does not match the retained finding or repeats its incoming role.")
+            if !card.Details.Enabled || !ExtensionReviewWarningHasDetails(row)
+                throw Error("Warning fixture did not retain useful additional information.")
             if row.Kind = "external"
             {
                 for entry in row.Entries
@@ -10317,7 +10375,12 @@ CheckExtensionWarningVisibleCopy(panel)
                 }
             }
             else if row.Kind = "analysis"
+            {
                 sawPathless := true
+                if !InStr(row.Diagnostic, "fixture.ahk, line ") || !InStr(row.Diagnostic, "Operation: FileAppend")
+                    || !InStr(row.Diagnostic, "UnknownFixturePath")
+                    throw Error("Warning details did not retain the unresolved operation and source location.")
+            }
             previousClipboard := A_Clipboard
             ExtensionReviewCopyPath(state, card)
             if !(A_Clipboard == previousClipboard)
@@ -10373,6 +10436,25 @@ CheckExtensionWarningVisibleCopy(panel)
                     row.Diagnostic := diagnostic
                     ExtensionReviewBindWarningDetails(state, card)
                 }
+            }
+            if row.Kind = "analysis"
+            {
+                savedSummary := row.Summary, savedDiagnostic := row.Diagnostic
+                try
+                {
+                    row.Summary := row.Diagnostic := "Source could not be read."
+                    ExtensionReviewBindWarningDetails(state, card)
+                    ExtensionReviewToggleDetails(state, card)
+                    if card.Details.Enabled || state.DetailExpanded || card.Body.Value != row.Summary
+                        throw Error("Warning details remained available without additional information.")
+                }
+                finally
+                {
+                    row.Summary := savedSummary, row.Diagnostic := savedDiagnostic
+                    ExtensionReviewBindWarningDetails(state, card)
+                }
+                if !card.Details.Enabled
+                    throw Error("Useful warning details were not re-enabled.")
             }
             if index < view.Length && !ExtensionReviewScroll(state, view, 1)
                 throw Error("Warning navigation did not reach the next finding.")
