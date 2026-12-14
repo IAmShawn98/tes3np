@@ -9337,6 +9337,16 @@ CheckExtensionGroupedWarningFixture()
         return false
     if ExtensionReviewWarningInstalledNames(rows) != "Same name (1 of 2), Same name (2 of 2)"
         return false
+    detail := rows[1].Detail, nl := Chr(13) Chr(10)
+    if !InStr(detail, "Folders (1)" nl nl "1. logs" nl "    " pathB)
+        || !InStr(detail, "Files (1)" nl nl "1. one.log" nl "    " pathA)
+        || InStr(detail, "Folders (1)") >= InStr(detail, "Files (1)")
+        || !InStr(detail, "no matching file conflict was confirmed")
+        return false
+    mixed := ExtensionReviewExternalDetails([{Path: "C:\fixture\unclassified", PathKind: ""}])
+    if !InStr(mixed, "Other locations (type unverified) (1)") || InStr(mixed, "Files (") || InStr(mixed, "Folders (")
+        || !InStr(mixed, "C:\fixture\unclassified")
+        return false
     if !InStr(rows[1].Summary, "1 file, 1 directory") || !InStr(rows[1].Detail, pathA)
         || !InStr(rows[1].Detail, pathB) || !InStr(rows[2].Detail, "fileappend")
         || !InStr(rows[2].Detail, "dircreate") || !InStr(rows[3].Detail, "^a")
@@ -10335,7 +10345,7 @@ CheckExtensionWarningVisibleCopy(panel)
                 incomingRole := control
             if control.ChoiceCopySource = "These extensions could not be fully scanned for conflicts because they reference files or directories outside their own installation directories. This isn't typically an issue, but be warned that there may be unforeseen problems we haven't been able to detect. Review the warnings below for each extension before uploading."
                 warningCopy := control
-            if control.ChoiceCopySource = "Installed Extensions With Warnings"
+            if control.ChoiceCopySource = "Installed Extension Warnings"
                 installedRole := control
             if expectedNames != "" && control.ChoiceCopySource = expectedNames
                 installedList := control
@@ -10407,6 +10417,8 @@ CheckExtensionWarningVisibleCopy(panel)
                 throw Error("Warning fixture did not retain useful additional information.")
             if row.Kind = "external"
             {
+                if !InStr(row.Detail, "Folders (") || !InStr(row.Detail, "Files (")
+                    throw Error("External warning details did not separate folders and files.")
                 for entry in row.Entries
                 {
                     if seenPaths.Has(entry.Path)

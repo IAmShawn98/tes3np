@@ -2597,6 +2597,31 @@ ExtensionReviewWarningAdd(rows, groups, kind, identity, owner, title, key, detai
     row.Seen[key] := row.Entries.Length
 }
 
+ExtensionReviewExternalDetails(entries)
+{
+    newline := Chr(13) Chr(10)
+    result := "These locations are referenced outside this extension's installation directory. They may be intentional; no matching file conflict was confirmed for these references."
+    for category in [["directory", "Folders"], ["file", "Files"], ["", "Other locations (type unverified)"]]
+    {
+        count := 0, section := ""
+        for entry in entries
+        {
+            if entry.PathKind != category[1]
+                continue
+            count += 1
+            SplitPath(entry.Path, &leaf)
+            if leaf = ""
+                section .= newline count ". " entry.Path
+            else
+                section .= newline count ". " leaf newline "    " entry.Path
+            section .= newline
+        }
+        if count
+            result .= newline newline category[2] " (" count ")" newline RTrim(section, Chr(13) Chr(10))
+    }
+    return result
+}
+
 ExtensionReviewWarningRows(review, incomingName)
 {
     rows := [], groups := ExtensionEvidenceMap()
@@ -2661,6 +2686,7 @@ ExtensionReviewWarningRows(review, incomingName)
                 if item[1]
                     counts .= (counts = "" ? "" : ", ") item[1] " " (item[1] = 1 ? item[2] : item[3])
             row.Summary := "References " counts " outside its own installation directory."
+            row.Detail := ExtensionReviewExternalDetails(row.Entries)
         }
         else if row.Kind = "shared"
             row.Summary := count (count = 1 ? " possible overlapping location pair" : " possible overlapping location pairs")
@@ -3238,7 +3264,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
             installedNames := ExtensionReviewWarningInstalledNames(state.Rows)
             if installedNames != ""
                 y := ExtensionReviewWarningOwnerBox(panel, y, incomingX, incomingWidth,
-                    "Installed Extensions With Warnings", installedNames, true)
+                    "Installed Extension Warnings", installedNames, true)
         }
         else
         {
