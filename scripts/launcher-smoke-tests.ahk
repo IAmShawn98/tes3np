@@ -9331,11 +9331,17 @@ CheckExtensionGroupedWarningFixture()
     if rows.Length != 6 || rows[1].Entries.Length != 2 || rows[1].Entries[1].PathKind != "file"
         || rows[2].Entries.Length != 1 || rows[3].Entries.Length != 1
         || rows[4].Entries.Length != 1 || rows[5].Entries.Length != 1
-        || rows[4].Owner = rows[5].Owner || rows[6].Owner != "Incoming fixture"
+        || rows[4].Owner != "Same name (1 of 2)" || rows[5].Owner != "Same name (2 of 2)"
+        || rows[6].Owner != "Incoming fixture"
         || rows[1].Owner != "Incoming fixture" || ExtensionReviewWarningHasDetails(rows[5])
         || ExtensionReviewWarningHasDetails(rows[6]) || !ExtensionReviewWarningHasDetails(rows[4])
         return false
     if ExtensionReviewWarningInstalledNames(rows) != "Same name (1 of 2), Same name (2 of 2)"
+        return false
+    ; Do not strip text that actually belongs to the extension's own name.
+    named := [{OwnerIdentity: "peer:literal", Owner: "Example (installed)"}]
+    if ExtensionReviewWarningInstalledNames(named) != "Example (installed)"
+        || ExtensionReviewWarningPeerLabel({}, "literal", "Example") != "Example"
         return false
     detail := rows[1].Detail, nl := Chr(13) Chr(10)
     if !InStr(detail, "Folders (1)" nl nl "1. logs" nl "    " pathB)
@@ -9385,12 +9391,15 @@ CheckExtensionConsolidatedDiagnosticsFixture()
         || groups[6].Lines.Length || notes.Length != 10
         return false
     detail := ExtensionReviewAnalysisNoteText(groups[1])
-    if !InStr(detail, "AutoFish.ahk, lines 168, 171, 172, 175") || !InStr(detail, "Access: Read / inspect")
-        || ExtensionReviewAnalysisAccessHint("FileAppend (path argument 2)") != "May modify files or folders"
-        || ExtensionReviewAnalysisAccessHint("FileDelete (path argument 1, variable file)") != "May modify files or folders"
-        || ExtensionReviewAnalysisAccessHint("FileCopy (path argument 1)") != "Read / inspect"
-        || ExtensionReviewAnalysisAccessHint("FileCopy (path argument 2)") != "May modify files or folders"
-        || ExtensionReviewAnalysisAccessHint("FileOpen (path argument 1)") != "File access mode not retained."
+    if !InStr(detail, "AutoFish.ahk, lines 168, 171, 172, 175") || !InStr(detail, "File Usage: Read Only")
+        || InStr(detail, "Access:")
+        || ExtensionReviewAnalysisAccessHint("FileAppend (path argument 2)") != "Write / Modify"
+        || ExtensionReviewAnalysisAccessHint("FileDelete (path argument 1, variable file)") != "Delete"
+        || ExtensionReviewAnalysisAccessHint("DirDelete (path argument 1)") != "Delete"
+        || ExtensionReviewAnalysisAccessHint("FileCopy (path argument 1)") != "Read Only"
+        || ExtensionReviewAnalysisAccessHint("FileCopy (path argument 2)") != "Write / Modify"
+        || ExtensionReviewAnalysisAccessHint("FileOpen (path argument 1)") != "Unknown"
+        || ExtensionReviewAnalysisAccessHint("FileOpen (path argument 2)") != ""
         || ExtensionReviewAnalysisAccessHint("AFBindingDefaults") != ""
         || ExtensionReviewAnalysisAccessHint("RegExMatch") != ""
         return false
@@ -10454,7 +10463,8 @@ CheckExtensionWarningVisibleCopy(panel)
                 throw Error("Warning finding navigation lost its identity.")
             row := state.Rows[index]
             if card.Title.Text != ExtensionReviewWarningTitle(row) || InStr(card.Title.Text, " (incoming)")
-                throw Error("Warning heading does not match the retained finding or repeats its incoming role.")
+                || InStr(card.Title.Text, " (installed)")
+                throw Error("Warning heading does not match the retained finding or repeats its extension role.")
             if !card.Details.Enabled || !ExtensionReviewWarningHasDetails(row)
                 throw Error("Warning fixture did not retain useful additional information.")
             if row.Kind = "external"
@@ -10475,7 +10485,7 @@ CheckExtensionWarningVisibleCopy(panel)
                 sawPathless := true
                 if !InStr(row.Diagnostic, "fixture.ahk, line ") || !InStr(row.Diagnostic, "Operation: FileAppend")
                     || !InStr(row.Diagnostic, "UnknownFixturePath")
-                    || !InStr(row.Diagnostic, "Access: May modify files or folders")
+                    || !InStr(row.Diagnostic, "File Usage: Write / Modify") || InStr(row.Diagnostic, "Access:")
                     throw Error("Warning details did not retain the unresolved operation and source location.")
             }
             previousClipboard := A_Clipboard

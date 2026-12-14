@@ -3603,7 +3603,8 @@ expect(
         'card.Details.Enabled := hasDetails', 'incoming := incomingName',
         'ExtensionReviewAnalysisNoteText(note)', 'ExtensionReviewWarningInstalledNames(rows)',
         'ExtensionReviewGroupAnalysisNotes(review.AnalysisNotes)', 'ExtensionReviewAnalysisAccessHint(operation)',
-        'group.SeenLines.Has(lineNo)', 'File access mode not retained.',
+        'group.SeenLines.Has(lineNo)', '"File Usage: " usage', 'return "Unknown"',
+        'return "Delete"', 'name := row.Owner',
         'ExtensionReviewExternalDetails(row.Entries)', 'Other locations (type unverified)',
         'OwnerIdentity: identity', 'seen.Has(row.OwnerIdentity)', '", ") name',
     ))
@@ -3626,7 +3627,8 @@ expect(
         'Warning review omitted or repeated an installed warning owner.',
         'External warning details did not separate folders and files.',
         'CheckExtensionConsolidatedDiagnosticsFixture()',
-        'AutoFish.ahk, lines 168, 171, 172, 175', 'Access: Read / inspect',
+        'AutoFish.ahk, lines 168, 171, 172, 175', 'File Usage: Read Only',
+        'File Usage: Write / Modify', 'Example (installed)',
     ))
 )
 expect(

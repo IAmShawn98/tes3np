@@ -2316,11 +2316,16 @@ ExtensionReviewAnalysisAccessHint(operation)
     ; definitions. FileOpen's mode was not retained, so do not guess it.
     if !RegExMatch(operation, "i)^([a-z_][a-z0-9_]*) \(path argument ([0-9]+)(?:, variable [a-z_][a-z0-9_]*)?\)$", &match)
         return ""
-    if StrLower(match[1]) = "fileopen"
-        return "File access mode not retained."
-    for item in ExtensionEvidenceOperation(match[1], [])
+    name := StrLower(match[1])
+    if name = "fileopen" && match[2] + 0 = 1
+        return "Unknown"
+    for item in ExtensionEvidenceOperation(name, [])
         if item[1] = match[2] + 0
-            return item[2] = "read" ? "Read / inspect" : item[2] = "write" ? "May modify files or folders" : "Access type unverified"
+        {
+            if name = "filedelete" || name = "dirdelete"
+                return "Delete"
+            return item[2] = "read" ? "Read Only" : item[2] = "write" ? "Write / Modify" : "Unknown"
+        }
     return ""
 }
 
@@ -2341,9 +2346,9 @@ ExtensionReviewAnalysisNoteText(note)
     if note.Operation != ""
     {
         detail .= Chr(13) Chr(10) "Operation: " note.Operation
-        access := ExtensionReviewAnalysisAccessHint(note.Operation)
-        if access != ""
-            detail .= Chr(13) Chr(10) "Access: " access
+        usage := ExtensionReviewAnalysisAccessHint(note.Operation)
+        if usage != ""
+            detail .= Chr(13) Chr(10) "File Usage: " usage
     }
     return detail
 }
@@ -2621,7 +2626,7 @@ ExtensionReviewWarningPeerLabel(review, identity, name)
 {
     ; The display name alone is not a stable installed-extension identity.
     if !review.HasOwnProp("Peers")
-        return name " (installed)"
+        return name
     total := 0, position := 0
     for peer in review.Peers
         if peer.Name = name
@@ -2630,7 +2635,7 @@ ExtensionReviewWarningPeerLabel(review, identity, name)
             if peer.Folder = identity
                 position := total
         }
-    return name (total > 1 && position ? " (" position " of " total ")" : "") " (installed)"
+    return name (total > 1 && position ? " (" position " of " total ")" : "")
 }
 
 ExtensionReviewWarningAdd(rows, groups, kind, identity, owner, title, key, detail, pathKind := "", path := "")
@@ -2770,7 +2775,7 @@ ExtensionReviewWarningInstalledNames(rows)
         if InStr(row.OwnerIdentity, "peer:") != 1 || seen.Has(row.OwnerIdentity)
             continue
         seen[row.OwnerIdentity] := true
-        name := RegExReplace(row.Owner, " \(installed\)$")
+        name := row.Owner
         names .= (names = "" ? "" : ", ") name
     }
     return names
