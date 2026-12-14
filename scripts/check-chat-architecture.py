@@ -3582,10 +3582,12 @@ expect(
 expect(
     "Warning-only uploads have distinct presentation and no conflict amendment action",
     'WarningOnly: verb = "Install" && !review.Files.Length, Resolve: 0' in extension_comparison_modal
-    and 'state.WarningOnly ? "tes3np - Extension Warning"' in extension_comparison_modal
-    and '"Incoming Extension Upload", true' in extension_comparison_modal
-    and '"s12 Bold cFFFF00"' in extension_comparison_modal
-    and "The extensions listed above could not be fully scanned for conflicts because they reference files or directories outside their own installation directories. This isn't typically an issue, but be warned that there may be unforeseen problems we haven't been able to detect. Review the warnings below for each extension before uploading." in extension_comparison_modal
+    and 'state.WarningOnly ? "tes3np - Extension Warnings"' in extension_comparison_modal
+    and '"Incoming Extension Upload", name)' in extension_comparison_modal
+    and '"Installed Extensions With Warnings", installedNames, true)' in extension_comparison_modal
+    and '"s12 Bold cFFFF00"' in extension_environment
+    and "These extensions could not be fully scanned for conflicts because they reference files or directories outside their own installation directories. This isn't typically an issue, but be warned that there may be unforeseen problems we haven't been able to detect. Review the warnings below for each extension before uploading." in extension_comparison_modal
+    and in_order(extension_comparison_modal, 'warning := review.External.Length', 'y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 36, warning, true)', '"Incoming Extension Upload", name)', '"Installed Extensions With Warnings", installedNames, true)')
     and 'No matching file conflict was confirmed.' in extension_comparison_modal
     and 'if !state.WarningOnly' in extension_comparison_modal
     and 'state.WarningOnly ? "Cancel Upload"' in extension_comparison_modal
@@ -3599,7 +3601,8 @@ expect(
         'card.DetailBar.ApplyViewport := ExtensionReviewApplyDetail.Bind(card)',
         'ExtensionScanNote(scan, reason', 'ExtensionReviewAppendScanNotes(result,',
         'card.Details.Enabled := hasDetails', 'incoming := incomingName',
-        'ExtensionReviewAnalysisNoteText(note)',
+        'ExtensionReviewAnalysisNoteText(note)', 'ExtensionReviewWarningInstalledNames(rows)',
+        'OwnerIdentity: identity', 'seen.Has(row.OwnerIdentity)', '", ") name',
     ))
     and all(token in launcher_smoke_tests for token in (
         '"warning-accept", "warning-cancel", "warning-extra"',
@@ -3615,6 +3618,9 @@ expect(
         'Warning details did not retain the unresolved operation and source location.',
         'Warning details remained available without additional information.',
         'Warning troubleshooting guidance overlaps the information box.',
+        'Warning introduction is not between the title and incoming extension.',
+        'Warning review displays an empty installed-extension section.',
+        'Warning review omitted or repeated an installed warning owner.',
     ))
 )
 expect(

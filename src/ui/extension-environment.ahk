@@ -2579,7 +2579,7 @@ ExtensionReviewWarningAdd(rows, groups, kind, identity, owner, title, key, detai
     groupKey := kind Chr(10) identity
     if !groups.Has(groupKey)
     {
-        row := {Name: title, Kind: kind, Owner: owner, Group: "", Path: "", Peer: "",
+        row := {Name: title, Kind: kind, Owner: owner, OwnerIdentity: identity, Group: "", Path: "", Peer: "",
             Entries: [], Seen: ExtensionEvidenceMap(), Detail: "", Summary: ""}
         groups[groupKey] := row
         rows.Push(row)
@@ -2675,6 +2675,20 @@ ExtensionReviewWarningRows(review, incomingName)
         }
     }
     return rows
+}
+
+ExtensionReviewWarningInstalledNames(rows)
+{
+    seen := ExtensionEvidenceMap(), names := ""
+    for row in rows
+    {
+        if InStr(row.OwnerIdentity, "peer:") != 1 || seen.Has(row.OwnerIdentity)
+            continue
+        seen[row.OwnerIdentity] := true
+        name := RegExReplace(row.Owner, " \(installed\)$")
+        names .= (names = "" ? "" : ", ") name
+    }
+    return names
 }
 
 ExtensionReviewWarningTitle(row)
@@ -3133,6 +3147,48 @@ ExtensionReviewAddAction(panel, y, width, caption, description, action, alternat
     return {Button: button, NextY: y}
 }
 
+ExtensionReviewWarningOwnerBox(panel, y, x, width, heading, names, bounded := false)
+{
+    frame := ExtensionReviewFrame(panel, x, y, width, 100, "C5A45C")
+    top := y + 10
+    SetAccessibleTextFont(panel, "s12 Bold cE5C477", LauncherThemeFont())
+    top += AddBoundedMacroChoiceCopy(panel, x + 12, top, width - 24, 26, heading, true) + 6
+    divider := panel.Add("Text", "x" (x + 12) " y" top " w" (width - 24) " h1 BackgroundC5A45C")
+    divider.ExtensionReviewDecoration := true
+    top += 8
+    SetAccessibleTextFont(panel, "s12 Bold cFFFF00", LauncherThemeFont())
+    if !bounded
+        top += AddBoundedMacroChoiceCopy(panel, x + 12, top, width - 24, 26, names, true) + 10
+    else
+    {
+        ; Match the existing centered yellow copy for ordinary lists. Use a
+        ; bounded, scrollable native field only for exceptionally long lists.
+        label := AddGoldPromptText(panel, "x" (x + 12) " y" top " w" (width - 24)
+            " h26 BackgroundTrans +Wrap +0x80", "", true)
+        display := PrepareAccessibleBookName(label, names, Max(1, width - 48))
+        height := Max(26, MeasureAccessibleWrappedText(label, display, Max(1, width - 40)) + 10)
+        if height <= 100
+        {
+            label.Text := display
+            label.ChoiceCopySource := names
+            label.Move(, , , height)
+        }
+        else
+        {
+            label.Visible := false
+            label.Move(, , , 1)
+            height := 100
+            list := panel.Add("Edit", "x" (x + 12) " y" top " w" (width - 24)
+                " h" height " ReadOnly Multi Center +VScroll -Border -E0x200 Background1C140B cFFFF00", names)
+            list.ChoiceCopySource := names
+        }
+        top += height + 10
+    }
+    frame.Frame.Move(, , , top - y)
+    frame.Surface.Move(, , , top - y - 2)
+    return top + 10
+}
+
 ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite := false, priorSelection := 0)
 {
     global CharacterPage, LauncherGui, ButtonFaces, LauncherRestoreModalDepth
@@ -3149,7 +3205,7 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
     try
     {
         width := 1040, contentWidth := width - 56
-        panel := CreateGoldNativePrompt(owner, state.WarningOnly ? "tes3np - Extension Warning" : "tes3np - Extension Conflict Detected", width, 400)
+        panel := CreateGoldNativePrompt(owner, state.WarningOnly ? "tes3np - Extension Warnings" : "tes3np - Extension Conflict Detected", width, 400)
         state.Panel := panel
         panel.ExtensionReviewState := state
         state.ScrollEditor := {Gui: panel, Closed: false, Busy: false, Child: 0, ScrollBars: [],
@@ -3157,10 +3213,11 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         state.Groups := ExtensionReviewInstalledGroups(review)
         y := 18
         heading := review.Files.Length ? "Extension Conflict Detected"
-            : state.WarningOnly ? "Extension Warning"
+            : state.WarningOnly ? "Extension Warnings"
             : verb = "Run" ? "Possible Extension Conflict" : "Extension Resource Review"
         SetAccessibleTextFont(panel, "s17 Bold cC5A45C", LauncherThemeFont())
         y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 34, heading, true) + 6
+        state.Rows := state.WarningOnly ? ExtensionReviewWarningRows(review, name) : ExtensionReviewRows(review)
         peers := ExtensionEvidenceMap()
         for group in state.Groups
             peers[group.Identity] := group.Label
@@ -3171,20 +3228,17 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
         installedX := 28 + roleWidth + roleGap
         if state.WarningOnly
         {
+            SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
+            warning := review.External.Length
+                ? "These extensions could not be fully scanned for conflicts because they reference files or directories outside their own installation directories. This isn't typically an issue, but be warned that there may be unforeseen problems we haven't been able to detect. Review the warnings below for each extension before uploading."
+                : "No matching file conflict was confirmed. Review these warnings before uploading; not every possible file or operation can be verified."
+            y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 36, warning, true) + 12
             incomingX := 52, incomingWidth := contentWidth - 48
-            incomingFrame := ExtensionReviewFrame(panel, incomingX, y, incomingWidth, 100, "C5A45C")
-            incomingTop := y + 10
-            SetAccessibleTextFont(panel, "s12 Bold cE5C477", LauncherThemeFont())
-            incomingTop += AddBoundedMacroChoiceCopy(panel, incomingX + 12, incomingTop, incomingWidth - 24, 26,
-                "Incoming Extension Upload", true) + 6
-            divider := panel.Add("Text", "x" (incomingX + 12) " y" incomingTop " w" (incomingWidth - 24) " h1 BackgroundC5A45C")
-            divider.ExtensionReviewDecoration := true
-            incomingTop += 8
-            SetAccessibleTextFont(panel, "s12 Bold cFFFF00", LauncherThemeFont())
-            incomingTop += AddBoundedMacroChoiceCopy(panel, incomingX + 12, incomingTop, incomingWidth - 24, 26, name, true) + 10
-            incomingFrame.Frame.Move(, , , incomingTop - y)
-            incomingFrame.Surface.Move(, , , incomingTop - y - 2)
-            y := incomingTop + 10
+            y := ExtensionReviewWarningOwnerBox(panel, y, incomingX, incomingWidth, "Incoming Extension Upload", name)
+            installedNames := ExtensionReviewWarningInstalledNames(state.Rows)
+            if installedNames != ""
+                y := ExtensionReviewWarningOwnerBox(panel, y, incomingX, incomingWidth,
+                    "Installed Extensions With Warnings", installedNames, true)
         }
         else
         {
@@ -3226,19 +3280,17 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
             }
             y += nameHeight + 10
         }
-        SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
-        warning := review.Files.Length
-            ? "These extensions share the same file paths, which could damage saved data across the affected extensions."
-            : verb = "Run" ? "These extensions may share files or keyboard shortcuts. No matching file was confirmed."
-                : "The launcher could not check every file or operation. Review the concerns below before continuing."
-        if state.WarningOnly
-            warning := review.External.Length
-                ? "The extensions listed above could not be fully scanned for conflicts because they reference files or directories outside their own installation directories. This isn't typically an issue, but be warned that there may be unforeseen problems we haven't been able to detect. Review the warnings below for each extension before uploading."
-                : "No matching file conflict was confirmed. Review these warnings before uploading; not every possible file or operation can be verified."
-        if review.Files.Length
-            warning .= allowRewrite ? " Unless you understand the risks of these conflicts, we recommend amending them by assigning unique file paths to the selected conflicts below." : " The launcher cannot fix these files automatically."
-        y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 36, warning, true) + 12
-        state.Rows := state.WarningOnly ? ExtensionReviewWarningRows(review, name) : ExtensionReviewRows(review)
+        if !state.WarningOnly
+        {
+            SetAccessibleTextFont(panel, "s11 Norm cEDE1C9", LauncherThemeFont())
+            warning := review.Files.Length
+                ? "These extensions share the same file paths, which could damage saved data across the affected extensions."
+                : verb = "Run" ? "These extensions may share files or keyboard shortcuts. No matching file was confirmed."
+                    : "The launcher could not check every file or operation. Review the concerns below before continuing."
+            if review.Files.Length
+                warning .= allowRewrite ? " Unless you understand the risks of these conflicts, we recommend amending them by assigning unique file paths to the selected conflicts below." : " The launcher cannot fix these files automatically."
+            y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 36, warning, true) + 12
+        }
         for row in state.Rows
         {
             if row.Name = "Other file use unclear"

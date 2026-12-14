@@ -9325,7 +9325,7 @@ CheckExtensionGroupedWarningFixture()
     noteB := {Incoming: false, Name: peerB.Name, Identity: peerB.Folder, Reason: "Could not read source."}
     review := {External: [{Key: pathA}, {Key: pathA, Kind: "file"}, {Key: pathB, Kind: "directory"}],
         Potential: [shared, shared], Hotkeys: [hotkey, hotkey], Unknown: true,
-        Peers: [peerA, peerB], AnalysisNotes: [noteA, noteA, noteAOther, noteB,
+        Peers: [peerA, peerB, {Name: "Unaffected", Folder: "peer-c"}], AnalysisNotes: [noteA, noteA, noteAOther, noteB,
             {Incoming: true, Name: "", Reason: "Unresolved operation."}]}
     rows := ExtensionReviewWarningRows(review, "Incoming fixture")
     if rows.Length != 6 || rows[1].Entries.Length != 2 || rows[1].Entries[1].PathKind != "file"
@@ -9334,6 +9334,8 @@ CheckExtensionGroupedWarningFixture()
         || rows[4].Owner = rows[5].Owner || rows[6].Owner != "Incoming fixture"
         || rows[1].Owner != "Incoming fixture" || ExtensionReviewWarningHasDetails(rows[5])
         || ExtensionReviewWarningHasDetails(rows[6]) || !ExtensionReviewWarningHasDetails(rows[4])
+        return false
+    if ExtensionReviewWarningInstalledNames(rows) != "Same name (1 of 2), Same name (2 of 2)"
         return false
     if !InStr(rows[1].Summary, "1 file, 1 directory") || !InStr(rows[1].Detail, pathA)
         || !InStr(rows[1].Detail, pathB) || !InStr(rows[2].Detail, "fileappend")
@@ -9346,7 +9348,7 @@ CheckExtensionGroupedWarningFixture()
     fallback := ExtensionReviewWarningRows({External: [], Potential: [], Hotkeys: [], Unknown: true}, "Incoming fixture")
     return fallback.Length = 1 && fallback[1].Owner = "Extension review"
         && InStr(fallback[1].Diagnostic, "not retained")
-        && !ExtensionReviewWarningHasDetails(fallback[1])
+        && !ExtensionReviewWarningHasDetails(fallback[1]) && ExtensionReviewWarningInstalledNames(fallback) = ""
 }
 
 CheckExtensionTroubleshootingFixture()
@@ -9584,6 +9586,16 @@ CheckExtensionReviewInputDispatch()
                 ; Known external file and directory accesses, plus an unresolved path.
                 fixtureSource .= Chr(10) 'DirCreate(FixtureDataDir)' Chr(10)
                     . 'FileAppend("unverified", UnknownFixturePath)' Chr(10)
+                if action = "warning-extra"
+                {
+                    ; Two installed peers with unresolved operations but no
+                    ; confirmed path collision. Never execute these scripts.
+                    peerCode := "#Requires AutoHotkey v2.0" Chr(10)
+                        . 'FileAppend("unverified", UnknownFixturePath)' Chr(10)
+                    ExtensionWriteText(peer "\fixture.ahk", peerCode, "UTF-8-RAW")
+                    ExtensionWriteText(secondPeer "\fixture.ahk", peerCode, "UTF-8-RAW")
+                    MacroItems := [primaryPeer, {Folder: secondPeer, Name: "Second installed fixture", Kind: "Macro", ProcessHandle: 0}]
+                }
             }
             FileAppend(fixtureSource, path, "UTF-8-RAW")
             state := {Done: false, Result: "", Failure: 0, Sent: false, Started: A_TickCount,
@@ -9631,7 +9643,7 @@ CheckExtensionReviewInputDispatch()
                 if !DllCall("IsWindowEnabled", "Ptr", owner.Hwnd)
                     || WinExist("tes3np - Extension Conflict Detected ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
                     || WinExist("tes3np - Amend Extension Conflicts ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
-                    || WinExist("tes3np - Extension Warning ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
+                    || WinExist("tes3np - Extension Warnings ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
                     throw Error("Extension review did not release its modal owner.")
                 if action = "resolve"
                 {
@@ -9800,7 +9812,7 @@ PollExtensionReviewInputFixtureCore(state)
         WriteMenuSmokeProgress("TEST | Extension review " state.Action " | FAIL | " (A_TickCount - state.Started) " ms")
         pending := ButtonFaces.Has(state.InitialHandle) && ButtonFaces[state.InitialHandle].HasOwnProp("ActionPending")
             && ButtonFaces[state.InitialHandle].ActionPending
-        visible := !!WinExist((state.WarningOnly ? "tes3np - Extension Warning" : "tes3np - Extension Conflict Detected")
+        visible := !!WinExist((state.WarningOnly ? "tes3np - Extension Warnings" : "tes3np - Extension Conflict Detected")
             " ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
         WriteMenuSmokeProgress("FAIL: extension review input did not return. Review phase " state.Phase ", amendment phase " state.AmendmentPhase
             ". Entered " (state.Entered ? 1 : 0) ", review seen " (state.ReviewSeen ? 1 : 0)
@@ -9842,7 +9854,7 @@ PollExtensionReviewInputFixtureCore(state)
     for handle, face in ButtonFaces
     {
         if face.HasOwnProp("IsLabel") || !DllCall("IsWindowVisible", "Ptr", handle)
-            || face.Gui.Title != (state.WarningOnly ? "tes3np - Extension Warning" : "tes3np - Extension Conflict Detected")
+            || face.Gui.Title != (state.WarningOnly ? "tes3np - Extension Warnings" : "tes3np - Extension Conflict Detected")
             continue
         panel := face.Gui
         review := panel.ExtensionReviewState
@@ -10308,30 +10320,60 @@ CheckExtensionWarningVisibleCopy(panel)
         || state.Accept.Text != "Finish and Upload" || state.Cancel.Text != "Cancel Upload"
         || !state.Accept.Enabled || !state.Cancel.Enabled
         throw Error("Warning-only review exposes conflict resolution or incorrect upload actions.")
-    footerActions := 0, warningTitle := false, incomingRole := false, warningCopy := false, helpCopy := 0
+    footerActions := 0, warningTitle := 0, incomingRole := 0, warningCopy := 0, helpCopy := 0
+    installedRole := 0, installedList := 0
+    expectedNames := ExtensionReviewWarningInstalledNames(state.Rows)
     for control in state.FooterControls
         if ButtonFaces.Has(control.Hwnd) && !ButtonFaces[control.Hwnd].HasOwnProp("IsLabel")
             footerActions += 1
     for control in panel
         if control.HasOwnProp("ChoiceCopySource")
         {
-            warningTitle := warningTitle || control.ChoiceCopySource = "Extension Warning"
-            incomingRole := incomingRole || control.ChoiceCopySource = "Incoming Extension Upload"
-            warningCopy := warningCopy || control.ChoiceCopySource = "The extensions listed above could not be fully scanned for conflicts because they reference files or directories outside their own installation directories. This isn't typically an issue, but be warned that there may be unforeseen problems we haven't been able to detect. Review the warnings below for each extension before uploading."
+            if control.ChoiceCopySource = "Extension Warnings"
+                warningTitle := control
+            if control.ChoiceCopySource = "Incoming Extension Upload"
+                incomingRole := control
+            if control.ChoiceCopySource = "These extensions could not be fully scanned for conflicts because they reference files or directories outside their own installation directories. This isn't typically an issue, but be warned that there may be unforeseen problems we haven't been able to detect. Review the warnings below for each extension before uploading."
+                warningCopy := control
+            if control.ChoiceCopySource = "Installed Extensions With Warnings"
+                installedRole := control
+            if expectedNames != "" && control.ChoiceCopySource = expectedNames
+                installedList := control
             if control.ChoiceCopySource = "Here are all the warnings for each extension listed above. If these warnings are expected, feel free to continue uploading. Otherwise, the info below will help you troubleshoot the problems."
                 helpCopy := control
             if control.ChoiceCopySource = "ALREADY INSTALLED" || control.ChoiceCopySource = "Affected Installed Extensions"
                 throw Error("Warning-only upload displays an installed comparison.")
         }
-    if footerActions != 2 || !warningTitle || !incomingRole || !warningCopy || !IsObject(helpCopy) || IsObject(state.AffectedButton)
+    if footerActions != 2 || !IsObject(warningTitle) || !IsObject(incomingRole) || !IsObject(warningCopy)
+        || !IsObject(helpCopy) || IsObject(state.AffectedButton)
         || state.FooterControls.Length != 2
         throw Error("Warning-only review lacks its distinct heading or two footer actions.")
     view := state.Views[1], card := view.Cards[1]
+    warningTitle.GetPos(, &titleY, , &titleH)
+    warningCopy.GetPos(, &introY, , &introH)
+    incomingRole.GetPos(, &incomingY)
     helpCopy.GetPos(, &helpY, , &helpH)
+    if titleY + titleH > introY || introY + introH > incomingY
+        throw Error("Warning introduction is not between the title and incoming extension.")
+    if expectedNames = ""
+    {
+        if IsObject(installedRole) || IsObject(installedList)
+            throw Error("Warning review displays an empty installed-extension section.")
+    }
+    else
+    {
+        if expectedNames != "Installed fixture, Second installed fixture"
+            || !IsObject(installedRole) || !IsObject(installedList)
+            throw Error("Warning review omitted or repeated an installed warning owner.")
+        installedRole.GetPos(, &roleY, , &roleH)
+        installedList.GetPos(, &listY, , &listH)
+        if incomingY >= roleY || roleY + roleH > listY || listY + listH > helpY
+            throw Error("Installed warning owner box overlaps adjacent copy.")
+    }
     view.Frame.GetPos(, &frameY)
     if helpY + helpH > frameY
         throw Error("Warning troubleshooting guidance overlaps the information box.")
-    if view.Length != state.Rows.Length || view.Length != 2 || IsObject(view.Bar)
+    if view.Length != state.Rows.Length || view.Length != (expectedNames = "" ? 2 : 4) || IsObject(view.Bar)
         || view.Previous.Text != "Previous Warning" || view.Next.Text != "Next Warning"
         || card.HasOwnProp("Copy") || card.HasOwnProp("Path")
         throw Error("Warning findings lack independent fixed navigation.")
