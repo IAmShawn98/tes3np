@@ -9662,7 +9662,8 @@ CheckExtensionReviewInputDispatch()
             state := {Done: false, Result: "", Failure: 0, Sent: false, Started: A_TickCount,
                 Action: action, Phase: action = "many" ? -3 : 0, Review: 0, AmendmentPhase: 0,
                 CustomFolder: customFolder, Entered: false, ReviewSeen: false, AmendmentSeen: false, InitialHandle: 0,
-                PresentationWaits: Map(),
+                PresentationWaits: Map(), FinalHandle: 0, FinalPressStarted: 0, FinalInput: "not queued",
+                BeforeAmendment: 0,
                 ExpectedFiles: warningOnly ? 0 : action = "many" ? 12 : action = "cancel" ? 1 : 2,
                 WarningOnly: warningOnly,
                 Caption: warningOnly ? (action = "warning-cancel" ? "Cancel Upload" : "Finish and Upload")
@@ -9795,6 +9796,56 @@ PostExtensionReviewFixtureAction(handle, message)
         && !!DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0202, "Ptr", 0, "Ptr", point, "Int")
 }
 
+QueueExtensionReviewFixtureFinalAction(state, handle)
+{
+    global ButtonFaces, PressedButton
+    if state.FinalHandle || state.Sent || !ButtonFaces.Has(handle)
+        || !DllCall("IsWindowVisible", "Ptr", handle) || !DllCall("IsWindowEnabled", "Ptr", handle)
+        || !DllCall("IsWindowEnabled", "Ptr", ButtonFaces[handle].Window)
+        throw Error("Final review button or its owner is not ready.")
+    if state.Message = 0x0100
+    {
+        if !PostExtensionReviewFixtureAction(handle, state.Message)
+            throw Error("Could not post final review key.")
+        state.Sent := true, state.FinalInput := "key posted"
+        WriteMenuSmokeProgress("PHASE | Extension review " state.Action " final key posted")
+        return
+    }
+    if PressedButton || DllCall("GetCapture", "Ptr")
+        throw Error("Final review click inherited an active capture.")
+    state.FinalHandle := handle, state.FinalPressStarted := A_TickCount, state.FinalInput := "press posted"
+    point := 5 | (5 << 16)
+    if !DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0201, "Ptr", 1, "Ptr", point, "Int")
+        throw Error("Could not post final review press.")
+    WriteMenuSmokeProgress("PHASE | Extension review " state.Action " final press posted")
+}
+
+PollExtensionReviewFixtureFinalAction(state)
+{
+    global ButtonFaces, PressedButton
+    handle := state.FinalHandle
+    if !handle
+        return false
+    if !ButtonFaces.Has(handle) || !DllCall("IsWindow", "Ptr", handle)
+        || !DllCall("IsWindowEnabled", "Ptr", ButtonFaces[handle].Window)
+        throw Error("Final review button disappeared or lost its enabled owner before release.")
+    ; Yield to the actual window message dispatcher between timer ticks.
+    ; Do not repost or invoke the production callback directly.
+    if PressedButton != handle || DllCall("GetCapture", "Ptr") != handle
+    {
+        if A_TickCount - state.FinalPressStarted >= 1000
+            throw Error("Final review press did not acquire native capture.")
+        return true
+    }
+    WriteMenuSmokeProgress("PHASE | Extension review " state.Action " final press captured")
+    point := 5 | (5 << 16)
+    if !DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0202, "Ptr", 0, "Ptr", point, "Int")
+        throw Error("Could not post final review release.")
+    state.FinalHandle := 0, state.Sent := true, state.FinalInput := "release posted"
+    WriteMenuSmokeProgress("PHASE | Extension review " state.Action " final release posted")
+    return true
+}
+
 CheckThemedReleaseIsolation(owner)
 {
     global PressedButton
@@ -9880,9 +9931,12 @@ PollExtensionReviewInputFixtureCore(state)
             ", review visible " (visible ? 1 : 0) ", amendment seen " (state.AmendmentSeen ? 1 : 0)
             ", presentation waits " state.PresentationWaits.Count
             ", initial pending " (pending ? 1 : 0) ", initial pressed " (PressedButton = state.InitialHandle ? 1 : 0)
-            ", initial captured " (DllCall("GetCapture", "Ptr") = state.InitialHandle ? 1 : 0) ".")
+            ", initial captured " (DllCall("GetCapture", "Ptr") = state.InitialHandle ? 1 : 0)
+            ", final input " state.FinalInput ", final sent " (state.Sent ? 1 : 0) ".")
         ExitApp(217)
     }
+    if PollExtensionReviewFixtureFinalAction(state)
+        return
     ; Resolve/partial/many use the actual new destination modal. Do not
     ; stop polling merely because the initial resolve button was sent.
     if state.Action = "resolve" || state.Action = "partial" || state.Action = "many"
@@ -9971,7 +10025,7 @@ PollExtensionReviewInputFixtureCore(state)
             if review.Views[1].First != 1 || face.Control.Text != state.Caption
                 continue
             CheckExtensionWarningVisibleCopy(panel)
-            state.Sent := PostExtensionReviewFixtureAction(handle, state.Message)
+            QueueExtensionReviewFixtureFinalAction(state, handle)
             return
         }
         if state.Action = "deferred-cancel"
@@ -10102,14 +10156,18 @@ PollExtensionReviewInputFixtureCore(state)
                 {
                     if !PostExtensionReviewFixtureAction(handle, 0x0100)
                         throw Error("Could not open the large amendment popup.")
+                    state.BeforeAmendment := review
                     state.AmendmentPhase := 1
                 }
                 continue
             }
+            if !IsObject(state.BeforeAmendment) || !state.BeforeAmendment.Closed || state.BeforeAmendment = review
+                throw Error("Back from amendment did not recreate the conflict review.")
             if !ExtensionReviewSelectionMatches(review)
                 || ExtensionEvidenceSelectedCount(review.Review.Files, review.Selected) != state.ExpectedFiles
                 throw Error("Back from amendment review lost the original selection.")
             state.Phase := 6
+            WriteMenuSmokeProgress("PHASE | Extension review many returned comparison verified")
         }
         if state.Action = "cancel" && state.Phase < 4
         {
@@ -10161,7 +10219,7 @@ PollExtensionReviewInputFixtureCore(state)
             WriteMenuSmokeProgress("FAIL: extension review text layout: " SanitizeDiagnosticText(err.Message))
             ExitApp(217)
         }
-        state.Sent := PostExtensionReviewFixtureAction(handle, state.Message)
+        QueueExtensionReviewFixtureFinalAction(state, handle)
         break
     }
 }

@@ -3736,6 +3736,18 @@ expect(
     and 'testState.AmendmentSeen := true' in launcher_smoke_tests
     and 'state.Started > 15000' in launcher_smoke_tests
 )
+extension_final_fixture = section_between(launcher_smoke_tests, "\nQueueExtensionReviewFixtureFinalAction(", "\nCheckThemedReleaseIsolation(")
+expect(
+    "Native review final input acknowledges capture across timer ticks and preserves the real returned modal",
+    in_order(extension_final_fixture, 'if PressedButton || DllCall("GetCapture", "Ptr")', '"UInt", 0x0201',
+             'PollExtensionReviewFixtureFinalAction(state)', 'if PressedButton != handle || DllCall("GetCapture", "Ptr") != handle',
+             'A_TickCount - state.FinalPressStarted >= 1000', '"UInt", 0x0202', 'state.Sent := true')
+    and 'if PollExtensionReviewFixtureFinalAction(state)' in launcher_smoke_tests
+    and 'QueueExtensionReviewFixtureFinalAction(state, handle)' in launcher_smoke_tests
+    and 'Back from amendment did not recreate the conflict review.' in launcher_smoke_tests
+    and 'final input " state.FinalInput' in launcher_smoke_tests
+    and 'state.Started > 15000' in launcher_smoke_tests
+)
 chat_typography = (chat_root / "GameChatTypography.cs").read_text(encoding="utf-8-sig")
 chat_web_loader = (chat_root / "GameChatWeb.cs").read_text(encoding="utf-8-sig")
 updates_html = (chat_web / "server-updates.html").read_text(encoding="utf-8-sig")
