@@ -313,39 +313,84 @@ CleanupOfficialCatalog()
     OfficialExtensionCatalog.Queue := []
 }
 
-BuildOfficialCatalogControls(page)
+BuildExtensionSearch(page, callback)
 {
     global LauncherMorrowindFont
+    SetAccessibleTextFont(page, "s11 Norm c382314", LauncherMorrowindFont)
+    search := page.Add("Edit", "x525 y185 w355 h28 Hidden Limit100 -Multi BackgroundE2CEA2 c382314 -E0x200 -Border")
+    PrepareBookSearchEdit(page, search)
+    search.OnEvent("Change", callback)
+    DllCall("SendMessageW", "Ptr", search.Hwnd, "UInt", 0x1501, "Ptr", 1, "WStr", "Search extensions...")
+    return search
+}
+
+BuildOfficialCatalogControls(page)
+{
+    global LauncherMorrowindFont, ButtonFaces
     page.ExtensionBrowseActive := false
     page.ExtensionTabs := [
         AddStyledButton(page, 525, 144, 175, 29, "Installed Extensions", SwitchOfficialCatalogTab.Bind(false)),
         AddStyledButton(page, 705, 144, 175, 29, "Browse Extensions", SwitchOfficialCatalogTab.Bind(true))]
-    SetAccessibleTextFont(page, "s11 Norm c382314", LauncherMorrowindFont)
-    search := page.Add("Edit", "x525 y185 w355 h28 Hidden Limit100 -Multi BackgroundE2CEA2 c382314 -E0x200 -Border")
-    PrepareBookSearchEdit(page, search)
-    search.OnEvent("Change", OfficialCatalogSearchChanged)
-    DllCall("SendMessageW", "Ptr", search.Hwnd, "UInt", 0x1501, "Ptr", 1, "WStr", "Search extensions...")
-    SetAccessibleTextFont(page, "s17 Norm c241408", LauncherMorrowindFont)
-    name := page.Add("Text", "x525 y225 w355 h30 BackgroundTrans +Wrap", "")
-    SetAccessibleTextFont(page, "s11 Norm c241408", LauncherMorrowindFont)
-    description := page.Add("Text", "x525 y260 w355 h65 BackgroundTrans +Wrap", "")
-    install := AddStyledButton(page, 525, 337, 130, 29, "Install", InstallSelectedOfficialExtension)
+    page.InstalledExtensionSearch := BuildExtensionSearch(page, InstalledExtensionSearchChanged)
+    search := BuildExtensionSearch(page, OfficialCatalogSearchChanged)
+    controls := [search], rows := []
+    Loop 4
+    {
+        position := A_Index
+        y := 225 + (position - 1) * 70
+        SetAccessibleTextFont(page, "s12 Norm c241408", LauncherMorrowindFont)
+        name := AddBookLabel(page, 525, y, 355, 22, "")
+        ButtonFaces[name.Hwnd].UseControlPosition := true
+        SetAccessibleTextFont(page, "s11 Norm c241408", LauncherMorrowindFont)
+        description := page.Add("Text", "x525 y" (y + 25) " w355 h38 BackgroundTrans +Wrap", "")
+        action := AddStyledButton(page, 525, y + 66, 130, 24, "Install", ActivateOfficialCatalogRow.Bind(position))
+        ButtonFaces[action.Hwnd].DeferredAction := true
+        rows.Push({Name: name, Description: description, Action: action, Entry: 0})
+        controls.Push(name, description, action)
+    }
     previous := AddStyledButton(page, 525, 400, 105, 30, "Previous", ChangeOfficialCatalogPage.Bind(-1))
     next := AddStyledButton(page, 775, 400, 105, 30, "Next", ChangeOfficialCatalogPage.Bind(1))
     SetAccessibleTextFont(page, "s12 Norm c241408", LauncherMorrowindFont)
     caption := page.Add("Text", "x632 y400 w141 h30 Center BackgroundTrans", "")
-    SetAccessibleTextFont(page, "s12 Norm c241408", LauncherMorrowindFont)
     feedback := page.Add("Text", "x525 y443 w355 h38 BackgroundTrans +Wrap", "")
-    page.CatalogView := {Search: search, Name: name, Description: description, Install: install,
-        Previous: previous, Next: next, Page: caption, Feedback: feedback, Offset: 0, Selected: 0}
-    page.CatalogControls := [search, name, description, install, previous, next, caption, feedback]
+    page.CatalogView := {Search: search, Rows: rows, Previous: previous, Next: next,
+        Page: caption, Feedback: feedback, Offset: 0, Slots: 1}
+    controls.Push(previous, next, caption, feedback)
+    page.CatalogControls := controls
     for control in page.CatalogControls
         control.Visible := false
 }
 
-PositionOfficialCatalogSearch(view, y, height)
+PositionExtensionSearch(search, y)
 {
-    MoveMacroTextIfChanged(view.Search, BookS(525), BookS(y), BookS(355), BookS(height))
+    scale := GetCharacterBookScale()
+    extent := MeasureAccessibleSingleLineText(search, "Search extensions...")
+    height := Max(28, Ceil((extent.Height + BookS(8)) / scale))
+    MoveMacroTextIfChanged(search, BookS(525), BookS(y), BookS(355), BookS(height))
+    if !search.Visible
+    {
+        search.Visible := true
+        DllCall("RedrawWindow", "Ptr", search.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x501)
+    }
+    return y + height + 15
+}
+
+PositionInstalledExtensionSearch(page, y)
+{
+    return page.HasOwnProp("InstalledExtensionSearch")
+        ? PositionExtensionSearch(page.InstalledExtensionSearch, y) : y
+}
+
+InstalledExtensionSearchChanged(*)
+{
+    global CharacterPage, MacroScrollOffset, MacroNameEdit
+    if !IsObject(CharacterPage) || !CharacterPage.HasOwnProp("InstalledExtensionSearch")
+        || CharacterPage.ExtensionBrowseActive
+        || (IsSet(MacroNameEdit) && IsObject(MacroNameEdit)
+            && MacroNameEdit.HasOwnProp("EditingItem") && IsObject(MacroNameEdit.EditingItem))
+        return
+    MacroScrollOffset := 0
+    RefreshMacroButtons()
 }
 
 SetOfficialCatalogTabs(page, browse)
@@ -372,6 +417,7 @@ HideOfficialCatalogControls(page)
         return
     for control in page.ExtensionTabs
         control.Visible := false
+    page.InstalledExtensionSearch.Visible := false
     for control in page.CatalogControls
         control.Visible := false
 }
@@ -428,7 +474,7 @@ SwitchOfficialCatalogTab(browse, *)
                 if index > 2
                     control.Visible := false
             MacroNameEdit.Visible := false
-            CharacterPage.CatalogView.Offset := 0
+            CharacterPage.InstalledExtensionSearch.Visible := false
             RefreshOfficialCatalogView()
         }
         else
@@ -451,6 +497,7 @@ OfficialCatalogSearchChanged(*)
 {
     global CharacterPage
     if IsObject(CharacterPage) && CharacterPage.HasOwnProp("CatalogView")
+        && CharacterPage.ExtensionBrowseActive
     {
         CharacterPage.CatalogView.Offset := 0
         RefreshOfficialCatalogView()
@@ -478,71 +525,47 @@ FilterOfficialCatalog(entries, query)
 
 ChangeOfficialCatalogPage(delta, *)
 {
-    global CharacterPage
+    global CharacterPage, OfficialExtensionCatalog
     if !IsObject(CharacterPage) || !CharacterPage.HasOwnProp("CatalogView")
+        || !CharacterPage.ExtensionBrowseActive
         return
-    CharacterPage.CatalogView.Offset := Max(0, CharacterPage.CatalogView.Offset + delta)
+    view := CharacterPage.CatalogView
+    count := FilterOfficialCatalog(OfficialExtensionCatalog.Entries, view.Search.Value).Length
+    plan := GetMacroPagePlan(count, view.Slots, view.Offset)
+    next := Max(1, Min(plan.Total, plan.Number + delta))
+    view.Offset := (next - 1) * view.Slots
     RefreshOfficialCatalogView()
+}
+
+OfficialCatalogRowAction(entry)
+{
+    global OfficialExtensionCatalog, MacroImport
+    item := FindOfficialExtension(entry.Id)
+    busy := IsObject(MacroImport) || OfficialExtensionCatalog.RecoveryPending
+    if IsObject(item)
+        return {Caption: "Uninstall", Enabled: !busy && !MacroProcessRunning(item)
+            && !(item.HasOwnProp("Launching") && item.Launching)
+            && !OfficialExtensionRecoveryBlocked(item.Folder), Item: item}
+    if item
+        return {Caption: "Uninstall", Enabled: false, Item: 0}
+    return {Caption: "Install", Enabled: !busy && OfficialExtensionCompatible(entry), Item: 0}
 }
 
 RefreshOfficialCatalogView()
 {
-    global CharacterPage, MacroBookControls, OfficialExtensionCatalog, MacroImport, LaunchSettingsHeading
+    global CharacterPage, MacroBookControls, OfficialExtensionCatalog, MacroImport, LaunchSettingsHeading, ButtonFaces
     if !IsObject(CharacterPage) || !CharacterPage.HasOwnProp("CatalogView")
         || !CharacterPage.ExtensionBrowseActive || LaunchSettingsHeading.Visible
         return
     page := CharacterPage, view := page.CatalogView, state := OfficialExtensionCatalog
+    page.InstalledExtensionSearch.Visible := false
     explanation := MacroBookControls[2]
     copyY := BookHeadingCopyY(MacroBookControls[1], 525, 355, 32, 87)
     scale := GetCharacterBookScale()
     copyHeight := Max(BookS(48), MeasureAccessibleWrappedText(explanation, explanation.Text, BookS(351)) + BookS(4))
     MoveMacroTextIfChanged(explanation, BookS(525), BookS(copyY), BookS(355), copyHeight)
-    y := PositionOfficialCatalogTabs(page, copyY, copyHeight)
-    searchExtent := MeasureAccessibleSingleLineText(view.Search, "Search extensions...")
-    searchH := Max(28, Ceil((searchExtent.Height + BookS(8)) / scale))
-    PositionOfficialCatalogSearch(view, y, searchH)
-    y += searchH + 15
+    y := PositionExtensionSearch(view.Search, PositionOfficialCatalogTabs(page, copyY, copyHeight))
     results := FilterOfficialCatalog(state.Entries, view.Search.Value)
-    view.Offset := Min(view.Offset, Max(0, results.Length - 1))
-    entry := results.Length ? results[view.Offset + 1] : 0
-    view.Selected := entry
-    if IsObject(entry)
-    {
-        if view.Name.Text != entry.Name
-            view.Name.Text := entry.Name
-        if view.Description.Text != entry.Description
-            view.Description.Text := entry.Description
-        nameH := Max(30, Ceil((MeasureAccessibleWrappedText(view.Name, entry.Name, BookS(351)) + BookS(4)) / scale))
-        copyH := Max(20, Ceil((MeasureAccessibleWrappedText(view.Description, entry.Description, BookS(351)) + BookS(4)) / scale))
-        MoveMacroTextIfChanged(view.Name, BookS(525), BookS(y), BookS(355), BookS(nameH))
-        y += nameH + 3
-        MoveMacroTextIfChanged(view.Description, BookS(525), BookS(y), BookS(355), BookS(copyH))
-        y += copyH + 10
-        installed := FindOfficialExtension(entry.Id)
-        caption := installed ? "Installed" : OfficialExtensionCompatible(entry) ? "Install" : "Incompatible"
-        if view.Install.Text != caption
-            SetPaintedLabelText(view.Install, caption)
-        metric := BookActionMetrics(view.Install, caption, 130, 29)
-        MoveMeasuredBookAction(view.Install, 525, y, Min(355, metric.Width), metric.Height)
-        view.Install.Enabled := !installed && OfficialExtensionCompatible(entry)
-            && !IsObject(MacroImport) && !state.RecoveryPending
-        y += metric.Height + 10
-    }
-    nav := results.Length > 1
-    if nav
-    {
-        metric := BookActionMetrics(view.Previous, "Previous", 105, 30)
-        height := Max(metric.Height, BookActionMetrics(view.Next, "Next", 105, 30).Height)
-        MoveMeasuredBookAction(view.Previous, 525, y, 105, height)
-        MoveMeasuredBookAction(view.Next, 775, y, 105, height)
-        MoveMacroTextIfChanged(view.Page, BookS(632), BookS(y), BookS(141), BookS(height))
-        pageText := "Page " (view.Offset + 1) " of " results.Length
-        if view.Page.Text != pageText
-            view.Page.Text := pageText
-        view.Previous.Enabled := view.Offset > 0
-        view.Next.Enabled := view.Offset + 1 < results.Length
-        y += height + 8
-    }
     message := IsObject(MacroImport) && MacroImport.HasOwnProp("OfficialEntry") ? "Downloading and checking extension package..."
         : state.Error != "" ? state.Error
         : !state.Loaded ? "Loading official extensions..."
@@ -551,40 +574,163 @@ RefreshOfficialCatalogView()
         message := "An interrupted extension update requires recovery before another installation."
     if view.Feedback.Text != message
         view.Feedback.Text := message
-    feedbackH := Max(30, Ceil((MeasureAccessibleWrappedText(view.Feedback, message, BookS(351)) + BookS(4)) / scale))
-    MoveMacroTextIfChanged(view.Feedback, BookS(525), BookS(y), BookS(355), BookS(feedbackH))
-    ; Do not expose clipped controls when the measured layout cannot fit.
-    if !SetCharacterBookLayoutExtra("Macros", Max(0, y + feedbackH - 490))
+    feedbackH := message = "" ? 0 : Max(30, Ceil((MeasureAccessibleWrappedText(view.Feedback, message, BookS(351)) + BookS(4)) / scale))
+    sample := view.Rows[1]
+    nameH := Max(22, Ceil((MeasureAccessibleSingleLineText(sample.Name, "Ag").Height + BookS(4)) / scale))
+    installMetric := BookActionMetrics(sample.Action, "Install", 130, 24)
+    uninstallMetric := BookActionMetrics(sample.Action, "Uninstall", 130, 24)
+    actionH := Max(installMetric.Height, uninstallMetric.Height)
+    actionW := Min(355, Max(installMetric.Width, uninstallMetric.Width))
+    navH := Max(BookActionMetrics(view.Previous, "Previous", 105, 30).Height,
+        BookActionMetrics(view.Next, "Next", 105, 30).Height,
+        Ceil((MeasureAccessibleWrappedText(view.Page, "Page " Max(1, results.Length) " of " Max(1, results.Length), BookS(137)) + BookS(4)) / scale))
+    ; Measure every possible page so navigation does not jump on a long description.
+    heights := [], descriptions := []
+    for entry in results
     {
-        for control in page.CatalogControls
+        description := entry.Description
+        if !FindOfficialExtension(entry.Id) && !OfficialExtensionCompatible(entry)
+            description .= " (Requires launcher " entry.MinimumLauncher ".)"
+        descriptions.Push(description)
+        height := Max(20, Ceil((MeasureAccessibleWrappedText(sample.Description, description, BookS(351)) + BookS(4)) / scale))
+        heights.Push(height)
+    }
+    slots := 0
+    Loop view.Rows.Length
+    {
+        candidate := view.Rows.Length - A_Index + 1
+        maxHeight := 0, currentHeight := 0
+        for index, height in heights
+        {
+            currentHeight += nameH + 3 + height + 7 + actionH + 12
+            if Mod(index, candidate) = 0 || index = heights.Length
+            {
+                maxHeight := Max(maxHeight, currentHeight)
+                currentHeight := 0
+            }
+        }
+        required := y + maxHeight + (results.Length > candidate ? navH + 8 : 0) + feedbackH
+        if SetCharacterBookLayoutExtra("Macros", Max(0, required - 490))
+        {
+            slots := candidate
+            break
+        }
+    }
+    if !slots
+    {
+        for row in view.Rows
+        {
+            row.Entry := 0
+            ButtonFaces[row.Action.Hwnd].DeferredIdentity := 0
+            for control in [row.Name, row.Description, row.Action]
+                control.Visible := false
+        }
+        for control in [view.Previous, view.Next, view.Page]
             control.Visible := false
-        view.Selected := 0
         view.Feedback.Text := "The extension list does not fit at this interface size."
-        bottom := PositionOfficialCatalogTabs(page, copyY, copyHeight)
-        MoveMacroTextIfChanged(view.Feedback, BookS(525), BookS(bottom), BookS(355),
+        MoveMacroTextIfChanged(view.Feedback, BookS(525), BookS(y), BookS(355),
             Max(BookS(30), MeasureAccessibleWrappedText(view.Feedback, view.Feedback.Text, BookS(351)) + BookS(4)))
         view.Feedback.Visible := true
         return
     }
-    if !view.Search.Visible
+    view.Slots := slots
+    plan := GetMacroPagePlan(results.Length, slots, view.Offset)
+    view.Offset := plan.Offset
+    for position, row in view.Rows
     {
-        view.Search.Visible := true
-        DllCall("RedrawWindow", "Ptr", view.Search.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x501)
+        if position > plan.Count
+        {
+            row.Entry := 0
+            ButtonFaces[row.Action.Hwnd].DeferredIdentity := 0
+            for control in [row.Name, row.Description, row.Action]
+                if control.Visible
+                    control.Visible := false
+            continue
+        }
+        index := plan.Offset + position
+        entry := results[index]
+        row.Entry := entry
+        if row.Name.Text != entry.Name
+        {
+            if row.Name.Visible
+                SetPaintedLabelText(row.Name, entry.Name)
+            else
+                row.Name.Text := entry.Name
+        }
+        if row.Description.Text != descriptions[index]
+            row.Description.Text := descriptions[index]
+        MoveMacroStyledIfChanged(row.Name, 525, y, 355, nameH)
+        y += nameH + 3
+        MoveMacroTextIfChanged(row.Description, BookS(525), BookS(y), BookS(355), BookS(heights[index]))
+        y += heights[index] + 7
+        action := OfficialCatalogRowAction(entry)
+        face := ButtonFaces[row.Action.Hwnd]
+        binding := face.HasOwnProp("DeferredIdentity") ? face.DeferredIdentity : 0
+        if !IsObject(binding) || binding.Entry != entry || binding.Caption != action.Caption
+            || binding.Item != action.Item
+            face.DeferredIdentity := {Entry: entry, Caption: action.Caption, Item: action.Item}
+        if row.Action.Text != action.Caption
+            SetPaintedLabelText(row.Action, action.Caption)
+        MoveMeasuredBookAction(row.Action, 525, y, actionW, actionH)
+        if row.Action.Enabled != action.Enabled
+            row.Action.Enabled := action.Enabled
+        for control in [row.Name, row.Description, row.Action]
+            if !control.Visible
+                control.Visible := true
+        y += actionH + 12
     }
-    for control in [view.Name, view.Description, view.Install]
-        control.Visible := IsObject(entry)
+    nav := plan.Total > 1
+    if nav
+    {
+        MoveMeasuredBookAction(view.Previous, 525, y, 105, navH)
+        MoveMeasuredBookAction(view.Next, 775, y, 105, navH)
+        MoveMacroTextIfChanged(view.Page, BookS(632), BookS(y), BookS(141), BookS(navH))
+        pageText := "Page " plan.Number " of " plan.Total
+        if view.Page.Text != pageText
+            view.Page.Text := pageText
+        if view.Previous.Enabled != (plan.Number > 1)
+            view.Previous.Enabled := plan.Number > 1
+        if view.Next.Enabled != (plan.Number < plan.Total)
+            view.Next.Enabled := plan.Number < plan.Total
+        y += navH + 8
+    }
     for control in [view.Previous, view.Next, view.Page]
-        control.Visible := nav
-    view.Feedback.Visible := message != ""
+        if control.Visible != nav
+            control.Visible := nav
+    MoveMacroTextIfChanged(view.Feedback, BookS(525), BookS(y), BookS(355), BookS(Max(30, feedbackH)))
+    if view.Feedback.Visible != (message != "")
+        view.Feedback.Visible := message != ""
 }
 
-InstallSelectedOfficialExtension(*)
+ActivateOfficialCatalogRow(position, *)
 {
-    global CharacterPage
+    global CharacterPage, OfficialExtensionCatalog, LaunchSettingsHeading
     if !IsObject(CharacterPage) || !CharacterPage.HasOwnProp("CatalogView")
+        || !CharacterPage.ExtensionBrowseActive || LaunchSettingsHeading.Visible
         return
-    entry := CharacterPage.CatalogView.Selected
-    if IsObject(entry)
+    view := CharacterPage.CatalogView
+    if position < 1 || position > view.Rows.Length
+        return
+    row := view.Rows[position], entry := row.Entry
+    if !row.Action.Visible || !row.Action.Enabled || !IsObject(entry)
+        return
+    if FindOfficialCatalogEntry(entry.Id) != entry
+        return
+    found := false
+    for match in FilterOfficialCatalog(OfficialExtensionCatalog.Entries, view.Search.Value)
+        if match = entry
+        {
+            found := true
+            break
+        }
+    if !found
+        return
+    action := OfficialCatalogRowAction(entry)
+    if !action.Enabled || action.Caption != row.Action.Text
+        return
+    if IsObject(action.Item)
+        RemoveInstalledMacroItem(action.Item, entry.Id)
+    else
         StartOfficialPackageImport(entry)
 }
 

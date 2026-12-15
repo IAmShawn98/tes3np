@@ -253,14 +253,14 @@ GetMacroVisibleSlots()
 
 ; Prefer all four rows. On a constrained monitor retain the measured
 ; introduction and use fewer rows per page.
-FitMacroViewport(offset, pitch, upload)
+FitMacroViewport(offset, pitch, upload, count)
 {
-    global MacroItems, MacroBookRows
+    global MacroBookRows
     Loop MacroBookRows.Length
     {
         slots := MacroBookRows.Length - A_Index + 1
-        shownCount := Min(MacroItems.Length, slots)
-        navigation := MacroItems.Length > slots ? upload.NavigationHeight + 8 : 0
+        shownCount := Min(count, slots)
+        navigation := count > slots ? upload.NavigationHeight + 8 : 0
         requiredExtra := Max(0, 144 + offset + shownCount * pitch + navigation + upload.FeedbackOffset + upload.FeedbackHeight - 490)
         if SetCharacterBookLayoutExtra("Macros", requiredExtra)
             return slots
@@ -275,8 +275,10 @@ ReflowPopulatedMacroBook()
     global CharacterPage, MacroItems, MacroBookControls, MacroBookRows
     global AccessibilityTextSize
     global MacroScrollOffset, MacroNameEdit, ButtonFaces
-    if !IsObject(CharacterPage) || !MacroItems.Length
-        || MacroBookControls.Length < 2
+    if !IsObject(CharacterPage) || MacroBookControls.Length < 2
+        return 0
+    indices := GetInstalledMacroIndices()
+    if !indices.Length
         return 0
     scale := GetCharacterBookScale()
     explanation := MacroBookControls[2]
@@ -286,12 +288,12 @@ ReflowPopulatedMacroBook()
     offset := Max(0, copyY + Ceil(copyHeight / scale) + 10 - 140)
     tabBottom := PositionOfficialCatalogTabs(CharacterPage, copyY, copyHeight)
     if tabBottom
-        offset := Max(offset, tabBottom - 140)
+        offset := Max(offset, PositionInstalledExtensionSearch(CharacterPage, tabBottom) - 140)
     statusH := 17, nameH := 22, actionH := 24, saveW := 49, pencilW := 21
     deleteW := 26, runW := 111, stopW := 112, folderW := 112, maxNameW := 104
     statusLaneW := 64, errorLaneW := 128
     measured := true
-    shownCount := Min(MacroItems.Length, MacroBookRows.Length)
+    shownCount := Min(indices.Length, MacroBookRows.Length)
     widths := []
     if measured
     {
@@ -353,7 +355,7 @@ ReflowPopulatedMacroBook()
     headerH := Max(nameH, statusH + 2)
     pitch := Max(70, headerH + 7 + actionH + 12)
     upload := GetMacroUploadMetrics()
-    slots := (measured || AccessibilityTextSize = "Normal") ? FitMacroViewport(offset, pitch, upload) : 0
+    slots := (measured || AccessibilityTextSize = "Normal") ? FitMacroViewport(offset, pitch, upload, indices.Length) : 0
     if !slots
     {
         ; Keep the existing compact action-row fallback without clipping
@@ -369,7 +371,7 @@ ReflowPopulatedMacroBook()
         {
             upload.UploadHeight := 29, upload.FeedbackHeight := 30, upload.FeedbackOffset := 36
         }
-        slots := FitMacroViewport(offset, pitch, upload)
+        slots := FitMacroViewport(offset, pitch, upload, indices.Length)
         if !slots
         {
             SetCharacterBookLayoutExtra("Macros", 0)
@@ -377,12 +379,12 @@ ReflowPopulatedMacroBook()
         }
     }
     CharacterPage.MacroVisibleSlots := slots
-    pagePlan := GetMacroPagePlan(MacroItems.Length, slots, MacroScrollOffset)
+    pagePlan := GetMacroPagePlan(indices.Length, slots, MacroScrollOffset)
     MacroScrollOffset := pagePlan.Offset
     Loop pagePlan.Count
     {
         position := A_Index
-        metrics := collection.Items[MacroScrollOffset + position]
+        metrics := collection.Items[indices[MacroScrollOffset + position]]
         widths.Push(metrics.Width)
     }
     CharacterPage.MacroUploadMetrics := upload
@@ -460,7 +462,7 @@ ReflowEmptyMacroBook()
     noticeY := Max(150, copyY + copyHeightLogical + 15)
     tabBottom := PositionOfficialCatalogTabs(CharacterPage, copyY, copyHeight)
     if tabBottom
-        noticeY := Max(noticeY, tabBottom)
+        noticeY := Max(noticeY, PositionInstalledExtensionSearch(CharacterPage, tabBottom))
     uploadY := Max(188, noticeY + emptyHeightLogical + 10)
     ; Reserve room for existing upload-progress copy below Upload, even
     ; when this particular refresh has no visible error.
@@ -486,7 +488,6 @@ RefreshMacroBookRows()
     global LaunchSettingsHeading, ButtonFaces, LauncherMorrowindFont, AccessibilityTextSize
     if !IsObject(MacroList) || !MacroBookRows.Length
         return
-    count := MacroItems.Length
     shown := !LaunchSettingsHeading.Visible
     ; The visible editor owns the right column while macro process polling
     ; continues. Its geometry must not be replaced by a hidden macro stack.
@@ -497,8 +498,12 @@ RefreshMacroBookRows()
         RefreshOfficialCatalogView()
         return
     }
+    indices := GetInstalledMacroIndices()
+    count := indices.Length
     selectedIndex := MacroList.GetNext()
     busy := IsObject(MacroImport)
+    if CharacterPage.HasOwnProp("InstalledExtensionSearch")
+        CharacterPage.InstalledExtensionSearch.Enabled := !IsObject(MacroNameEdit.EditingItem)
     populatedOffset := count ? ReflowPopulatedMacroBook() : 0
     slots := count ? GetMacroVisibleSlots() : MacroBookRows.Length
     plan := GetMacroPagePlan(count, slots, MacroScrollOffset)
@@ -508,8 +513,12 @@ RefreshMacroBookRows()
     MacroList.Visible := false
     for position, itemRow in MacroBookRows
     {
-        index := MacroScrollOffset + position
-        visible := shown && position <= plan.Count && index <= count
+        ordinal := MacroScrollOffset + position
+        visible := shown && position <= plan.Count && ordinal <= count
+        index := visible ? indices[ordinal] : 0
+        itemRow.Item := visible ? MacroItems[index] : 0
+        if ButtonFaces.Has(itemRow.Run.Hwnd)
+            ButtonFaces[itemRow.Run.Hwnd].DeferredIdentity := itemRow.Item
         for control in [itemRow.Tick, itemRow.Status, itemRow.Rename,
             itemRow.Run, itemRow.Stop, itemRow.Folder, itemRow.Remove]
             if control.Visible != visible
@@ -549,6 +558,7 @@ RefreshMacroBookRows()
         canRun := !missing && (!running || IsObject(panelLink)) && !busy && !recoveryBlocked
         canStop := !!running
         canRemove := !running && !busy && !recoveryBlocked
+            && !(item.HasOwnProp("Launching") && item.Launching)
         if itemRow.Rename.Enabled != (!busy && !recoveryBlocked)
             itemRow.Rename.Enabled := !busy && !recoveryBlocked
         canFolder := !busy && MacroOpenFolderPath(item, MacroRoot) != ""
@@ -563,6 +573,9 @@ RefreshMacroBookRows()
     }
     if MacroNameEdit.Visible != editVisible
         MacroNameEdit.Visible := editVisible
+    emptyText := MacroItems.Length ? "No extensions found." : "No extensions were found."
+    if MacroEmptyNotice.Text != emptyText
+        MacroEmptyNotice.Text := emptyText
     MacroEmptyNotice.Visible := shown && count = 0
     ; Keep empty-state content close to the introduction, then follow
     ; paginated rows. Keep navigation and Upload stationary across pages.
@@ -622,13 +635,66 @@ RefreshMacroBookRows()
         MacroStatus.Visible := shown && showFeedback
 }
 
+FilterInstalledMacroIndices(items, query)
+{
+    matches := [], words := StrSplit(Trim(RegExReplace(StrLower(query), "\s+", " ")), " ")
+    for index, item in items
+    {
+        haystack := StrLower(item.Name " " (item.HasOwnProp("Description") ? item.Description : ""))
+        matched := true
+        for word in words
+            if word != "" && !InStr(haystack, word)
+            {
+                matched := false
+                break
+            }
+        if matched
+            matches.Push(index)
+    }
+    return matches
+}
+
+GetInstalledMacroIndices()
+{
+    global CharacterPage, MacroItems
+    query := IsObject(CharacterPage) && CharacterPage.HasOwnProp("InstalledExtensionSearch")
+        ? CharacterPage.InstalledExtensionSearch.Value : ""
+    return FilterInstalledMacroIndices(MacroItems, query)
+}
+
+FindInstalledMacroIndex(item)
+{
+    global MacroItems
+    if IsObject(item)
+        for index, candidate in MacroItems
+            if candidate = item
+                return index
+    return 0
+}
+
+MacroBookRowIndex(position)
+{
+    global CharacterPage, MacroBookRows, MacroItems, LaunchSettingsHeading
+    if !IsObject(CharacterPage) || LaunchSettingsHeading.Visible
+        || (CharacterPage.HasOwnProp("ExtensionBrowseActive") && CharacterPage.ExtensionBrowseActive)
+        || position < 1 || position > MacroBookRows.Length
+        return 0
+    row := MacroBookRows[position]
+    if !row.HasOwnProp("Item") || !IsObject(row.Item) || !row.Tick.Visible
+        return 0
+    index := FindInstalledMacroIndex(row.Item)
+    for candidate in GetInstalledMacroIndices()
+        if candidate = index
+            return index
+    return 0
+}
+
 SelectMacroBookRow(position, *)
 {
-    global MacroList, MacroScrollOffset, MacroItems
-    plan := GetMacroPagePlan(MacroItems.Length, GetMacroVisibleSlots(), MacroScrollOffset)
-    if position < 1 || position > plan.Count
+    global MacroList
+    index := MacroBookRowIndex(position)
+    if !index
         return false
-    index := plan.Offset + position
     MacroList.Modify(index, "Select Focus")
     RefreshMacroButtons()
     return true
@@ -693,10 +759,9 @@ EditMacroBookRow(position, *)
     global MacroPage, MacroScrollOffset, MacroItems, MacroNameEdit, MacroImport
     if IsObject(MacroImport)
         return
-    plan := GetMacroPagePlan(MacroItems.Length, GetMacroVisibleSlots(), MacroScrollOffset)
-    if position < 1 || position > plan.Count
+    index := MacroBookRowIndex(position)
+    if !index
         return
-    index := plan.Offset + position
     item := MacroItems[index]
     if OfficialExtensionRecoveryBlocked(item.Folder)
         return
@@ -904,11 +969,13 @@ PositionMacroBookNavigation(page, plan, y, height)
 
 ChangeMacroBookPage(delta, *)
 {
-    global MacroScrollOffset, MacroItems, MacroBookRows, LaunchSettingsHeading
+    global MacroScrollOffset, MacroItems, MacroBookRows, LaunchSettingsHeading, MacroNameEdit, CharacterPage
     if !IsObject(MacroBookRows) || !MacroBookRows.Length || LaunchSettingsHeading.Visible
+        || IsObject(MacroNameEdit.EditingItem)
+        || (CharacterPage.HasOwnProp("ExtensionBrowseActive") && CharacterPage.ExtensionBrowseActive)
         return
     slots := GetMacroVisibleSlots()
-    plan := GetMacroPagePlan(MacroItems.Length, slots, MacroScrollOffset)
+    plan := GetMacroPagePlan(GetInstalledMacroIndices().Length, slots, MacroScrollOffset)
     nextPage := Max(1, Min(plan.Total, plan.Number + delta))
     if nextPage = plan.Number
         return
@@ -1391,7 +1458,13 @@ AddImportedMacro(folder, name, description, entry, kind := "Macro", target := ""
             if reviewStatus != "" && item.Kind = "Macro"
                 MarkExtensionPathReviewed(folder, reviewStatus)
             MacroList.Modify(row, "Select Focus")
-            MacroScrollOffset := Max(0, row - 1)
+            indices := GetInstalledMacroIndices()
+            for ordinal, index in indices
+                if index = row
+                {
+                    MacroScrollOffset := ordinal - 1
+                    break
+                }
             RefreshMacroButtons()
         }
         finally EndInterfaceUpdate()
@@ -1648,13 +1721,22 @@ RemoveSelectedMacro(*)
     row := MacroList.GetNext()
     if !row || row > MacroItems.Length
         return
-    macro := MacroItems[row]
-    if MacroProcessRunning(macro) || OfficialExtensionRecoveryBlocked(macro.Folder)
+    RemoveInstalledMacroItem(MacroItems[row])
+}
+
+RemoveInstalledMacroItem(macro, officialId := "")
+{
+    global MacroPage, MacroItems, MacroList, MacroScrollOffset, MacroNameEdit, MacroImport
+    if IsObject(MacroImport) || !FindInstalledMacroIndex(macro)
+        || (officialId != "" && FindOfficialExtension(officialId) != macro)
+        || MacroProcessRunning(macro) || OfficialExtensionRecoveryBlocked(macro.Folder)
         || (macro.HasOwnProp("Launching") && macro.Launching)
         return
     if MsgBox(ExtensionRemovalDescription(macro), "Remove Extension", 0x124) != "Yes"
         return
-    if IsObject(MacroImport) || MacroProcessRunning(macro) || OfficialExtensionRecoveryBlocked(macro.Folder)
+    row := FindInstalledMacroIndex(macro)
+    if !row || IsObject(MacroImport) || MacroProcessRunning(macro) || OfficialExtensionRecoveryBlocked(macro.Folder)
+        || (officialId != "" && FindOfficialExtension(officialId) != macro)
         || (macro.HasOwnProp("Launching") && macro.Launching)
         return
     try
@@ -1675,7 +1757,7 @@ RemoveSelectedMacro(*)
         MacroList.Delete(row)
         if MacroItems.Length
             MacroList.Modify(Min(row, MacroItems.Length), "Select Focus")
-        MacroScrollOffset := GetMacroPagePlan(MacroItems.Length, GetMacroVisibleSlots(), MacroScrollOffset).Offset
+        MacroScrollOffset := GetMacroPagePlan(GetInstalledMacroIndices().Length, GetMacroVisibleSlots(), MacroScrollOffset).Offset
         RefreshMacroButtons()
     }
     finally EndInterfaceUpdate()

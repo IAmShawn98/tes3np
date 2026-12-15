@@ -361,18 +361,20 @@ ActivateThemedButton(handle)
         if face.HasOwnProp("ActionPending") && face.ActionPending
             return
         face.ActionPending := true
-        SetTimer(DispatchDeferredThemedAction.Bind(handle, face), -10)
+        identity := face.HasOwnProp("DeferredIdentity") ? face.DeferredIdentity : 0
+        SetTimer(DispatchDeferredThemedAction.Bind(handle, face, identity), -10)
         return
     }
     InvokeThemedButtonAction(face)
 }
 
-DispatchDeferredThemedAction(handle, face)
+DispatchDeferredThemedAction(handle, face, identity := 0)
 {
     global ButtonFaces
     try
     {
         if !ButtonFaces.Has(handle) || ButtonFaces[handle] != face
+            || (face.HasOwnProp("DeferredIdentity") && face.DeferredIdentity != identity)
             || !DllCall("IsWindow", "Ptr", handle)
             || !DllCall("IsWindowEnabled", "Ptr", face.Window)
             || !face.Control.Enabled || !face.Control.Visible

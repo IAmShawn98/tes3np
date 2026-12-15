@@ -2150,6 +2150,12 @@ CheckMeasuredPopulatedMacroBook()
     global LauncherMorrowindFont, MacroScrollOffset, MacroNameEdit
     global LauncherGui, Profiles, ButtonPaint, ButtonFaces, MacroImportButton, MacroStatus
     CheckMacroPageRanges()
+    indices := FilterInstalledMacroIndices([{Name: "First"}, {Name: "Character Trainer"},
+        {Name: "Third", Description: "Trainer tool"}, {Name: "Fourth"}], "TRAINER")
+    if indices.Length != 2 || indices[1] != 2 || indices[2] != 3
+        || FilterInstalledMacroIndices([{Name: "One"}], "missing").Length
+        || FilterInstalledMacroIndices([{Name: "One"}, {Name: "Two"}], "").Length != 2
+        throw Error("Installed search failed to retain actual registry indices.")
     savedOwner := IsSet(LauncherGui) ? LauncherGui : 0
     savedProfiles := IsSet(Profiles) ? Profiles : []
     savedUpload := IsSet(MacroImportButton) ? MacroImportButton : 0
@@ -8879,8 +8885,9 @@ CheckOfficialExtensionCatalogContracts()
 
 CheckOfficialCatalogBookLayout()
 {
-    global CharacterPage, MacroBookControls, MacroItems, MacroImport, OfficialExtensionCatalog
+    global CharacterPage, MacroBookControls, MacroItems, MacroImport, OfficialExtensionCatalog, MacroBookRows
     global LaunchSettingsHeading, AccessibilityTextSize, LauncherMorrowindFont, LauncherGui, Profiles, ButtonPaint
+    savedRows := IsSet(MacroBookRows) ? MacroBookRows : []
     savedPage := CharacterPage, savedControls := MacroBookControls, savedItems := MacroItems
     savedImport := MacroImport, savedState := OfficialExtensionCatalog
     savedEditor := IsSet(LaunchSettingsHeading) ? LaunchSettingsHeading : 0
@@ -8935,26 +8942,95 @@ CheckOfficialCatalogBookLayout()
                     CheckBookSearchFramePixels(page, view.Search)
                     if mode = "Normal" && scale = 0.5
                         CheckBookSearchDesktop(owner, page, view)
-                    view.Name.GetPos(, &nameY, , &nameH)
-                    view.Description.GetPos(, &descriptionY, &descriptionW, &descriptionH)
-                    view.Install.GetPos(, &installY, , &installH)
+                    row := view.Rows[1]
+                    row.Name.GetPos(, &nameY, , &nameH)
+                    row.Description.GetPos(, &descriptionY, &descriptionW, &descriptionH)
+                    row.Action.GetPos(, &installY, , &installH)
                     page.BookCloseButton.GetPos(, &footerY)
                     if tabY < copyY + copyH || searchY < Max(tabY + tabH, secondY + secondH)
                         || nameY < searchY + searchH || descriptionY < nameY + nameH
                         || installY < descriptionY + descriptionH || installY + installH >= footerY
-                        || descriptionH < MeasureAccessibleWrappedText(view.Description, entry.Description, descriptionW - BookS(4))
-                        || !IsObject(view.Selected) || view.Selected.Id != entry.Id
+                        || descriptionH < MeasureAccessibleWrappedText(row.Description, entry.Description, descriptionW - BookS(4))
+                        || !IsObject(row.Entry) || row.Entry.Id != entry.Id
+                        || row.Action.Text != "Install" || !row.Action.Visible
+                        || page.InstalledExtensionSearch.Visible
                         throw Error("Official extension catalog controls overlapped or clipped.")
                 }
+                ; Only a launcher-owned official identity can be uninstalled from Browse.
+                manual := {Name: entry.Name, Folder: "manual", ProcessHandle: 0}
+                MacroItems := [manual]
+                RefreshOfficialCatalogView()
+                if row.Action.Text != "Install"
+                    throw Error("Manual name match changed catalog install action.")
+                official := {Name: "Renamed", Folder: "official", ProcessHandle: 0, Official: {Id: entry.Id}}
+                MacroItems.Push(official)
+                RefreshOfficialCatalogView()
+                if row.Action.Text != "Uninstall" || !row.Action.Enabled
+                    || OfficialCatalogRowAction(entry).Item != official
+                    throw Error("Official registration did not select its exact uninstall target.")
+                official.Launching := true
+                RefreshOfficialCatalogView()
+                if row.Action.Enabled
+                    throw Error("Catalog uninstall allowed launching extension.")
+                official.Launching := false
+                MacroItems.Push({Name: "Duplicate", Folder: "duplicate", ProcessHandle: 0, Official: {Id: entry.Id}})
+                RefreshOfficialCatalogView()
+                if row.Action.Enabled
+                    throw Error("Catalog uninstall allowed ambiguous official registration.")
+                MacroItems := []
+                OfficialExtensionCatalog.Entries := [entry]
+                Loop 5
+                    OfficialExtensionCatalog.Entries.Push({Id: "extra-" A_Index, Name: "Extra " A_Index,
+                        Description: "Example extension.", Version: "1.0.0", MinimumLauncher: "0.1.22-alpha"})
+                RefreshOfficialCatalogView()
+                if view.Slots < 1 || view.Slots > view.Rows.Length || !view.Next.Visible
+                    throw Error("Catalog reusable rows did not paginate.")
+                ChangeOfficialCatalogPage(1)
+                if view.Offset != view.Slots || !IsObject(view.Rows[1].Entry)
+                    || view.Rows[1].Entry != OfficialExtensionCatalog.Entries[view.Offset + 1]
+                    throw Error("Catalog page targeted the wrong entry.")
                 page.CatalogView.Search.Value := "missing"
                 OfficialCatalogSearchChanged()
-                if IsObject(page.CatalogView.Selected) || page.CatalogView.Install.Visible
-                    throw Error("Catalog filtering left a stale install target.")
+                for row in view.Rows
+                    if IsObject(row.Entry) || row.Action.Visible
+                        throw Error("Catalog filtering left a stale install target.")
                 if page.CatalogView.Feedback.Text != "No extensions found."
                     || !page.CatalogView.Feedback.Visible
                     || MeasureAccessibleSingleLineText(page.CatalogView.Feedback, "No extensions found.").Height
                         < MeasureAccessibleSingleLineText(copy, "No extensions found.").Height
                     throw Error("Catalog empty-state feedback is missing or undersized.")
+                ; Both tabs use the same native frame and independent query values.
+                page.ExtensionBrowseActive := false
+                for control in page.CatalogControls
+                    control.Visible := false
+                installedSearch := page.InstalledExtensionSearch
+                installedSearch.OnEvent("Change", InstalledExtensionSearchChanged, 0)
+                installedSearch.Value := "trainer"
+                searchY := PositionOfficialCatalogTabs(page, BookHeadingCopyY(heading, 525, 355, 32, 87),
+                    Max(BookS(48), MeasureAccessibleWrappedText(copy, copy.Text, BookS(351)) + BookS(4)))
+                bottom := PositionInstalledExtensionSearch(page, searchY)
+                installedSearch.GetPos(, &actualY, , &actualH)
+                if !installedSearch.Visible || actualY != BookS(searchY)
+                    || BookS(bottom) < actualY + actualH
+                    || page.CatalogView.Search.Value != "missing"
+                    throw Error("Installed search frame placement or tab query state failed.")
+                CheckBookSearchFramePixels(page, installedSearch)
+                first := {Name: "Other"}
+                second := {Name: "Trainer two"}
+                third := {Name: "Trainer three"}
+                MacroItems := [first, second, third]
+                MacroBookRows := [{Item: third, Tick: {Visible: true}}, {Item: second, Tick: {Visible: true}}]
+                if MacroBookRowIndex(1) != 3 || MacroBookRowIndex(2) != 2
+                    throw Error("Filtered row did not resolve the actual installed item.")
+                MacroItems.RemoveAt(1)
+                if MacroBookRowIndex(1) != 2
+                    throw Error("Filtered row did not follow retained item identity.")
+                MacroItems.RemoveAt(2)
+                if MacroBookRowIndex(1)
+                    throw Error("Removed item remained a valid row target.")
+                installedSearch.Value := "unmatched"
+                if MacroBookRowIndex(2)
+                    throw Error("Search change left a stale installed row target.")
             }
             finally
             {
@@ -8968,7 +9044,7 @@ CheckOfficialCatalogBookLayout()
     }
     finally
     {
-        CharacterPage := savedPage, MacroBookControls := savedControls, MacroItems := savedItems
+        CharacterPage := savedPage, MacroBookControls := savedControls, MacroItems := savedItems, MacroBookRows := savedRows
         MacroImport := savedImport, OfficialExtensionCatalog := savedState, LaunchSettingsHeading := savedEditor
         AccessibilityTextSize := savedMode, LauncherGui := savedOwner, Profiles := savedProfiles
         ButtonPaint.BookExtended := savedImage
