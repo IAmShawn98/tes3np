@@ -2486,7 +2486,8 @@ expect(
     and 'Macro state color change altered the measured font.' in launcher_smoke_tests
     and 'CharacterPage.MacroViewportHeight := slots * pitch - 12' in macro_menu_ui
     and ': 144 + visibleCount * rowPitch + populatedOffset' in macro_menu_ui
-    and 'navigation := MacroItems.Length > slots ? upload.NavigationHeight + 8 : 0' in macro_menu_ui
+    and 'navigation := count > slots ? upload.NavigationHeight + 8 : 0' in macro_menu_ui
+    and 'shownCount := Min(count, slots)' in macro_menu_ui
     and 'desiredUploadY += upload.NavigationHeight + 8' in macro_menu_ui,
 )
 expect(
@@ -2504,8 +2505,16 @@ expect(
     and 'page.MacroNextPage.Enabled := plan.Number < plan.Total' in macro_menu_ui
     and 'Extensions are small programs you can install to the launcher. These can be macros, mods, or launcher add-ons. Browse our list of pre-made extensions or even upload your own.' in macro_menu_ui
     and '"No extensions were found."' in macro_menu_ui
-    and 'FitMacroViewport(offset, pitch, upload)' in macro_menu_ui
-    and 'position <= plan.Count && index <= count' in macro_menu_ui
+    and 'FitMacroViewport(offset, pitch, upload, indices.Length)' in macro_menu_ui
+    and 'pagePlan := GetMacroPagePlan(indices.Length, slots, MacroScrollOffset)' in macro_menu_ui
+    and 'plan := GetMacroPagePlan(GetInstalledMacroIndices().Length, slots, MacroScrollOffset)' in macro_menu_ui
+    and 'position <= plan.Count && ordinal <= count' in macro_menu_ui
+    and 'index := visible ? indices[ordinal] : 0' in macro_menu_ui
+    and 'itemRow.Item := visible ? MacroItems[index] : 0' in macro_menu_ui
+    and 'metrics := collection.Items[indices[MacroScrollOffset + position]]' in macro_menu_ui
+    and 'index := FindInstalledMacroIndex(row.Item)' in macro_menu_ui
+    and 'Filtered row did not resolve the actual installed item.' in launcher_smoke_tests
+    and 'Search change left a stale installed row target.' in launcher_smoke_tests
     and 'Loop pagePlan.Count' in macro_menu_ui
     and 'MacroScrollTrack' not in macro_menu_ui
     and 'MacroScrollThumb' not in macro_menu_ui
