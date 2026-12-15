@@ -695,7 +695,12 @@ ExtensionLegacyDataSpec(folder)
 
 PrepareExtensionData(item)
 {
+    if !RecoverExtensionDataImports(item.Folder)
+        throw Error("An interrupted data import requires recovery.")
     data := ExtensionDataDirectory(item.Folder)
+    transfer := ExtensionDataTransferSpec(item.Folder)
+    if IsObject(transfer)
+        return DirExist(data) ? true : RequestExtensionDataTransfer(item, true)
     spec := ExtensionLegacyDataSpec(item.Folder)
     if !IsObject(spec) || DirExist(data)
         return true
@@ -796,6 +801,390 @@ ExtensionLegacyWriterRunning(item, path)
         for record in ExtensionScanPaths(other.Folder).Paths
             if ExtensionPathsOverlap(record.Key, key)
                 return true
+    }
+    return false
+}
+
+; Data-family declarations describe compatible saved data, never an
+; extension release/version or official provenance.
+ExtensionDataTransferSpec(folder)
+{
+    if !ExtensionOwnedPackage(folder)
+        return 0
+    manifest := folder "\macro.ini"
+    attrs := FileExist(manifest)
+    if attrs = "" || RegExMatch(attrs, "[DL]") || FileGetSize(manifest) > 262144
+        return 0
+    if IniRead(manifest, "Macro", "DataProtocol", "") != "1"
+        return 0
+    family := IniRead(manifest, "Data", "Family", "")
+    list := IniRead(manifest, "Data", "Files", "")
+    if family = "" && list = ""
+        return 0
+    if !RegExMatch(family, "\A[a-z][a-z0-9-]{0,47}\z") || list = ""
+        throw Error("Invalid compatible data declaration.")
+    names := [], allowed := Map(), hashes := Map()
+    allowed.CaseSense := "Off"
+    for name in StrSplit(list, "|")
+    {
+        if names.Length >= 8 || allowed.Has(name)
+            || !RegExMatch(name, "i)\A[a-z0-9][a-z0-9_.-]{0,79}\.(ini|json|txt|dat|cfg|csv)\z")
+            || RegExMatch(name, "i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)")
+            throw Error("Invalid compatible data filename.")
+        names.Push(name), allowed[name] := true
+    }
+    old := IniRead(manifest, "Data", "CompatibleEntrySha256", "")
+    if old != ""
+        for digest in StrSplit(old, "|")
+        {
+            if hashes.Count >= 8 || hashes.Has(digest) || !RegExMatch(digest, "\A[0-9a-f]{64}\z")
+                throw Error("Invalid compatible entry identity.")
+            hashes[digest] := true
+        }
+    legacy := ExtensionLegacyDataSpec(folder)
+    if IsObject(legacy)
+        for name in legacy.Names
+            if !allowed.Has(name)
+                throw Error("Legacy data is outside the compatible allowlist.")
+    return {Family: family, Names: names, Allowed: allowed, Hashes: hashes, Legacy: legacy}
+}
+
+ExtensionDataTransferSupported(item)
+{
+    try
+        return IsObject(item) && IsObject(ExtensionDataTransferSpec(item.Folder))
+    catch
+        return false
+}
+
+ExtensionCompatibleDataSource(item, spec)
+{
+    if !ExtensionOwnedPackage(item.Folder) || item.Kind != "Macro" || !ValidMacroEntry(item.Folder, item.Entry)
+        return false
+    try
+    {
+        peer := ExtensionDataTransferSpec(item.Folder)
+        if IsObject(peer) && peer.Family == spec.Family
+        {
+            for name in spec.Names
+                if !peer.Allowed.Has(name)
+                    return false
+            return true
+        }
+        ; Older packages can opt in by an explicitly declared exact entry
+        ; digest, without treating a display name as compatibility.
+        path := item.Folder "\" item.Entry
+        attrs := FileExist(path)
+        return spec.Hashes.Count && attrs != "" && !RegExMatch(attrs, "[DL]")
+            && FileGetSize(path) <= 4194304 && spec.Hashes.Has(SHA256File(path))
+    }
+    catch
+        return false
+}
+
+ExtensionTransferFileHashes(root, names)
+{
+    if !IsPlainLauncherFolder(root)
+        throw Error("Data source is not a plain directory.")
+    hashes := Map()
+    hashes.CaseSense := "Off"
+    for name in names
+    {
+        if !RegExMatch(name, "i)\A[a-z0-9][a-z0-9_.-]{0,79}\.(ini|json|txt|dat|cfg|csv)\z")
+            || RegExMatch(name, "i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)")
+            throw Error("Invalid data filename.")
+        path := root "\" name
+        attrs := FileExist(path)
+        if attrs = ""
+            continue
+        if RegExMatch(attrs, "[DL]") || FileGetSize(path) > 2097152
+            throw Error("Data file cannot be copied safely.")
+        digest := SHA256File(path)
+        if !RegExMatch(digest, "\A[0-9a-f]{64}\z")
+            throw Error("Data file could not be verified.")
+        hashes[name] := digest
+    }
+    return hashes
+}
+
+ExtensionTransferHashesEqual(first, second)
+{
+    if first.Count != second.Count
+        return false
+    for name, digest in first
+        if !second.Has(name) || second[name] != digest
+            return false
+    return true
+}
+
+ExtensionTransferSources(item, spec)
+{
+    global MacroItems
+    sources := []
+    if IsObject(spec.Legacy) && IsPlainLauncherFolder(spec.Legacy.Root)
+    {
+        try
+        {
+            hashes := ExtensionTransferFileHashes(spec.Legacy.Root, spec.Legacy.Names)
+            if hashes.Count
+                sources.Push({Name: "Previous AppData", Root: spec.Legacy.Root, Names: spec.Legacy.Names, Hashes: hashes, Item: 0})
+        }
+    }
+    for other in MacroItems
+    {
+        if other = item || !ExtensionCompatibleDataSource(other, spec)
+            continue
+        try
+        {
+            root := ExtensionDataDirectory(other.Folder)
+            if !IsPlainLauncherFolder(root)
+                continue
+            hashes := ExtensionTransferFileHashes(root, spec.Names)
+            if hashes.Count
+                sources.Push({Name: other.Name, Root: root, Names: spec.Names, Hashes: hashes, Item: other})
+        }
+    }
+    return sources
+}
+
+ExtensionTransferTargetReady(item, firstRun)
+{
+    global MacroImport
+    return !IsObject(MacroImport) && FindInstalledMacroIndex(item)
+        && !MacroProcessRunning(item) && !OfficialExtensionRecoveryBlocked(item.Folder)
+        && (firstRun || !(item.HasOwnProp("Launching") && item.Launching))
+}
+
+ExtensionTransferWritersStopped(item)
+{
+    global MacroItems
+    ; Unknown dynamic paths cannot prove that another script is not a
+    ; writer. Require other tracked scripts to be stopped for this copy.
+    for other in MacroItems
+        if other != item && other.Kind = "Macro"
+            && (MacroProcessRunning(other) || (other.HasOwnProp("Launching") && other.Launching))
+            return false
+    return true
+}
+
+ExtensionDataTreeSnapshot(path)
+{
+    if !FileExist(path)
+        return ""
+    records := "", visited := 0, bytes := 0
+    CollectOfficialExtensionExtras(path, "", Map(), &records, &visited, &bytes, 1)
+    return "present" Chr(10) Sort(records, "C")
+}
+
+ExtensionDataImportPending(folder)
+{
+    Loop Files folder "\.tes3np-data-import-*", "D"
+        if RegExMatch(A_LoopFileName, "i)\A\.tes3np-data-import-[0-9a-f]{32}\z")
+            && (InStr(A_LoopFileAttrib, "L") || FileExist(A_LoopFileFullPath "\pending"))
+            return true
+    return false
+}
+
+RecoverExtensionDataImportStage(folder, stage)
+{
+    if !ExtensionOwnedPackage(folder) || !IsPlainLauncherFolder(stage)
+        return false
+    SplitPath(stage, &leaf, &parent)
+    if parent != folder || !RegExMatch(leaf, "i)\A\.tes3np-data-import-[0-9a-f]{32}\z")
+        return false
+    marker := stage "\pending", data := folder "\.tes3np-data"
+    backup := stage "\backup", replacement := stage "\replacement"
+    if !FileExist(marker)
+        return true
+    if RegExMatch(FileExist(marker), "[DL]") || FileGetSize(marker) > 64
+        || FileRead(marker, "UTF-8") != "tes3np-data-import-v1"
+        return false
+    for path in [data, backup, replacement]
+        if FileExist(path) && !IsPlainLauncherFolder(path)
+            return false
+    if DirExist(backup)
+    {
+        if !DirExist(data)
+            DirMove(backup, data)
+        else if DirExist(replacement)
+            return false
+        ; If the new tree is already in place, retain the original backup.
+    }
+    else if !DirExist(data) && !DirExist(replacement)
+        return false
+    FileDelete(marker)
+    return true
+}
+
+RecoverExtensionDataImports(folder)
+{
+    try
+    {
+        if !ExtensionOwnedPackage(folder)
+            return false
+        Loop Files folder "\.tes3np-data-import-*", "D"
+            if RegExMatch(A_LoopFileName, "i)\A\.tes3np-data-import-[0-9a-f]{32}\z")
+                && !RecoverExtensionDataImportStage(folder, A_LoopFileFullPath)
+                return false
+        return true
+    }
+    catch
+        return false
+}
+
+; All named files are staged and verified before either tree is renamed.
+; Unlisted destination files survive; only the listed source files replace
+; corresponding files. The original destination tree is retained as backup.
+CopyCompatibleExtensionData(folder, source, names, expected)
+{
+    folderKey := ExtensionPathKey(folder), sourceKey := ExtensionPathKey(source)
+    if !ExtensionOwnedPackage(folder) || !IsPlainLauncherFolder(source)
+        || folderKey = "" || sourceKey = "" || ExtensionPathsOverlap(folderKey, sourceKey)
+        || ExtensionDataImportPending(folder) || !expected.Count
+        throw Error("Invalid data transfer source or destination.")
+    if !ExtensionTransferHashesEqual(expected, ExtensionTransferFileHashes(source, names))
+        throw Error("Source files changed before import.")
+    data := ExtensionDataDirectory(folder)
+    original := ExtensionDataTreeSnapshot(data)
+    stage := folder "\.tes3np-data-import-" NewLauncherFileId()
+    if FileExist(stage)
+        throw Error("Data import staging already exists.")
+    replacement := stage "\replacement", backup := stage "\backup", marker := stage "\pending"
+    installedNew := false
+    try
+    {
+        DirCreate(replacement)
+        if original != ""
+        {
+            visited := 0, bytes := 0
+            CopyOfficialExtensionExtras(data, replacement, Map(), &visited, &bytes, 1)
+            if !(ExtensionDataTreeSnapshot(replacement) == original)
+                throw Error("Existing data backup verification failed.")
+        }
+        for name, digest in expected
+        {
+            target := replacement "\" name
+            if FileExist(target) && RegExMatch(FileExist(target), "[DL]")
+                throw Error("Invalid data replacement file.")
+            FileCopy(source "\" name, target, true)
+            if SHA256File(target) != digest
+                throw Error("Copied data hash mismatch.")
+        }
+        proposed := ExtensionDataTreeSnapshot(replacement)
+        if !ExtensionTransferHashesEqual(expected, ExtensionTransferFileHashes(source, names))
+            || !(ExtensionDataTreeSnapshot(data) == original)
+            throw Error("Data changed during import.")
+        FileAppend("tes3np-data-import-v1", marker, "UTF-8-RAW")
+        if FileRead(marker, "UTF-8") != "tes3np-data-import-v1"
+            throw Error("Could not record data recovery.")
+        if original != ""
+            DirMove(data, backup)
+        DirMove(replacement, data)
+        installedNew := true
+        if !(ExtensionDataTreeSnapshot(data) == proposed)
+            throw Error("Imported data verification failed.")
+        FileDelete(marker)
+        return DirExist(backup) ? backup : ""
+    }
+    catch
+    {
+        ; Never delete either original on failure. Restore the original
+        ; tree if the replacement has not completed or cannot be verified.
+        if installedNew && IsPlainLauncherFolder(data) && !FileExist(replacement)
+            try DirMove(data, replacement)
+        if FileExist(marker)
+            try RecoverExtensionDataImportStage(folder, stage)
+        throw Error("Data import did not complete. Original source data was not modified. Reopen the launcher if recovery is required.")
+    }
+    finally
+    {
+        if !FileExist(marker) && !FileExist(backup)
+            try DeleteLauncherStagingTree(stage)
+    }
+}
+
+RequestExtensionDataTransfer(item, firstRun := false)
+{
+    if !ExtensionTransferTargetReady(item, firstRun)
+        return false
+    spec := ExtensionDataTransferSpec(item.Folder)
+    if !IsObject(spec)
+        return firstRun
+    sources := ExtensionTransferSources(item, spec)
+    if !sources.Length
+    {
+        if !firstRun
+            MsgBox("No compatible existing data was found.", "Extension Data")
+        return firstRun
+    }
+    if firstRun
+    {
+        choices := [
+            {Caption: "Copy Existing Data", Description: "Choose compatible saved data. The original files remain untouched.", Action: "copy"},
+            {Caption: "Start Fresh", Description: "Use an independent empty data directory.", Action: "fresh"},
+            {Caption: "Cancel", Description: "Do not start this extension.", Action: "cancel"}]
+        choice := ShowNativeMacroLaunchChoices("Extension Data", "Compatible existing data was found for " item.Name ".", choices, 620)
+        if !IsObject(choice) || choice.Action = "cancel"
+            return false
+        if choice.Action = "fresh"
+        {
+            if !ExtensionTransferTargetReady(item, firstRun)
+                return false
+            ExtensionDataDirectory(item.Folder, true)
+            return true
+        }
+    }
+    for index, source in sources
+    {
+        names := ""
+        for name, digest in source.Hashes
+            names .= (names = "" ? "" : Chr(10)) name
+        choices := [{Caption: "Copy This Data", Description: "Copy the listed files. Existing destination files with these names will be replaced; the original destination is backed up.", Action: "copy"}]
+        if index < sources.Length
+            choices.Push({Caption: "Next Source", Description: "", Action: "next"})
+        choices.Push({Caption: "Cancel", Description: "", Action: "cancel"})
+        choice := ShowNativeMacroLaunchChoices("Extension Data", "Source: " source.Name Chr(10) source.Root Chr(10) Chr(10) names
+            . Chr(10) Chr(10) "Destination: " item.Name Chr(10) ExtensionDataDirectory(item.Folder)
+            . Chr(10) Chr(10) "Close other programs using these files before copying.", choices, 620)
+        if !IsObject(choice) || choice.Action = "cancel"
+            return false
+        if choice.Action = "next"
+            continue
+        if !ExtensionTransferWritersStopped(item)
+        {
+            MsgBox("Stop other running extensions before copying existing data.", "Extension Data", "Icon!")
+            return false
+        }
+        previous := Critical("On")
+        try
+        {
+            if !ExtensionTransferTargetReady(item, firstRun) || !ExtensionTransferWritersStopped(item)
+                return false
+            if (!firstRun && (!item.HasOwnProp("Official") || !IsObject(item.Official)))
+                || (item.HasOwnProp("Official") && IsObject(item.Official)
+                    && (FindOfficialExtension(item.Official.Id) != item || !OfficialPackageMatches(item.Folder, item.Official)))
+                throw Error("Installed extension files changed. Update the extension before importing data.")
+            current := ExtensionDataTransferSpec(item.Folder)
+            if !IsObject(current) || current.Family != spec.Family
+                return false
+            ; The user approved one exact source and file snapshot, not a
+            ; replacement source that appeared while the dialog was open.
+            selected := 0
+            for candidate in ExtensionTransferSources(item, current)
+                if candidate.Root = source.Root && candidate.Item = source.Item
+                    && ExtensionTransferHashesEqual(candidate.Hashes, source.Hashes)
+                {
+                    selected := candidate
+                    break
+                }
+            if !IsObject(selected)
+                throw Error("Selected data changed before copying.")
+            backup := CopyCompatibleExtensionData(item.Folder, selected.Root, selected.Names, selected.Hashes)
+        }
+        finally Critical(previous)
+        if !firstRun
+            MsgBox("Existing data copied successfully." (backup = "" ? "" : Chr(10) Chr(10) "Original destination backup:" Chr(10) backup Chr(10) "Keep a separate copy before uninstalling."), "Extension Data")
+        return true
     }
     return false
 }

@@ -1025,6 +1025,8 @@ LoadMacroPackages()
         item := {Folder: folder, Entry: entry, Name: name, Description: description,
             Kind: kind, Target: target, ProcessHandle: handle}
         item.Official := ReadOfficialPackageIdentity(folder)
+        if kind = "Macro" && !MacroProcessRunning(item)
+            RecoverExtensionDataImports(folder)
         MacroItems.Push(item)
         RefreshMacroSourceChange(item, true)
         MacroList.Add(, name, kind = "App" && !ValidMacroApplication(item) ? "Missing"

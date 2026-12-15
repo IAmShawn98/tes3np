@@ -8953,7 +8953,9 @@ CheckOfficialExtensionCatalogContracts()
 CheckOfficialCatalogBookLayout()
 {
     global CharacterPage, MacroBookControls, MacroItems, MacroImport, OfficialExtensionCatalog, MacroBookRows
-    global LaunchSettingsHeading, AccessibilityTextSize, LauncherMorrowindFont, LauncherGui, Profiles, ButtonPaint
+    global LaunchSettingsHeading, AccessibilityTextSize, LauncherMorrowindFont, LauncherGui, Profiles, ButtonPaint, MacroRoot
+    savedRoot := MacroRoot
+    root := A_Temp "\tes3np-catalog-layout-data-" NewLauncherFileId()
     savedRows := IsSet(MacroBookRows) ? MacroBookRows : []
     savedPage := CharacterPage, savedControls := MacroBookControls, savedItems := MacroItems
     savedImport := MacroImport, savedState := OfficialExtensionCatalog
@@ -8964,6 +8966,11 @@ CheckOfficialCatalogBookLayout()
     ButtonPaint.BookExtended := 0
     try
     {
+        MacroRoot := root
+        DirCreate(root "\official")
+        FileAppend("[Macro]" Chr(10) "Name=Fixture", root "\official\.tes3np-package.ini", "UTF-8-RAW")
+        FileAppend("[Macro]" Chr(10) "DataProtocol=1" Chr(10) "[Data]" Chr(10) "Family=fixture" Chr(10) "Files=settings.ini",
+            root "\official\macro.ini", "UTF-8-RAW")
         for mode in ["Normal", "Large", "Extra Large"]
         {
             AccessibilityTextSize := mode
@@ -9013,37 +9020,66 @@ CheckOfficialCatalogBookLayout()
                     row.Name.GetPos(, &nameY, , &nameH)
                     row.Description.GetPos(, &descriptionY, &descriptionW, &descriptionH)
                     row.Action.GetPos(, &installY, , &installH)
+                    row.Details.GetPos(&linkX, &linkY, &linkW, &linkH)
+                    if linkY + linkH > installY || linkX + linkW > BookS(880)
+                        throw Error("Catalog inline description link overlaps the action row.")
+                    if row.Tail.Visible
+                    {
+                        row.Tail.GetPos(&tailX, &tailY, &tailW, &tailH)
+                        if tailX + tailW > linkX || tailY != linkY
+                            throw Error("Catalog inline link overlaps its text.")
+                    }
                     page.BookCloseButton.GetPos(, &footerY)
                     if tabY < copyY + copyH || searchY < Max(tabY + tabH, secondY + secondH)
                         || nameY < searchY + searchH || descriptionY < nameY + nameH
                         || installY < descriptionY + descriptionH || installY + installH >= footerY
-                        || descriptionH < MeasureAccessibleWrappedText(row.Description, entry.Description, descriptionW - BookS(4))
+                        || descriptionH < MeasureAccessibleWrappedText(row.Description, row.Description.Text, descriptionW - BookS(4))
+                        || !row.Details.Visible || row.Details.Text != "Show more"
+                        || !InStr(row.Description.Text (row.Tail.Visible ? row.Tail.Text : ""), "...") || row.ImportData.Visible
                         || !IsObject(row.Entry) || row.Entry.Id != entry.Id
                         || row.Action.Text != "Install" || !row.Action.Visible
                         || page.InstalledExtensionSearch.Visible
                         throw Error("Official extension catalog controls overlapped or clipped.")
                 }
+                ; The subtle link expands the same row; short descriptions have no disclosure.
+                if mode = "Normal"
+                {
+                    ToggleOfficialCatalogDescription(1)
+                    if row.Details.Text != "Show less" || InStr(row.Description.Text (row.Tail.Visible ? row.Tail.Text : ""), "...")
+                        throw Error("Catalog description did not expand.")
+                    ToggleOfficialCatalogDescription(1)
+                    if row.Details.Text != "Show more" || !InStr(row.Description.Text (row.Tail.Visible ? row.Tail.Text : ""), "...")
+                        throw Error("Catalog description did not collapse.")
+                }
+                if OfficialCatalogDescriptionText("Short description.", false).Link != ""
+                    throw Error("Short catalog description gained a disclosure link.")
                 ; Only a launcher-owned official identity can be uninstalled from Browse.
                 manual := {Name: entry.Name, Folder: "manual", ProcessHandle: 0}
                 MacroItems := [manual]
                 RefreshOfficialCatalogView()
                 if row.Action.Text != "Install"
                     throw Error("Manual name match changed catalog install action.")
-                official := {Name: "Renamed", Folder: "official", ProcessHandle: 0, Official: {Id: entry.Id}}
+                official := {Name: "Renamed", Folder: root "\official", ProcessHandle: 0, Official: {Id: entry.Id}}
                 MacroItems.Push(official)
                 RefreshOfficialCatalogView()
                 if row.Action.Text != "Uninstall" || !row.Action.Enabled
-                    || OfficialCatalogRowAction(entry).Item != official
-                    throw Error("Official registration did not select its exact uninstall target.")
+                    || OfficialCatalogRowAction(entry).Item != official || !row.ImportData.Visible || !row.ImportData.Enabled
+                    throw Error("Official registration did not select its exact uninstall and data import targets.")
+                row.Action.GetPos(&unX, &unY, &unW, &unH)
+                row.ImportData.GetPos(&imX, &imY, &imW, &imH)
+                page.BookCloseButton.GetPos(, &footerY)
+                if (imY = unY && imX < unX + unW) || (imY != unY && imY < unY + unH)
+                    || imY + imH >= footerY || imX + imW > BookS(880)
+                    throw Error("Existing-data action overlaps the uninstall row or footer.")
                 official.Launching := true
                 RefreshOfficialCatalogView()
-                if row.Action.Enabled
-                    throw Error("Catalog uninstall allowed launching extension.")
+                if row.Action.Enabled || row.ImportData.Enabled
+                    throw Error("Catalog uninstall or import allowed launching extension.")
                 official.Launching := false
                 MacroItems.Push({Name: "Duplicate", Folder: "duplicate", ProcessHandle: 0, Official: {Id: entry.Id}})
                 RefreshOfficialCatalogView()
-                if row.Action.Enabled
-                    throw Error("Catalog uninstall allowed ambiguous official registration.")
+                if row.Action.Enabled || row.ImportData.Visible
+                    throw Error("Catalog uninstall or import allowed ambiguous official registration.")
                 MacroItems := []
                 OfficialExtensionCatalog.Entries := [entry]
                 Loop 5
@@ -9059,8 +9095,8 @@ CheckOfficialCatalogBookLayout()
                 page.CatalogView.Search.Value := "missing"
                 OfficialCatalogSearchChanged()
                 for row in view.Rows
-                    if IsObject(row.Entry) || row.Action.Visible
-                        throw Error("Catalog filtering left a stale install target.")
+                    if IsObject(row.Entry) || row.Action.Visible || row.Tail.Visible || row.Details.Visible || row.ImportData.Visible
+                        throw Error("Catalog filtering left a stale row target.")
                 if page.CatalogView.Feedback.Text != "No extensions found."
                     || !page.CatalogView.Feedback.Visible
                     || MeasureAccessibleSingleLineText(page.CatalogView.Feedback, "No extensions found.").Height
@@ -9115,6 +9151,8 @@ CheckOfficialCatalogBookLayout()
         MacroImport := savedImport, OfficialExtensionCatalog := savedState, LaunchSettingsHeading := savedEditor
         AccessibilityTextSize := savedMode, LauncherGui := savedOwner, Profiles := savedProfiles
         ButtonPaint.BookExtended := savedImage
+        MacroRoot := savedRoot
+        try DeleteLauncherStagingTree(root)
     }
 }
 
@@ -9684,6 +9722,43 @@ CheckExtensionEnvironmentFixture()
         if !ExtensionCopyLegacyData(third, data, firstData, ["settings.ini"])
             || FileRead(data "\settings.ini", "UTF-8") != "one"
             || ExtensionCopyLegacyData(third, data, firstData, ["settings.ini"])
+            return false
+        ; Declared compatibility is independent of the displayed name.
+        for folder in [first, third]
+            FileAppend("[Macro]" Chr(10) "DataProtocol=1" Chr(10) "[Data]" Chr(10) "Family=fixture" Chr(10) "Files=settings.ini",
+                folder "\macro.ini", "UTF-8-RAW")
+        spec := ExtensionDataTransferSpec(third)
+        sourceItem := {Folder: first, Name: "Other name", Kind: "Macro", Entry: "sample.ahk", ProcessHandle: 0}
+        targetItem := {Folder: third, Name: "Fixture", Kind: "Macro", ProcessHandle: 0}
+        MacroItems := [sourceItem, targetItem]
+        candidates := ExtensionTransferSources(targetItem, spec)
+        if candidates.Length != 1 || candidates[1].Item != sourceItem || candidates[1].Root != firstData
+            return false
+        IniWrite("different", first "\macro.ini", "Data", "Family")
+        if ExtensionTransferSources(targetItem, spec).Length
+            return false
+        IniWrite("fixture", first "\macro.ini", "Data", "Family")
+        sourceItem.Launching := true
+        if ExtensionTransferWritersStopped(targetItem)
+            return false
+        sourceItem.Launching := false
+        ; Explicit re-import retains unrelated data and the original destination.
+        FileAppend("previous", data "\settings.ini", "UTF-8-RAW")
+        FileAppend("keep", data "\unlisted.txt", "UTF-8-RAW")
+        expected := ExtensionTransferFileHashes(firstData, ["settings.ini"])
+        backup := CopyCompatibleExtensionData(third, firstData, ["settings.ini"], expected)
+        if !IsPlainLauncherFolder(backup) || FileRead(backup "\settings.ini", "UTF-8") != "oneprevious"
+            || FileRead(data "\settings.ini", "UTF-8") != "one"
+            || FileRead(data "\unlisted.txt", "UTF-8") != "keep"
+            || FileRead(firstData "\settings.ini", "UTF-8") != "one"
+            return false
+        ; Simulate interruption after moving the original out of the way.
+        stage := third "\.tes3np-data-import-" NewLauncherFileId()
+        DirCreate(stage "\replacement")
+        FileAppend("tes3np-data-import-v1", stage "\pending", "UTF-8-RAW")
+        DirMove(data, stage "\backup")
+        if !ExtensionDataImportPending(third) || !RecoverExtensionDataImports(third)
+            || ExtensionDataImportPending(third) || FileRead(data "\unlisted.txt", "UTF-8") != "keep"
             return false
         RemoveOwnedExtensionPackage(third)
         return !DirExist(third) && FileRead(firstData "\settings.ini", "UTF-8") = "one"
