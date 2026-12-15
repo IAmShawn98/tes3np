@@ -2,20 +2,15 @@
 global OfficialExtensionCatalog := {Entries: [], Loaded: false, Error: "", Job: 0,
     LastAttempt: 0, Open: false, Queue: [], RecoveryPending: false, BlockedFolders: Map()}
 
-OfficialVersionValid(value)
+OfficialRevisionValid(value)
 {
-    return RegExMatch(value, "\A(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}\z")
+    return RegExMatch(value, "\A[1-9][0-9]{0,9}\z") && Integer(value) <= 2147483647
 }
 
-OfficialVersionNewer(current, offered)
+OfficialRevisionNewer(current, offered)
 {
-    if !OfficialVersionValid(current) || !OfficialVersionValid(offered)
-        return false
-    a := StrSplit(current, "."), b := StrSplit(offered, ".")
-    Loop 3
-        if Integer(a[A_Index]) != Integer(b[A_Index])
-            return Integer(b[A_Index]) > Integer(a[A_Index])
-    return false
+    return OfficialRevisionValid(current) && OfficialRevisionValid(offered)
+        && Integer(offered) > Integer(current)
 }
 
 OfficialExtensionCompatible(entry)
@@ -81,6 +76,8 @@ ReadOfficialExtensionIndex(path)
 {
     if !FileExist(path) || InStr(FileExist(path), "L") || FileGetSize(path) > 4194304
         throw Error("Missing catalog.")
+    if IniRead(path, "Catalog", "Schema", "") != "2"
+        throw Error("Unsupported catalog schema.")
     count := IniRead(path, "Catalog", "Count", "")
     if !RegExMatch(count, "\A(0|[1-9][0-9]{0,2})\z") || Integer(count) > 200
         throw Error("Invalid catalog count.")
@@ -89,25 +86,25 @@ ReadOfficialExtensionIndex(path)
     {
         section := "Extension" A_Index
         id := IniRead(path, section, "id", "")
-        version := IniRead(path, section, "version", "")
+        revision := IniRead(path, section, "revision", "")
         name := IniRead(path, section, "name", "")
         description := IniRead(path, section, "description", "")
         minimum := IniRead(path, section, "minimumLauncher", "")
         sha := IniRead(path, section, "sha256", "")
         bytes := IniRead(path, section, "bytes", "")
         relative := IniRead(path, section, "path", "")
-        if !OfficialExtensionIdValid(id) || seen.Has(id) || !OfficialVersionValid(version)
+        if !OfficialExtensionIdValid(id) || seen.Has(id) || !OfficialRevisionValid(revision)
             || !NativeMacroPanelText(name, 100) || name = ""
             || !NativeMacroPanelText(description, 280) || description = ""
             || IniRead(path, section, "type", "") != "Macro"
             || IniRead(path, section, "protocol", "") != "1"
             || !RegExMatch(sha, "\A[0-9a-f]{64}\z")
             || !RegExMatch(bytes, "\A[1-9][0-9]{0,7}\z") || Integer(bytes) > 26214400
-            || relative != "packages/" id "/" version "/" id ".zip"
+            || relative != "packages/" id "/" revision "/" id ".zip"
             throw Error("Invalid catalog entry.")
         ParseTes3npVersion(minimum)
         files := ReadOfficialFileInventory(path, section "File", IniRead(path, section, "FileCount", ""))
-        entries.Push({Id: id, Name: name, Description: description, Version: version,
+        entries.Push({Id: id, Name: name, Description: description, Revision: Integer(revision),
             MinimumLauncher: minimum, Sha256: sha, Bytes: Integer(bytes), Files: files})
         seen[id] := true
     }
@@ -122,17 +119,17 @@ ReadOfficialPackageIdentity(folder)
         if !IsPlainLauncherFolder(folder) || !FileExist(metadata)
             || InStr(FileExist(metadata), "L") || FileGetSize(metadata) > 262144
             return 0
-        if IniRead(metadata, "Official", "Origin", "") != "CatalogV1"
+        if IniRead(metadata, "Official", "Origin", "") != "CatalogV2"
             || IniRead(metadata, "Macro", "Kind", "Macro") != "Macro"
             return 0
         id := IniRead(metadata, "Official", "Id", "")
-        version := IniRead(metadata, "Official", "Version", "")
+        revision := IniRead(metadata, "Official", "Revision", "")
         sha := IniRead(metadata, "Official", "Sha256", "")
-        if !OfficialExtensionIdValid(id) || !OfficialVersionValid(version)
+        if !OfficialExtensionIdValid(id) || !OfficialRevisionValid(revision)
             || !RegExMatch(sha, "\A[0-9a-f]{64}\z")
             return 0
         files := ReadOfficialFileInventory(metadata, "OfficialFile", IniRead(metadata, "Official", "FileCount", ""))
-        return {Id: id, Version: version, Sha256: sha, Files: files}
+        return {Id: id, Revision: Integer(revision), Sha256: sha, Files: files}
     }
     catch
         return 0
@@ -191,7 +188,7 @@ HasOfficialExtensionUpdates()
         {
             entry := FindOfficialCatalogEntry(item.Official.Id)
             if IsObject(entry) && OfficialExtensionCompatible(entry)
-                && OfficialVersionNewer(item.Official.Version, entry.Version)
+                && OfficialRevisionNewer(item.Official.Revision, entry.Revision)
                 && IsObject(FindOfficialExtension(entry.Id))
                 return true
         }
@@ -211,7 +208,7 @@ StartOfficialCatalogWorker(mode, entry := 0, item := 0)
         powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
         command := '"' powershell '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' helper '" -Mode ' mode ' -Destination "' folder '"'
         if IsObject(entry)
-            command .= ' -Id "' entry.Id '" -Version "' entry.Version '" -Sha256 "' entry.Sha256 '"'
+            command .= ' -Id "' entry.Id '" -Revision "' entry.Revision '" -Sha256 "' entry.Sha256 '"'
         Run(command, , "Hide", &pid)
         handle := DllCall("OpenProcess", "UInt", 0x100001, "Int", 0, "UInt", pid, "Ptr")
         return {PID: pid, ProcessHandle: handle, Folder: folder, Started: A_TickCount,
@@ -745,7 +742,7 @@ StartOfficialPackageImport(entry, target := 0)
         if !IsObject(found) || found != target || MacroProcessRunning(target)
             || (target.HasOwnProp("Launching") && target.Launching)
             || IsObject(MacroNameEdit.EditingItem)
-            || !OfficialVersionNewer(target.Official.Version, entry.Version)
+            || !OfficialRevisionNewer(target.Official.Revision, entry.Revision)
             || !OfficialPackageMatches(target.Folder, target.Official)
             return false
     }
@@ -780,7 +777,7 @@ QueueOfficialExtensionUpdates()
         {
             entry := FindOfficialCatalogEntry(item.Official.Id)
             if IsObject(entry) && OfficialExtensionCompatible(entry)
-                && OfficialVersionNewer(item.Official.Version, entry.Version)
+                && OfficialRevisionNewer(item.Official.Revision, entry.Revision)
                 state.Queue.Push({Entry: entry, Target: item})
         }
     ContinueOfficialExtensionUpdates()
@@ -809,9 +806,9 @@ WriteOfficialPackageRegistration(folder, entry, name, script, reviewStatus := ""
     IniWrite(entry.Description, path, "Macro", "Description")
     IniWrite(script, path, "Macro", "Entry")
     IniWrite("Macro", path, "Macro", "Kind")
-    IniWrite("CatalogV1", path, "Official", "Origin")
+    IniWrite("CatalogV2", path, "Official", "Origin")
     IniWrite(entry.Id, path, "Official", "Id")
-    IniWrite(entry.Version, path, "Official", "Version")
+    IniWrite(entry.Revision, path, "Official", "Revision")
     IniWrite(entry.Sha256, path, "Official", "Sha256")
     IniWrite(entry.Files.Length, path, "Official", "FileCount")
     for index, file in entry.Files
@@ -823,7 +820,7 @@ WriteOfficialPackageRegistration(folder, entry, name, script, reviewStatus := ""
     }
     identity := ReadOfficialPackageIdentity(folder)
     snapshot := MacroSourceSnapshot(folder)
-    if !IsObject(identity) || identity.Id != entry.Id || identity.Version != entry.Version
+    if !IsObject(identity) || identity.Id != entry.Id || identity.Revision != entry.Revision
         || identity.Sha256 != entry.Sha256 || !OfficialPackageMatches(folder, identity)
         || !IsObject(snapshot) || !SaveMacroSourceSnapshot(folder, snapshot)
         throw Error("Could not register verified extension.")
@@ -937,11 +934,13 @@ RecoverOfficialExtensionStage(stage)
             return false
         leaf := IniRead(journal, "Update", "Target", "")
         id := IniRead(journal, "Update", "Id", "")
-        oldVersion := IniRead(journal, "Update", "OldVersion", "")
-        newVersion := IniRead(journal, "Update", "NewVersion", "")
+        oldRevision := IniRead(journal, "Update", "OldRevision", "")
+        newRevision := IniRead(journal, "Update", "NewRevision", "")
+        oldSha := IniRead(journal, "Update", "OldSha", "")
         newSha := IniRead(journal, "Update", "NewSha", "")
-        if !OfficialExtensionIdValid(id) || !OfficialVersionValid(oldVersion)
-            || !OfficialVersionNewer(oldVersion, newVersion)
+        if !OfficialExtensionIdValid(id) || !OfficialRevisionValid(oldRevision)
+            || !OfficialRevisionNewer(oldRevision, newRevision)
+            || !RegExMatch(oldSha, "\A[0-9a-f]{64}\z")
             || !RegExMatch(newSha, "\A[0-9a-f]{64}\z")
             || !RegExMatch(leaf, "\Apackage-\d{14}-(\d+|[0-9a-f]{32})\z")
             return false
@@ -949,7 +948,7 @@ RecoverOfficialExtensionStage(stage)
         committed := IniRead(journal, "Update", "Committed", "") = "1"
         old := ReadOfficialPackageIdentity(backup)
         if DirExist(backup) && (!IsPlainLauncherFolder(backup)
-            || (!committed && (!IsObject(old) || old.Id != id || old.Version != oldVersion
+            || (!committed && (!IsObject(old) || old.Id != id || old.Revision != oldRevision || old.Sha256 != oldSha
             || !OfficialPackageMatches(backup, old))))
             return false
         if !FileExist(target) && !DirExist(target)
@@ -965,7 +964,7 @@ RecoverOfficialExtensionStage(stage)
                 return false
             if DirExist(backup)
             {
-                if active.Version != newVersion || active.Sha256 != newSha
+                if active.Revision != newRevision || active.Sha256 != newSha
                     return false
                 if !committed
                 {
@@ -978,7 +977,8 @@ RecoverOfficialExtensionStage(stage)
                         return false
                 }
             }
-            else if active.Version != oldVersion && (active.Version != newVersion || active.Sha256 != newSha)
+            else if (active.Revision != oldRevision || active.Sha256 != oldSha)
+                && (active.Revision != newRevision || active.Sha256 != newSha)
                 return false
         }
         ; Remove backup only after verifying the live target or restoring it.
@@ -1053,7 +1053,7 @@ CommitOfficialExtensionUpdate(pending, entry, script, reviewStatus := "")
     target := pending.OfficialTarget
     if !IsObject(target) || MacroProcessRunning(target) || (target.HasOwnProp("Launching") && target.Launching)
         || FindOfficialExtension(entry.Id) != target
-        || !OfficialVersionNewer(target.Official.Version, entry.Version)
+        || !OfficialRevisionNewer(target.Official.Revision, entry.Revision)
         || !OfficialPackageMatches(target.Folder, target.Official)
         throw Error("Installed extension changed or is running.")
     leaf := OfficialUpdateTargetLeaf(target.Folder)
@@ -1076,10 +1076,14 @@ CommitOfficialExtensionUpdate(pending, entry, script, reviewStatus := "")
             throw Error("Installed extension changed before update.")
         IniWrite(leaf, journal, "Update", "Target")
         IniWrite(entry.Id, journal, "Update", "Id")
-        IniWrite(target.Official.Version, journal, "Update", "OldVersion")
-        IniWrite(entry.Version, journal, "Update", "NewVersion")
+        IniWrite(target.Official.Revision, journal, "Update", "OldRevision")
+        IniWrite(entry.Revision, journal, "Update", "NewRevision")
+        IniWrite(target.Official.Sha256, journal, "Update", "OldSha")
         IniWrite(entry.Sha256, journal, "Update", "NewSha")
-        if IniRead(journal, "Update", "NewSha", "") != entry.Sha256
+        if IniRead(journal, "Update", "OldRevision", "") != target.Official.Revision
+            || IniRead(journal, "Update", "NewRevision", "") != entry.Revision
+            || IniRead(journal, "Update", "OldSha", "") != target.Official.Sha256
+            || IniRead(journal, "Update", "NewSha", "") != entry.Sha256
             throw Error("Could not prepare update recovery.")
         DirMove(target.Folder, pending.Folder "\backup")
         DirMove(replacement, target.Folder)
@@ -1089,7 +1093,7 @@ CommitOfficialExtensionUpdate(pending, entry, script, reviewStatus := "")
             throw Error("Extension update needs recovery; backup retained.")
         }
         active := ReadOfficialPackageIdentity(target.Folder)
-        if !IsObject(active) || active.Id != entry.Id || active.Version != entry.Version || active.Sha256 != entry.Sha256
+        if !IsObject(active) || active.Id != entry.Id || active.Revision != entry.Revision || active.Sha256 != entry.Sha256
             throw Error("Updated extension registration is unavailable.")
         target.Official := active
         target.Entry := script, target.Description := entry.Description, target.SourceChanged := false
@@ -1116,7 +1120,7 @@ FinishOfficialPackageImport(pending)
         throw Error("Invalid downloaded extension metadata.")
     entry := entries[1]
     package := pending.Folder "\package"
-    if entry.Id != expected.Id || entry.Version != expected.Version || entry.Sha256 != expected.Sha256
+    if entry.Id != expected.Id || entry.Revision != expected.Revision || entry.Sha256 != expected.Sha256
         || !OfficialExtensionCompatible(entry) || !OfficialPackageMatches(package, entry)
         throw Error("Downloaded extension failed verification.")
     manifest := package "\macro.ini"

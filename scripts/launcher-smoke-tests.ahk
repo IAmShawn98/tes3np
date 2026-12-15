@@ -8773,8 +8773,10 @@ CheckOfficialExtensionCatalogContracts()
     savedItems := MacroItems, savedRoot := MacroRoot, savedState := OfficialExtensionCatalog
     try
     {
-        if !OfficialVersionNewer("1.9.9", "1.10.0") || OfficialVersionNewer("1.0.0", "1.0.0")
-            || OfficialVersionNewer("2.0.0", "1.9.9") || OfficialVersionNewer("1.0.0", "01.0.1")
+        if !OfficialRevisionNewer(9, 10) || OfficialRevisionNewer(1, 1)
+            || OfficialRevisionNewer(2, 1) || OfficialRevisionNewer(1, "01")
+            || OfficialRevisionValid(0) || OfficialRevisionValid(-1) || OfficialRevisionValid("1.5")
+            || OfficialRevisionValid(2147483648) || !OfficialRevisionValid(2147483647)
             || OfficialExtensionIdValid("../example") || OfficialExtensionFileValid(".tes3np-package.ini")
             || OfficialExtensionFileValid("settings.ini") || OfficialExtensionFileValid("CON.txt")
             return false
@@ -8795,10 +8797,12 @@ CheckOfficialExtensionCatalogContracts()
         for name in ["example.ahk", "macro.ini"]
             files.Push({Path: name, Bytes: FileGetSize(target "\" name), Sha256: SHA256File(target "\" name)})
         entry := {Id: "example", Name: "Example Trainer", Description: "Custom training actions.",
-            Version: "1.0.0", MinimumLauncher: "0.1.22-alpha", Sha256: Format("{:064x}", 1), Files: files}
-        newer := entry.Clone(), newer.Version := "1.0.1", newer.Sha256 := Format("{:064x}", 2)
+            Revision: 1, MinimumLauncher: "0.1.22-alpha", Sha256: Format("{:064x}", 1), Files: files}
+        newer := entry.Clone(), newer.Revision := 2, newer.Sha256 := Format("{:064x}", 2)
         IniWrite("Example Trainer", manual "\.tes3np-package.ini", "Macro", "Name")
         IniWrite("example", manual "\macro.ini", "Official", "Id")
+        IniWrite("99", manual "\macro.ini", "Official", "Revision")
+        IniWrite("developer-label", manual "\macro.ini", "Macro", "Version")
         if IsObject(ReadOfficialPackageIdentity(manual))
             return false
         WriteOfficialPackageRegistration(target, entry, "Renamed Trainer", "example.ahk")
@@ -8817,6 +8821,15 @@ CheckOfficialExtensionCatalogContracts()
         if FindOfficialExtension("example") != -1 || HasOfficialExtensionUpdates()
             return false
         MacroItems.Pop()
+        ; A repeated or older revision never becomes an available update.
+        OfficialExtensionCatalog.Entries := [entry]
+        if HasOfficialExtensionUpdates()
+            return false
+        older := entry.Clone(), older.Revision := 1, older.Sha256 := Format("{:064x}", 3)
+        OfficialExtensionCatalog.Entries := [older]
+        if HasOfficialExtensionUpdates()
+            return false
+        OfficialExtensionCatalog.Entries := [newer]
         ; Prepare a complete replacement while the old folder stays intact.
         stage := root "\import-20261210000000-" NewLauncherFileId()
         replacement := stage "\package"
@@ -8837,10 +8850,15 @@ CheckOfficialExtensionCatalogContracts()
         journal := stage "\.tes3np-update-journal.ini"
         IniWrite(leaf, journal, "Update", "Target")
         IniWrite(entry.Id, journal, "Update", "Id")
-        IniWrite(entry.Version, journal, "Update", "OldVersion")
-        IniWrite(newer.Version, journal, "Update", "NewVersion")
+        IniWrite(entry.Revision, journal, "Update", "OldRevision")
+        IniWrite(newer.Revision, journal, "Update", "NewRevision")
+        IniWrite(entry.Sha256, journal, "Update", "OldSha")
         IniWrite(newer.Sha256, journal, "Update", "NewSha")
         DirMove(target, stage "\backup")
+        IniWrite(Format("{:064x}", 9), journal, "Update", "OldSha")
+        if RecoverOfficialExtensionStage(stage) || !DirExist(stage "\backup") || DirExist(target)
+            return false
+        IniWrite(entry.Sha256, journal, "Update", "OldSha")
         if !RecoverOfficialExtensionStage(stage) || DirExist(stage)
             || !OfficialPackageMatches(target, identity) || FileRead(target "\settings.ini") != "saved"
             return false
@@ -8856,8 +8874,9 @@ CheckOfficialExtensionCatalogContracts()
         journal := stage "\.tes3np-update-journal.ini"
         IniWrite(leaf, journal, "Update", "Target")
         IniWrite(entry.Id, journal, "Update", "Id")
-        IniWrite(entry.Version, journal, "Update", "OldVersion")
-        IniWrite(newer.Version, journal, "Update", "NewVersion")
+        IniWrite(entry.Revision, journal, "Update", "OldRevision")
+        IniWrite(newer.Revision, journal, "Update", "NewRevision")
+        IniWrite(entry.Sha256, journal, "Update", "OldSha")
         IniWrite(newer.Sha256, journal, "Update", "NewSha")
         DirMove(target, stage "\backup")
         DirMove(replacement, target)
@@ -8871,7 +8890,7 @@ CheckOfficialExtensionCatalogContracts()
             || !OfficialPackageMatches(target, newer) || FileRead(target "\data\saved.txt") != "trainer"
             return false
         final := ReadOfficialPackageIdentity(target)
-        return IsObject(final) && final.Version = newer.Version
+        return IsObject(final) && final.Revision = newer.Revision
             && IniRead(target "\.tes3np-package.ini", "Macro", "Name", "") = "Renamed Trainer"
     }
     catch
@@ -8921,7 +8940,7 @@ CheckOfficialCatalogBookLayout()
                 page.BookCloseButton := AddStyledButton(page, 795, 575, 90, 30, "Close", (*) => 0)
                 BuildOfficialCatalogControls(page)
                 entry := {Id: "example", Name: "Example Trainer", Description: "Create and run custom training routines with configurable actions, hotkeys, and timing, alongside automatic crash recovery and an in-game activity overlay.",
-                    Version: "1.0.0", MinimumLauncher: "0.1.22-alpha"}
+                    Revision: 1, MinimumLauncher: "0.1.22-alpha"}
                 OfficialExtensionCatalog := {Entries: [entry], Loaded: true, Error: "", Job: 0,
                     LastAttempt: 0, Open: false, Queue: [], RecoveryPending: false, BlockedFolders: Map()}
                 page.ExtensionBrowseActive := true
@@ -8981,7 +9000,7 @@ CheckOfficialCatalogBookLayout()
                 OfficialExtensionCatalog.Entries := [entry]
                 Loop 5
                     OfficialExtensionCatalog.Entries.Push({Id: "extra-" A_Index, Name: "Extra " A_Index,
-                        Description: "Example extension.", Version: "1.0.0", MinimumLauncher: "0.1.22-alpha"})
+                        Description: "Example extension.", Revision: 1, MinimumLauncher: "0.1.22-alpha"})
                 RefreshOfficialCatalogView()
                 if view.Slots < 1 || view.Slots > view.Rows.Length || !view.Next.Visible
                     throw Error("Catalog reusable rows did not paginate.")

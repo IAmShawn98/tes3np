@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory=$true)][ValidateSet('Catalog','Download','Validate','ValidateDownload')][string]$Mode,
     [Parameter(Mandatory=$true)][string]$Destination,
-    [string]$Id, [string]$Version, [string]$Sha256, [string]$Fixture, [string]$FixtureArchive
+    [string]$Id, [string]$Revision, [string]$Sha256, [string]$Fixture, [string]$FixtureArchive
 )
 $ErrorActionPreference = 'Stop'
 $base = 'https://raw.githubusercontent.com/IAmShawn98/tes3np/extension-feed/'
@@ -14,7 +14,7 @@ function Assert-PlainDirectory([string]$Path) {
     if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid staging directory.' }
 }
 function Read-BoundedUrl([string]$Relative, [long]$Limit, [string]$Output) {
-    # Relative paths are constructed from validated ID/version, never an arbitrary URL.
+    # Relative paths are constructed from validated ID/revision, never an arbitrary URL.
     $request = [Net.HttpWebRequest]::Create($base + $Relative)
     $request.AllowAutoRedirect = $false
     $request.Timeout = 15000
@@ -54,7 +54,9 @@ function Read-ExtensionIndex([string]$Path) {
     if ((Get-Item -LiteralPath $Path).Length -gt $maxCatalog) { throw 'Catalog exceeds size limit.' }
     $json = $utf8.GetString([IO.File]::ReadAllBytes($Path)).TrimStart([char]0xFEFF) | ConvertFrom-Json
     if ($json -isnot [pscustomobject] -or $json.extensions -isnot [array] -or $json.extensions.Count -gt 200) { throw 'Unsupported catalog.' }
-    Assert-Number $json.schema 1 1
+    # The original empty feed is accepted until its first revision-based publication.
+    Assert-Number $json.schema 1 2
+    if ($json.schema -eq 1 -and $json.extensions.Count -ne 0) { throw 'Unsupported catalog.' }
     $ids = @{}
     foreach ($entry in $json.extensions) {
         if ($entry -isnot [pscustomobject]) { throw 'Invalid catalog entry.' }
@@ -62,15 +64,14 @@ function Read-ExtensionIndex([string]$Path) {
         Assert-Text $entry.name 100
         Assert-Text $entry.description 280
         Assert-Text $entry.type 24
-        Assert-Text $entry.version 24
+        Assert-Number $entry.revision 1 2147483647
         Assert-Text $entry.minimumLauncher 48
         Assert-Text $entry.sha256 64
         Assert-Text $entry.path 180
         if ($entry.id -cnotmatch '^[a-z][a-z0-9-]{0,47}$' -or $ids.ContainsKey($entry.id) -or
-            $entry.version -cnotmatch '^(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}$' -or
             $entry.minimumLauncher -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-(alpha|beta|live)(\.[1-9][0-9]{0,8})?|\.[1-9][0-9]{0,8})?$' -or
             $entry.sha256 -cnotmatch '^[0-9a-f]{64}$' -or $entry.type -cne 'Macro' -or
-            $entry.path -cne ('packages/{0}/{1}/{0}.zip' -f $entry.id,$entry.version)) { throw 'Invalid catalog identity or path.' }
+            $entry.path -cne ('packages/{0}/{1}/{0}.zip' -f $entry.id,$entry.revision)) { throw 'Invalid catalog identity or path.' }
         Assert-Number $entry.protocol 1 1
         Assert-Number $entry.bytes 1 $maxZip
         if ($entry.files -isnot [array] -or $entry.files.Count -lt 1 -or $entry.files.Count -gt 500) { throw 'Invalid file inventory.' }
@@ -97,12 +98,13 @@ function Read-ExtensionIndex([string]$Path) {
 function Write-CatalogIni($Entries, [string]$Path) {
     $lines = [Collections.Generic.List[string]]::new()
     $lines.Add('[Catalog]')
+    $lines.Add('Schema=2')
     $lines.Add('Count=' + $Entries.Count)
     for ($i=0; $i -lt $Entries.Count; $i++) {
         $e = $Entries[$i]
         $section = 'Extension' + ($i+1)
         $lines.Add('[' + $section + ']')
-        foreach ($key in @('id','name','description','type','version','minimumLauncher','protocol','bytes','sha256','path')) {
+        foreach ($key in @('id','name','description','type','revision','minimumLauncher','protocol','bytes','sha256','path')) {
             $lines.Add($key + '=' + $e.$key)
         }
         $lines.Add('FileCount=' + $e.files.Count)
@@ -132,7 +134,8 @@ try {
         $entries = Read-ExtensionIndex $index
     }
     if ($Mode -eq 'Download' -or $Mode -eq 'ValidateDownload') {
-        $entry = @($entries | Where-Object { $_.id -ceq $Id -and $_.version -ceq $Version -and $_.sha256 -ceq $Sha256 })
+        if ($Revision -cnotmatch '^[1-9][0-9]{0,9}$' -or [long]$Revision -gt 2147483647) { throw 'Invalid revision.' }
+        $entry = @($entries | Where-Object { $_.id -ceq $Id -and [string]$_.revision -ceq $Revision -and $_.sha256 -ceq $Sha256 })
         if ($entry.Count -ne 1) { throw 'Catalog changed; refresh before installing.' }
         $entry = $entry[0]
         $archive = Join-Path $root 'payload.zip'

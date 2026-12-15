@@ -10,7 +10,7 @@ function New-Stage {
     [void](New-Item -ItemType Directory -Path $path)
     return $path
 }
-function Write-Index($Entries, [string]$Path, [int]$Schema = 1) {
+function Write-Index($Entries, [string]$Path, [int]$Schema = 2) {
     $data = @{schema=$Schema; extensions=@($Entries)}
     [IO.File]::WriteAllText($Path, (ConvertTo-Json -InputObject $data -Depth 8), [Text.Encoding]::UTF8)
 }
@@ -23,7 +23,7 @@ function Invoke-Fixture([string]$Label, [string]$Index, [bool]$Accept, [string]$
         '-Destination',$stage,'-Fixture',$Index)
     if ($Archive) {
         $arguments += @('-Mode','ValidateDownload','-FixtureArchive',$Archive,'-Id',$Entry.id,
-            '-Version',$Entry.version,'-Sha256',$Entry.sha256)
+            '-Revision',$Entry.revision,'-Sha256',$Entry.sha256)
     } else {
         $arguments += @('-Mode','Validate')
     }
@@ -53,8 +53,8 @@ try {
         @{path=$_.Name; bytes=$_.Length; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
     })
     $entry = @{
-        id='example'; name='Example'; description='A fixture extension.'; type='Macro'; version='1.0.0'
-        minimumLauncher='0.1.22-alpha'; protocol=1; path='packages/example/1.0.0/example.zip'
+        id='example'; name='Example'; description='A fixture extension.'; type='Macro'; revision=1
+        minimumLauncher='0.1.22-alpha'; protocol=1; path='packages/example/1/example.zip'
         bytes=(Get-Item -LiteralPath $archive).Length
         sha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
         files=$files
@@ -65,12 +65,30 @@ try {
     Write-Index @($entry) $index
     Invoke-Fixture 'Valid catalog' $index $true
     Invoke-Fixture 'Verified package extraction' $index $true $archive $entry
-    Write-Index @($entry) $index 2
+    Write-Index @() $index 1
+    Invoke-Fixture 'Original empty catalog accepted' $index $true
+    Write-Index @($entry) $index 1
+    Invoke-Fixture 'Nonempty obsolete schema rejected' $index $false
+    Write-Index @($entry) $index 3
     Invoke-Fixture 'Unknown schema rejected' $index $false
+    $labeled = Copy-Entry $entry
+    $labeled | Add-Member -NotePropertyName version -NotePropertyValue 'My own release label'
+    Write-Index @($labeled) $index
+    Invoke-Fixture 'Developer version label does not gate install' $index $true $archive $labeled
+    $labeled.version = 'older label'
+    $labeled.revision = 2
+    $labeled.path = 'packages/example/2/example.zip'
+    Write-Index @($labeled) $index
+    Invoke-Fixture 'Revision independent of developer label' $index $true $archive $labeled
+    $missing = Copy-Entry $entry
+    $missing.PSObject.Properties.Remove('revision')
+    Write-Index @($missing) $index
+    Invoke-Fixture 'Missing internal revision rejected' $index $false
     Write-Index @($entry,$entry) $index
     Invoke-Fixture 'Duplicate official ID rejected' $index $false
     foreach ($case in @(
-        @{key='id'; value='../example'}, @{key='version'; value='01.0.0'},
+        @{key='id'; value='../example'}, @{key='revision'; value='01'}, @{key='revision'; value=0},
+        @{key='revision'; value=-1}, @{key='revision'; value=2147483648}, @{key='revision'; value=1.5},
         @{key='path'; value='https://example.invalid/evil.zip'},
         @{key='sha256'; value='bad'}, @{key='bytes'; value=26214401},
         @{key='minimumLauncher'; value='invalid'}, @{key='protocol'; value=2}
@@ -108,7 +126,7 @@ try {
     Invoke-Fixture 'Unexpected extra archive entry rejected' $index $false $archive $bad
     Write-Index @($entry) $index
     $bad = Copy-Entry $entry
-    $bad.version = '1.0.1'
+    $bad.revision = 2
     Invoke-Fixture 'Changed catalog selection rejected' $index $false $archive $bad
     foreach ($reserved in @('.tes3np-package.ini','.tes3np-update-journal.ini')) {
         $forged = New-Stage
