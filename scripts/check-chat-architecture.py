@@ -3736,12 +3736,20 @@ expect(
     and 'testState.AmendmentSeen := true' in launcher_smoke_tests
     and 'state.Started > 15000' in launcher_smoke_tests
 )
-extension_final_fixture = section_between(launcher_smoke_tests, "\nQueueExtensionReviewFixtureFinalAction(", "\nCheckThemedReleaseIsolation(")
+extension_final_queue = section_between(launcher_smoke_tests, "\nQueueExtensionReviewFixtureFinalAction(", "\nPollExtensionReviewFixtureFinalAction(")
+extension_final_poll = section_between(launcher_smoke_tests, "\nPollExtensionReviewFixtureFinalAction(", "\nCheckThemedReleaseIsolation(")
 expect(
     "Native review final input acknowledges capture across timer ticks and preserves the real returned modal",
-    in_order(extension_final_fixture, 'if PressedButton || DllCall("GetCapture", "Ptr")', '"UInt", 0x0201',
-             'PollExtensionReviewFixtureFinalAction(state)', 'if PressedButton != handle || DllCall("GetCapture", "Ptr") != handle',
-             'A_TickCount - state.FinalPressStarted >= 1000', '"UInt", 0x0202', 'state.Sent := true')
+    in_order(extension_final_queue, 'if state.Message = 0x0100', 'PostExtensionReviewFixtureAction(handle, state.Message)',
+             'state.Sent := true, state.FinalInput := "key posted"', 'return',
+             'if PressedButton || DllCall("GetCapture", "Ptr")',
+             'state.FinalHandle := handle, state.FinalPressStarted := A_TickCount', '"UInt", 0x0201')
+    and in_order(extension_final_poll, 'handle := state.FinalHandle',
+                 'if PressedButton != handle || DllCall("GetCapture", "Ptr") != handle',
+                 'A_TickCount - state.FinalPressStarted >= 1000', 'return true', '"UInt", 0x0202',
+                 'state.FinalHandle := 0, state.Sent := true, state.FinalInput := "release posted"')
+    and '"UInt", 0x0202' not in extension_final_queue
+    and '"UInt", 0x0201' not in extension_final_poll
     and 'if PollExtensionReviewFixtureFinalAction(state)' in launcher_smoke_tests
     and 'QueueExtensionReviewFixtureFinalAction(state, handle)' in launcher_smoke_tests
     and 'Back from amendment did not recreate the conflict review.' in launcher_smoke_tests
