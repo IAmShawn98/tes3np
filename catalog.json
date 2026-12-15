@@ -1,4 +1,54 @@
 {
-  "schema": 1,
-  "extensions": []
+    "schema":  2,
+    "extensions":  [
+                       {
+                           "id":  "character-trainer",
+                           "name":  "Character Trainer",
+                           "description":  "Create and run custom character training routines with configurable actions, hotkeys, and timing, alongside automatic crash recovery and an in-game activity overlay.",
+                           "type":  "Macro",
+                           "minimumLauncher":  "0.1.22-alpha",
+                           "protocol":  1,
+                           "revision":  1,
+                           "path":  "packages/character-trainer/1/character-trainer.zip",
+                           "bytes":  54736,
+                           "sha256":  "d7b1f014804db7d21872c0c79dba2e36c29dc38c493e40dfb6f31d9a97e3bddf",
+                           "files":  [
+                                         {
+                                             "path":  "CharacterTrainer.ahk",
+                                             "bytes":  209004,
+                                             "sha256":  "798f8c3ab1d9cc93bfc0eb8cfe292fb1b0445c8b6bb64c2a2a884795002f4c4b"
+                                         },
+                                         {
+                                             "path":  "README.txt",
+                                             "bytes":  549,
+                                             "sha256":  "41514389abfc5d03cb6116e142fec9e150c5664a183cdd719b5cb1d82d2a5154"
+                                         },
+                                         {
+                                             "path":  "body-edit.ini",
+                                             "bytes":  3105,
+                                             "sha256":  "a1888e0a5bfcaac6e4d2fa2ac618fd46953ec770d7a22bb0435178e11790f8ee"
+                                         },
+                                         {
+                                             "path":  "body.ini",
+                                             "bytes":  453,
+                                             "sha256":  "81fd7e6e27d23a62ea6bc65ed111b18819cf25d2c3524ccdbacbea9c75025453"
+                                         },
+                                         {
+                                             "path":  "macro.ini",
+                                             "bytes":  397,
+                                             "sha256":  "04713355eb17ad297edbf4bd9769f3343ddc623a532945c7886e1190e44d24e8"
+                                         },
+                                         {
+                                             "path":  "panel-edit.ini",
+                                             "bytes":  7122,
+                                             "sha256":  "c3771aa5f74cb43b2e7c0e558d2a20aeb2c783a76188b5f2c7c5f065bba593da"
+                                         },
+                                         {
+                                             "path":  "panel.ini",
+                                             "bytes":  5064,
+                                             "sha256":  "72267e1fe1ad4061f524f9c998f6a37cf120d1bf669d37fb8b4e5d74c870849a"
+                                         }
+                                     ]
+                       }
+                   ]
 }
