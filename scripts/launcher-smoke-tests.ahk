@@ -5108,6 +5108,14 @@ CheckUnreadPublishedReleaseCounts()
     records.Push({Version: "0.1.21-alpha"}, {Version: "0.1.21-alpha.4"})
     if CountUnseenPublishedUpdateRecords(records, "0.1.21-alpha", Map()).Count != 4
         throw Error("Installed or duplicated releases incorrectly inflated the unread count.")
+    seen := Map("0.1.21-alpha.4", true, "0.1.21-alpha.2", true)
+    if CountLauncherOfferUnread(records, "0.1.21-alpha", "0.1.21-alpha.5", seen).Count != 3
+        || CountLauncherOfferUnread(records, "0.1.21-alpha", "0.1.21-alpha.4", seen).Count != 2
+        || CountLauncherOfferUnread(records, "0.1.21-alpha", "0.1.21-alpha.3", seen).Count != 2
+        throw Error("Live offers lost earlier unread receipts or duplicated a release.")
+    seen["0.1.21-alpha.5"] := true
+    if CountLauncherOfferUnread(records, "0.1.21-alpha", "0.1.21-alpha.5", seen).Count != 2
+        throw Error("Live polling resurrected a read release.")
     ; The only persistent-state smoke uses a disposable INI: it must never
     ; modify the user's live update receipts or installed launcher settings.
     fixture := A_Temp "\tes3np-read-receipts-" DllCall("GetCurrentProcessId", "UInt")
@@ -5233,7 +5241,9 @@ CheckLauncherFooterStartup()
     global LauncherScale, AccessibilityTextSize, AppConfig
     savedGui := LauncherGui, savedLabel := LauncherVersionLabel
     savedBadge := LauncherUpdateBadge, savedNumber := LauncherUpdateNumber
+    global LauncherObservedUpdateVersion
     savedScale := LauncherScale, savedText := AccessibilityTextSize
+    savedObserved := LauncherObservedUpdateVersion, savedVersion := AppConfig.Version
     panel := Gui("-Caption -Border", "Launcher footer startup smoke")
     try
     {
@@ -5278,10 +5288,27 @@ CheckLauncherFooterStartup()
                 }
             }
         }
+        AppConfig.Version := "0.1.21-alpha"
+        SetLauncherUpdateAvailable(true, "0.1.21-alpha.1", 1)
+        if !LauncherUpdateBadge.Visible || !LauncherUpdateNumber.Visible || LauncherUpdateNumber.Text != "1"
+            throw Error("New live offer did not reveal the existing badge.")
+        SetLauncherUpdateAvailable(true, "0.1.21-alpha.2", 2)
+        if !LauncherUpdateBadge.Visible || LauncherUpdateNumber.Text != "2"
+            throw Error("Second live offer did not update the existing badge.")
+        SetLauncherUpdateAvailable(true, "0.1.21-alpha.2", 0)
+        if LauncherUpdateBadge.Visible || LauncherUpdateNumber.Visible
+            throw Error("Read live offer did not clear its badge.")
+        SetLauncherUpdateAvailable(true, "0.1.21-alpha.3", 1)
+        if !LauncherUpdateBadge.Visible || LauncherUpdateNumber.Text != "1"
+            throw Error("Later live offer did not restore its badge.")
+        SetLauncherUpdateAvailable(false)
+        if LauncherUpdateBadge.Visible || LauncherUpdateNumber.Visible
+            throw Error("Withdrawn offer retained its badge.")
     }
     finally
     {
         panel.Destroy()
+        LauncherObservedUpdateVersion := savedObserved, AppConfig.Version := savedVersion
         LauncherGui := savedGui, LauncherVersionLabel := savedLabel
         LauncherUpdateBadge := savedBadge, LauncherUpdateNumber := savedNumber
         LauncherScale := savedScale, AccessibilityTextSize := savedText
@@ -8779,6 +8806,27 @@ CheckOfficialExtensionCatalogContracts()
             || OfficialRevisionValid(2147483648) || !OfficialRevisionValid(2147483647)
             || OfficialExtensionIdValid("../example") || OfficialExtensionFileValid(".tes3np-package.ini")
             || OfficialExtensionFileValid("settings.ini") || OfficialExtensionFileValid("CON.txt")
+            return false
+        live := {Entries: [], Loaded: false, Snapshot: "", Error: "", Dirty: false, Open: false}
+        ApplyOfficialCatalogSnapshot(live, [], "empty")
+        if !live.Loaded || !live.Dirty || live.Open || live.Entries.Length
+            return false
+        first := {Id: "fixture", Revision: 1}
+        ApplyOfficialCatalogSnapshot(live, [first], "revision-one")
+        live.Dirty := false
+        ApplyOfficialCatalogSnapshot(live, [first.Clone()], "revision-one")
+        if live.Dirty || live.Entries[1] != first
+            return false
+        SetOfficialCatalogFailure(live)
+        if !live.Dirty || !live.Loaded || live.Entries[1] != first
+            return false
+        live.Dirty := false
+        ApplyOfficialCatalogSnapshot(live, [first.Clone()], "revision-one")
+        if !live.Dirty || live.Error != "" || live.Entries[1] != first
+            return false
+        second := {Id: "fixture", Revision: 2}
+        ApplyOfficialCatalogSnapshot(live, [second], "revision-two")
+        if live.Entries[1] != second || !live.Dirty || live.Open
             return false
         DirCreate(root)
         MacroRoot := root

@@ -4481,6 +4481,17 @@ expect(
     and 'Capture loss allowed an orphaned release to activate.' in launcher_smoke_tests,
 )
 
+catalog_monitor_source = (ROOT / "src" / "ui" / "extension-catalog.ahk").read_text(encoding="utf-8-sig")
+expect(
+    "Official extension catalog follows launcher lifetime with deferred safe presentation",
+    'SetTimer(StartOfficialCatalogMonitoring, -1250)' in bootstrap
+    and 'SetTimer(RequestOfficialCatalogRefresh, 60000)' in catalog_monitor_source
+    and 'ApplyOfficialCatalogSnapshot(state, entries, FileRead(path, "UTF-16"))' in catalog_monitor_source
+    and 'SetTimer(RefreshOfficialCatalogWhenSafe, -250)' in catalog_monitor_source
+    and 'Closing the book pauses presentation, not monitoring' in catalog_monitor_source
+    and 'SetOfficialCatalogFailure(live)' in launcher_smoke_tests,
+)
+
 automatic_update = section_between(
     update_check, "CheckForUpdateAvailability(*)", "\nHasSeenUpdateAutoPreview(version)"
 )
@@ -4492,6 +4503,11 @@ expect(
     and "UpdateStartupRequest := request" in automatic_update
     and "request.Abort()" in automatic_update
     and "DownloadUpdateText(" not in automatic_update
+    and "SetTimer(CheckForLiveUpdateAvailability, 60000)" in bootstrap
+    and "RequestLauncherUpdateAvailability(false)" in automatic_update
+    and "if startup\n                if !HasSeenUpdateAutoPreview(manifest.version)" in automatic_update
+    and "CancelLauncherAvailabilityRequest()" in automatic_update
+    and "CountLauncherOfferUnread(LauncherPublishedVersions, AppConfig.Version, manifest.version)" in automatic_update
     and "ParseAndValidateUpdateManifest(request.ResponseText, AppConfig.Version)" in automatic_update
     and 'request.SetTimeouts(5000, 5000, 10000, 10000)' in automatic_update
     and 'SetTimer(CheckForUpdateAvailability, -250)' in bootstrap

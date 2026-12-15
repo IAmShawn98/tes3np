@@ -3,12 +3,15 @@
 global UpdateBusy := false
 global UpdateStartupRequest := 0
 global UpdateStartupStarted := 0
+global UpdateStartupPreviewAllowed := false
 global LauncherVersionLabel := 0
 global LauncherUpdateBadge := 0
 global LauncherUpdateNumber := 0
 global LauncherUnreadReleaseJob := 0
 global LauncherObservedUpdateVersion := ""
 global LauncherPublishedVersions := []
+global LauncherPublishedHistoryVersion := ""
+global LauncherPublishedHistoryChecked := 0
 CreateLauncherVersionLabel()
 {
     global AppConfig, LauncherGui, LauncherVersionLabel
@@ -333,73 +336,129 @@ RedrawLauncherUpdateBadge()
 
 CheckForUpdateAvailability(*)
 {
-    global AppConfig, UpdateStartupRequest, UpdateStartupStarted
-    ; The automatic startup check must not block the AHK GUI thread while
-    ; waiting for GitHub. Manual checks still use the existing trusted flow.
-    if IsObject(UpdateStartupRequest)
+    RequestLauncherUpdateAvailability(true)
+}
+
+CheckForLiveUpdateAvailability(*)
+{
+    RequestLauncherUpdateAvailability(false)
+}
+
+; Only the original startup request may schedule an automatic preview.
+RequestLauncherUpdateAvailability(startup)
+{
+    global AppConfig, UpdateBusy, UpdateStartupRequest, UpdateStartupStarted, UpdateStartupPreviewAllowed
+    if UpdateBusy || IsObject(UpdateStartupRequest)
         return
     try {
         request := ComObject("WinHttp.WinHttpRequest.5.1")
         request.SetTimeouts(5000, 5000, 10000, 10000)
         request.Open("GET", GetUpdateManifestUrl(AppConfig.Version), true)
         request.SetRequestHeader("User-Agent", "tes3np updater")
+        request.SetRequestHeader("Cache-Control", "no-cache")
+        request.SetRequestHeader("Pragma", "no-cache")
         UpdateStartupRequest := request
         UpdateStartupStarted := A_TickCount
+        UpdateStartupPreviewAllowed := startup
         request.Send()
         SetTimer(PollStartupUpdateAvailability, 100)
-        LogLauncherEvent("UPDATE | Nonblocking startup availability request started.")
     } catch Error as err {
-        SetTimer(PollStartupUpdateAvailability, 0)
-        UpdateStartupRequest := 0
-        SetLauncherUpdateAvailable(false)
-        LogLauncherEvent("UPDATE | Startup availability check unavailable (" Type(err) ").")
+        CancelLauncherAvailabilityRequest()
+        ; Failed refreshes never clear a previously verified offer.
+        LogLauncherEvent("UPDATE | Availability check unavailable (" Type(err) ").")
     }
+}
+
+CancelLauncherAvailabilityRequest()
+{
+    global UpdateStartupRequest, UpdateStartupPreviewAllowed
+    SetTimer(PollStartupUpdateAvailability, 0)
+    request := UpdateStartupRequest
+    UpdateStartupRequest := 0
+    UpdateStartupPreviewAllowed := false
+    if IsObject(request)
+        try request.Abort()
 }
 
 PollStartupUpdateAvailability(*)
 {
-    global AppConfig, UpdateStartupRequest, UpdateStartupStarted
+    global AppConfig, UpdateBusy, UpdateStartupRequest, UpdateStartupStarted, UpdateStartupPreviewAllowed
+    global LauncherObservedUpdateVersion, LauncherPublishedVersions
+    global LauncherPublishedHistoryVersion, LauncherPublishedHistoryChecked
     request := UpdateStartupRequest
     if !IsObject(request) {
         SetTimer(PollStartupUpdateAvailability, 0)
         return
     }
     elapsed := A_TickCount - UpdateStartupStarted
-    ; WinHTTP's individual timeouts are bounded, but abort a stalled whole
-    ; request too. Checking completion with 0 seconds never waits on WinHTTP.
     if elapsed > 30000 {
-        SetTimer(PollStartupUpdateAvailability, 0)
-        UpdateStartupRequest := 0
-        try request.Abort()
-        SetLauncherUpdateAvailable(false)
-        LogLauncherEvent("UPDATE | Startup availability check timed out after " elapsed "ms.")
+        CancelLauncherAvailabilityRequest()
+        LogLauncherEvent("UPDATE | Availability check timed out after " elapsed "ms.")
         return
     }
     try {
         if !request.WaitForResponse(0)
             return
+        ; Do not apply a response superseded by a manual check.
+        Critical("On")
+        if UpdateBusy || request != UpdateStartupRequest
+            return
+        startup := UpdateStartupPreviewAllowed
         SetTimer(PollStartupUpdateAvailability, 0)
         UpdateStartupRequest := 0
+        UpdateStartupPreviewAllowed := false
         if request.Status != 200
             throw Error("Update metadata returned HTTP " request.Status ".")
         manifest := ParseAndValidateUpdateManifest(request.ResponseText, AppConfig.Version)
+        previous := LauncherObservedUpdateVersion
         available := manifest.UpdateEnabled && GetLauncherUpdateKind(AppConfig.Version, manifest.Version) != ""
-        SetLauncherUpdateAvailable(available, manifest.version,
-            IsPublishedVersionRead(manifest.version) ? 0 : 1)
         if available
         {
-            ; The currently offered update might already be read while
-            ; earlier missed versions still contribute to the footer count.
-            StartLauncherUnreadReleaseCount(AppConfig.Version, manifest.version)
-            if !HasSeenUpdateAutoPreview(manifest.version)
-                SetTimer(AutoPreviewNewUpdate.Bind(manifest.version), -4000)
+            unread := CountLauncherOfferUnread(LauncherPublishedVersions, AppConfig.Version, manifest.version)
+            SetLauncherUpdateAvailable(true, manifest.version, unread.Count)
+            if LauncherPublishedHistoryVersion != manifest.version
+                || A_TickCount - LauncherPublishedHistoryChecked >= 300000
+                StartLauncherUnreadReleaseCount(AppConfig.Version, manifest.version)
+            if startup
+                if !HasSeenUpdateAutoPreview(manifest.version)
+                    SetTimer(AutoPreviewNewUpdate.Bind(manifest.version), -4000)
         }
-        LogLauncherEvent("UPDATE | Startup availability check | Current: v" AppConfig.Version " | Latest: v" manifest.version " | Available: " (available ? "yes" : "no") " | Elapsed: " elapsed "ms.")
+        else
+        {
+            SetLauncherUpdateAvailable(false)
+            LauncherPublishedVersions := []
+            LauncherPublishedHistoryVersion := ""
+            LauncherPublishedHistoryChecked := 0
+        }
+        if startup || previous != LauncherObservedUpdateVersion
+            LogLauncherEvent("UPDATE | Availability check | Current: v" AppConfig.Version " | Latest: v" manifest.version " | Available: " (available ? "yes" : "no") " | Elapsed: " elapsed "ms.")
     } catch Error as err {
-        SetTimer(PollStartupUpdateAvailability, 0)
-        UpdateStartupRequest := 0
-        SetLauncherUpdateAvailable(false)
-        LogLauncherEvent("UPDATE | Startup availability check unavailable (" Type(err) ") after " elapsed "ms.")
+        if request = UpdateStartupRequest
+            CancelLauncherAvailabilityRequest()
+        LogLauncherEvent("UPDATE | Availability check unavailable (" Type(err) ") after " elapsed "ms.")
+    }
+}
+
+CleanupLauncherUpdateMonitoring()
+{
+    SetTimer(CheckForUpdateAvailability, 0)
+    SetTimer(CheckForLiveUpdateAvailability, 0)
+    CancelLauncherAvailabilityRequest()
+    StopLauncherUnreadReleaseCount()
+}
+
+StopLauncherUnreadReleaseCount()
+{
+    global LauncherUnreadReleaseJob
+    SetTimer(PollLauncherUnreadReleaseCount, 0)
+    job := LauncherUnreadReleaseJob
+    LauncherUnreadReleaseJob := 0
+    if IsObject(job)
+    {
+        ; Stop only the process handle owned by this job, never a recycled PID.
+        try
+            if StopMacroImportWorker(job)
+                CleanupUnreadReleaseCountFiles(job)
     }
 }
 
@@ -427,7 +486,8 @@ StartLauncherUnreadReleaseCount(installed, latest)
     try
     {
         Run(command, A_ScriptDir, "Hide", &pid)
-        LauncherUnreadReleaseJob := {Pid: pid, Start: A_TickCount,
+        handle := DllCall("OpenProcess", "UInt", 0x100001, "Int", 0, "UInt", pid, "Ptr")
+        LauncherUnreadReleaseJob := {Pid: pid, ProcessHandle: handle, Start: A_TickCount,
             Installed: installed, Latest: latest,
             ReleaseFile: releaseFile, HotfixFile: hotfixFile}
         SetTimer(PollLauncherUnreadReleaseCount, 200)
@@ -441,6 +501,7 @@ StartLauncherUnreadReleaseCount(installed, latest)
 PollLauncherUnreadReleaseCount(*)
 {
     global LauncherUnreadReleaseJob, LauncherObservedUpdateVersion, LauncherPublishedVersions
+    global LauncherPublishedHistoryVersion, LauncherPublishedHistoryChecked
     job := LauncherUnreadReleaseJob
     if !IsObject(job)
     {
@@ -449,20 +510,22 @@ PollLauncherUnreadReleaseCount(*)
     }
     if A_TickCount - job.Start > 60000
     {
-        SetTimer(PollLauncherUnreadReleaseCount, 0)
-        LauncherUnreadReleaseJob := 0
-        try ProcessClose(job.Pid)
-        CleanupUnreadReleaseCountFiles(job)
+        StopLauncherUnreadReleaseCount()
         LogLauncherEvent("UPDATE | Unread published-release count timed out.")
         return
     }
-    if ProcessExist(job.Pid)
+    if (job.ProcessHandle ? MacroProcessRunning(job) : ProcessExist(job.Pid))
+        return
+    Critical("On")
+    if job != LauncherUnreadReleaseJob
         return
     SetTimer(PollLauncherUnreadReleaseCount, 0)
     LauncherUnreadReleaseJob := 0
+    closed := false
     try
     {
-        if !FileExist(job.ReleaseFile) || !FileExist(job.HotfixFile)
+        closed := StopMacroImportWorker(job)
+        if !closed || !FileExist(job.ReleaseFile) || !FileExist(job.HotfixFile)
             throw Error("GitHub published-history scan did not complete.")
         records := []
         AddPublishedNoteRecords(FileRead(job.ReleaseFile, "UTF-8"), records)
@@ -476,6 +539,8 @@ PollLauncherUnreadReleaseCount(*)
         if LauncherObservedUpdateVersion = job.Latest
         {
             LauncherPublishedVersions := records
+            LauncherPublishedHistoryVersion := job.Latest
+            LauncherPublishedHistoryChecked := A_TickCount
             unread := CountUnseenPublishedUpdateRecords(records, job.Installed)
             SetLauncherUpdateAvailable(true, job.Latest, unread.Count)
             LogLauncherEvent("UPDATE | Verified " unread.Count " unread published release(s).")
@@ -484,7 +549,8 @@ PollLauncherUnreadReleaseCount(*)
     catch Error as err
         LogLauncherEvent("UPDATE | Unread published-release count unavailable (" Type(err) ").")
     finally
-        CleanupUnreadReleaseCountFiles(job)
+        if closed
+            CleanupUnreadReleaseCountFiles(job)
 }
 
 CleanupUnreadReleaseCountFiles(job)
@@ -536,6 +602,17 @@ CountUnseenPublishedUpdateRecords(records, installed, seenState := 0)
     return {Count: unread}
 }
 
+; A newly validated offer counts immediately; previously verified earlier
+; versions retain their independent read receipts.
+CountLauncherOfferUnread(records, installed, latest, seenState := 0)
+{
+    offered := [{Version: latest}]
+    for record in records
+        if record.Version = latest || GetLauncherUpdateKind(record.Version, latest) != ""
+            offered.Push(record)
+    return CountUnseenPublishedUpdateRecords(offered, installed, seenState)
+}
+
 ; Recount the same verified records that remain visible in the menu.
 ; A delayed background scan also checks the latest read receipts before it
 ; can repaint the footer, so it cannot resurrect cleared notifications.
@@ -552,7 +629,7 @@ RefreshLauncherPublishedUnreadCount(versions := 0, latest := "")
         latest := LauncherObservedUpdateVersion
     if latest = ""
         return
-    count := CountUnseenPublishedUpdateRecords(LauncherPublishedVersions, AppConfig.Version).Count
+    count := CountLauncherOfferUnread(LauncherPublishedVersions, AppConfig.Version, latest).Count
     SetLauncherUpdateAvailable(true, latest, count)
 }
 
@@ -579,8 +656,8 @@ HasSeenUpdateAutoPreview(version)
 
 AutoPreviewNewUpdate(version, *)
 {
-    global LauncherGui, UpdateBusy
-    if UpdateBusy || HasSeenUpdateAutoPreview(version)
+    global LauncherGui, UpdateBusy, LauncherObservedUpdateVersion
+    if UpdateBusy || LauncherObservedUpdateVersion != version || HasSeenUpdateAutoPreview(version)
         return
     if !IsObject(LauncherGui) || !DllCall("user32\IsWindowVisible", "Ptr", LauncherGui.Hwnd)
         return
@@ -595,6 +672,8 @@ CheckForUpdates(*)
         return
     }
     UpdateBusy := true
+    CancelLauncherAvailabilityRequest()
+    StopLauncherUnreadReleaseCount()
     staged := ""
     handedOff := false
     failureMode := "error"
@@ -657,6 +736,8 @@ DownloadUpdateText(url)
     request.SetTimeouts(5000, 5000, 10000, 10000)
     request.Open("GET", url, false)
     request.SetRequestHeader("User-Agent", "tes3np updater")
+    request.SetRequestHeader("Cache-Control", "no-cache")
+    request.SetRequestHeader("Pragma", "no-cache")
     request.Send()
     if request.Status != 200
         throw Error("Update metadata returned HTTP " request.Status ".")

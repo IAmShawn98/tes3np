@@ -1,6 +1,7 @@
 ; Official packages use the same Book and import lifecycle as local uploads.
 global OfficialExtensionCatalog := {Entries: [], Loaded: false, Error: "", Job: 0,
-    LastAttempt: 0, Open: false, Queue: [], RecoveryPending: false, BlockedFolders: Map()}
+    LastAttempt: 0, Open: false, Monitoring: false, Snapshot: "", Dirty: false,
+    Queue: [], RecoveryPending: false, BlockedFolders: Map()}
 
 OfficialRevisionValid(value)
 {
@@ -221,42 +222,87 @@ StartOfficialCatalogWorker(mode, entry := 0, item := 0)
     }
 }
 
+StartOfficialCatalogMonitoring(*)
+{
+    global OfficialExtensionCatalog
+    if A_Args.Length && RegExMatch(A_Args[1], "^--check")
+        return
+    if OfficialExtensionCatalog.Monitoring
+        return
+    OfficialExtensionCatalog.Monitoring := true
+    SetTimer(RequestOfficialCatalogRefresh, 60000)
+    RequestOfficialCatalogRefresh()
+}
+
 OpenOfficialCatalog()
 {
     global OfficialExtensionCatalog
-    ; All existing native regression switches stay offline.
     if A_Args.Length && RegExMatch(A_Args[1], "^--check")
         return
     OfficialExtensionCatalog.Open := true
+    StartOfficialCatalogMonitoring()
+    RefreshOfficialCatalogWhenSafe()
     RequestOfficialCatalogRefresh()
-    SetTimer(RequestOfficialCatalogRefresh, 60000)
 }
 
 CloseOfficialCatalog()
 {
     global OfficialExtensionCatalog
     OfficialExtensionCatalog.Open := false
-    SetTimer(RequestOfficialCatalogRefresh, 0)
+    ; Closing the book pauses presentation, not monitoring.
+    SetTimer(RefreshOfficialCatalogWhenSafe, 0)
 }
 
 RequestOfficialCatalogRefresh(force := false)
 {
-    global OfficialExtensionCatalog
+    global OfficialExtensionCatalog, MacroRoot, AppDataDirectory, MacroImport, LauncherDataResetting
     state := OfficialExtensionCatalog
-    if !state.Open || IsObject(state.Job)
+    if !state.HasOwnProp("Monitoring") || !state.Monitoring || IsObject(state.Job)
+        || IsObject(MacroImport) || LauncherDataResetting
         return
-    if !force && state.LastAttempt && A_TickCount - state.LastAttempt < (state.Loaded ? 300000 : 60000)
+    ; Allow for timer granularity so a one-minute tick is not skipped just
+    ; because the prior request began a few milliseconds after the timer.
+    if !force && state.LastAttempt && A_TickCount - state.LastAttempt < 55000
         return
     state.LastAttempt := A_TickCount
-    state.Error := ""
     try
     {
+        if !FileExist(MacroRoot) && IsPlainLauncherFolder(AppDataDirectory)
+            DirCreate(MacroRoot)
         state.Job := StartOfficialCatalogWorker("Catalog")
         SetTimer(CheckOfficialCatalogWorker, 200)
     }
     catch
-        state.Error := "Could not load official extensions."
-    RefreshMacroButtons()
+    {
+        SetOfficialCatalogFailure(state)
+        RefreshOfficialCatalogWhenSafe()
+    }
+}
+
+; Unchanged validated snapshots preserve their entry objects and row identity.
+ApplyOfficialCatalogSnapshot(state, entries, snapshot)
+{
+    changed := !state.Loaded || !(state.Snapshot == snapshot)
+    if changed
+    {
+        state.Entries := entries
+        state.Snapshot := snapshot
+    }
+    if changed || state.Error != ""
+        state.Dirty := true
+    state.Loaded := true
+    state.Error := ""
+}
+
+SetOfficialCatalogFailure(state)
+{
+    message := state.Loaded ? "Catalog refresh failed; showing the last loaded catalog."
+        : "Could not load official extensions. Please try again later."
+    if state.Error != message
+    {
+        state.Error := message
+        state.Dirty := true
+    }
 }
 
 CheckOfficialCatalogWorker()
@@ -277,27 +323,49 @@ CheckOfficialCatalogWorker()
         if running || !closed || !FileExist(pending.Folder "\.import-success")
             || FileExist(pending.Folder "\.import-error")
             throw Error("Catalog unavailable.")
-        state.Entries := ReadOfficialExtensionIndex(pending.Folder "\catalog.ini")
-        state.Loaded := true
-        state.Error := ""
+        path := pending.Folder "\catalog.ini"
+        entries := ReadOfficialExtensionIndex(path)
+        ApplyOfficialCatalogSnapshot(state, entries, FileRead(path, "UTF-16"))
     }
     catch
-        state.Error := state.Loaded ? "Catalog refresh failed; showing the last loaded catalog."
-            : "Could not load official extensions. Please try again later."
+        SetOfficialCatalogFailure(state)
     finally
     {
         if closed
             DeleteLauncherStagingTree(pending.Folder)
         state.Job := 0
-        if state.Open
-            RefreshMacroButtons()
+        RefreshOfficialCatalogWhenSafe()
     }
+}
+
+; Do not disturb editing, mouse capture, modal dialogs or transactions.
+RefreshOfficialCatalogWhenSafe(*)
+{
+    global OfficialExtensionCatalog, CharacterPage, MacroList, MacroNameEdit, MacroImport
+    global PressedButton, InterfaceUpdating, LaunchSettingsHeading
+    state := OfficialExtensionCatalog
+    if !state.Open || !state.Dirty || !IsObject(CharacterPage) || !IsObject(MacroList)
+        return
+    if PressedButton || InterfaceUpdating || IsObject(MacroImport)
+        || (IsObject(MacroNameEdit) && IsObject(MacroNameEdit.EditingItem))
+        || LaunchSettingsHeading.Visible
+        || !DllCall("user32\IsWindowVisible", "Ptr", CharacterPage.Hwnd, "Int")
+        || !DllCall("user32\IsWindowEnabled", "Ptr", CharacterPage.Hwnd, "Int")
+    {
+        SetTimer(RefreshOfficialCatalogWhenSafe, -250)
+        return
+    }
+    state.Dirty := false
+    RefreshMacroButtons()
 }
 
 CleanupOfficialCatalog()
 {
     global OfficialExtensionCatalog
     CloseOfficialCatalog()
+    OfficialExtensionCatalog.Monitoring := false
+    SetTimer(StartOfficialCatalogMonitoring, 0)
+    SetTimer(RequestOfficialCatalogRefresh, 0)
     SetTimer(CheckOfficialCatalogWorker, 0)
     if IsObject(OfficialExtensionCatalog.Job)
     {
