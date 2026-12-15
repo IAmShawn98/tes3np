@@ -470,15 +470,20 @@ def check(allow_missing_payload: bool = False) -> None:
             and 'slots := MacroBookRows.Length - A_Index + 1' in macro
             and 'if SetCharacterBookLayoutExtra("Macros", requiredExtra)' in macro
             and 'slots := count ? GetMacroVisibleSlots() : MacroBookRows.Length' in macro
-            and 'visible := shown && position <= plan.Count && index <= count' in macro
-            and 'pagePlan := GetMacroPagePlan(MacroItems.Length, slots, MacroScrollOffset)' in macro
+            and 'visible := shown && position <= plan.Count && ordinal <= count' in macro
+            and 'index := visible ? indices[ordinal] : 0' in macro
+            and 'itemRow.Item := visible ? MacroItems[index] : 0' in macro
+            and 'pagePlan := GetMacroPagePlan(indices.Length, slots, MacroScrollOffset)' in macro
             and 'MacroScrollOffset := pagePlan.Offset' in macro
             and 'Loop pagePlan.Count' in macro
             and 'pages := PlanFixedBookPages(count, slots)' in macro
             and 'return PlanFixedBookPages(Profiles.Length, fixedSize)' in character_ui
-            and 'index := MacroScrollOffset + position' in macro
-            and 'MacroScrollOffset := Max(0, row - 1)' in macro
-            and 'MacroScrollOffset := GetMacroPagePlan(MacroItems.Length, GetMacroVisibleSlots(), MacroScrollOffset).Offset' in macro
+            and 'ordinal := MacroScrollOffset + position' in macro
+            and 'metrics := collection.Items[indices[MacroScrollOffset + position]]' in macro
+            and 'for ordinal, index in indices' in macro
+            and 'if index = row' in macro
+            and 'MacroScrollOffset := ordinal - 1' in macro
+            and 'MacroScrollOffset := GetMacroPagePlan(GetInstalledMacroIndices().Length, GetMacroVisibleSlots(), MacroScrollOffset).Offset' in macro
             and 'MacroList.Visible := false' in macro,
         "status between the name and inline rename button, full-width actions below":
             'status := CharacterPage.Add("Text",' in macro
@@ -547,7 +552,10 @@ def check(allow_missing_payload: bool = False) -> None:
             and 'ChangeMacroBookPage.Bind(1)' in macro
             and 'caption := "Page " plan.Number " of " plan.Total' in macro
             and 'MacroScrollOffset := (nextPage - 1) * slots' in macro
-            and 'navigation := MacroItems.Length > slots ? upload.NavigationHeight + 8 : 0' in macro
+            and 'navigation := count > slots ? upload.NavigationHeight + 8 : 0' in macro
+            and 'shownCount := Min(count, slots)' in macro
+            and 'FitMacroViewport(offset, pitch, upload, indices.Length)' in macro
+            and 'plan := GetMacroPagePlan(GetInstalledMacroIndices().Length, slots, MacroScrollOffset)' in macro
             and 'MacroScrollTrack' not in macro
             and 'DragMacroScroll()' not in main_menu
             and 'ScrollMacroWheel(wParam)' not in main_menu
@@ -556,6 +564,10 @@ def check(allow_missing_payload: bool = False) -> None:
             and 'MacroScrollOffset := 0' in (ROOT / "src/state.ahk").read_text(encoding="utf-8-sig"),
         "hidden selection model delegates to tested macro handlers":
             'MacroList.Modify(index, "Select Focus")' in macro
+            and 'index := MacroBookRowIndex(position)' in macro
+            and 'index := FindInstalledMacroIndex(row.Item)' in macro
+            and 'for candidate in GetInstalledMacroIndices()' in macro
+            and 'ButtonFaces[itemRow.Run.Hwnd].DeferredIdentity := itemRow.Item' in macro
             and 'MacroList.OnEvent("ItemSelect", RefreshMacroButtons)' in macro
             and 'RunMacroBookRow(position, *)' in macro
             and 'StopMacroBookRow(position, *)' in macro
