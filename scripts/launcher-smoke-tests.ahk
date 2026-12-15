@@ -10065,6 +10065,16 @@ PollExtensionReviewInputFixtureCore(state)
             {
                 if review.Resolve.Enabled || review.Resolve.Text != "Amend 0 Conflicts and Upload"
                     throw Error("Residual review must not silently resolve further conflicts.")
+                if review.AllowRewrite || review.Selected.Count || !ExtensionReviewSelectionMatches(review)
+                    throw Error("Residual review must preserve read-only selection.")
+                for control in panel
+                    if control.Visible && (InStr(control.Text, "Cannot amend automatically.")
+                        || InStr(control.Text, "The launcher cannot fix these files automatically."))
+                        throw Error("Residual review incorrectly describes an unselected conflict as unamendable.")
+                for card in review.Views[1].Cards
+                    if card.Check.Enabled || !InStr(card.Body.Text, "File location:")
+                        || ExtensionReviewFileNote(review.Rows[card.Index]) != ""
+                        throw Error("Residual review lost the read-only file path or gained an amendment note.")
                 state.Sent := !!DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int")
                 state.Phase := 3
                 return

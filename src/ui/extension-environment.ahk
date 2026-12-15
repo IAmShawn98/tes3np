@@ -1766,6 +1766,8 @@ ExtensionReviewRenderedName(card, row)
 
 ExtensionReviewFileNote(row)
 {
+    if row.Resolution = "Review only"
+        return ""
     if row.Group = ""
         return "Cannot amend automatically."
     if InStr(row.Resolution, "Linked (") = 1
@@ -3377,18 +3379,21 @@ ShowExtensionFileConflictReview(name, review, verb := "Install", allowRewrite :=
                 ? "These extensions share the same file paths, which could damage saved data across the affected extensions."
                 : verb = "Run" ? "These extensions may share files or keyboard shortcuts. No matching file was confirmed."
                     : "The launcher could not check every file or operation. Review the concerns below before continuing."
-            if review.Files.Length
-                warning .= allowRewrite ? " Unless you understand the risks of these conflicts, we recommend amending them by assigning unique file paths to the selected conflicts below." : " The launcher cannot fix these files automatically."
+            if review.Files.Length && allowRewrite
+                warning .= " Unless you understand the risks of these conflicts, we recommend amending them by assigning unique file paths to the selected conflicts below."
             y += AddBoundedMacroChoiceCopy(panel, 28, y, contentWidth, 36, warning, true) + 12
         }
         for row in state.Rows
         {
             if row.Name = "Other file use unclear"
                 row.Diagnostic := ExtensionReviewAnalysisText(review, name)
-            if !allowRewrite && row.Group != ""
+            if !allowRewrite && row.HasOwnProp("Resolution")
             {
+                ; A review-only pass does not establish that the original
+                ; conflict is intrinsically unamendable.
                 row.Group := ""
-                row.Detail := "Also used by: " row.Peer Chr(13) Chr(10) "The launcher cannot separate this file automatically."
+                row.Resolution := "Review only"
+                row.Detail := "Also used by: " row.Peer Chr(13) Chr(10)
             }
             if row.Group != "" && (!IsObject(priorSelection) || priorSelection.Has(row.Group))
                 state.Selected[row.Group] := true
