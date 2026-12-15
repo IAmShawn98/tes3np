@@ -10068,11 +10068,12 @@ PollExtensionReviewInputFixtureCore(state)
                 if review.AllowRewrite || review.Selected.Count || !ExtensionReviewSelectionMatches(review)
                     throw Error("Residual review must preserve read-only selection.")
                 for control in panel
-                    if control.Visible && (InStr(control.Text, "Cannot amend automatically.")
-                        || InStr(control.Text, "The launcher cannot fix these files automatically."))
-                        throw Error("Residual review incorrectly describes an unselected conflict as unamendable.")
+                    if control.Visible && control.HasOwnProp("ChoiceCopySource")
+                        && InStr(control.ChoiceCopySource, "The launcher cannot fix these files automatically.")
+                        throw Error("Residual review incorrectly describes the remaining conflicts as unamendable.")
                 for card in review.Views[1].Cards
                     if card.Check.Enabled || !InStr(card.Body.Text, "File location:")
+                        || InStr(card.Body.Text, "Cannot amend automatically.")
                         || ExtensionReviewFileNote(review.Rows[card.Index]) != ""
                         throw Error("Residual review lost the read-only file path or gained an amendment note.")
                 state.Sent := !!DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int")
