@@ -10,5 +10,196 @@
     "osgParticle.dll",
     "osgViewer.dll",
     "osgPlugins-3.6.5/osgdb_osg.dll"
+  ],
+  "approvedRelease": {
+    "tag": "v0.1.21-alpha.2",
+    "zipSha256": "1fb8b349d465e4e41ff71d54755a63410b891ea2e6530409294585fd421f78d2",
+    "manifestSha256": "45b0d2bcec76ba06eb6799f7e6a77ff77d6cf4e90a103f4a8dfe1174e3a6a2b9"
+  },
+  "files": [
+    {
+      "path": "tes3mp.exe",
+      "sha256": "9028acd49dd6d87df54daa1fd4c3ea393e5e80f3680d0b4ef01d364a0d28d50b"
+    },
+    {
+      "path": "avcodec-58.dll",
+      "sha256": "5818e3b48ee6bf45c2d4bb8248d2349b5b6aae51bab8c4634e8ff83ab8f15507"
+    },
+    {
+      "path": "avformat-58.dll",
+      "sha256": "8ec5d1abfa4e454e2a721341e96fb008da69ad988b035b0689f14d631979dc4f"
+    },
+    {
+      "path": "avutil-56.dll",
+      "sha256": "bf512b73104f4ff9fea711efbadc14bc85eca5d06f7f4baae90be9fb2be2f9c9"
+    },
+    {
+      "path": "liblz4.dll",
+      "sha256": "6038df44c94d2152459f2f2c65a0cf038a7ee7e7297621a91f7c24e00442f645"
+    },
+    {
+      "path": "libpng.dll",
+      "sha256": "035f5b08c176d0bd9e1ae31f39198372bffeed34df359b608aecb617de77e6fa"
+    },
+    {
+      "path": "MyGUIEngine.dll",
+      "sha256": "3dd9c246ae21b16a2265d7ce7503f73434b7b7bde07ede23ac0bf4907559d4e6"
+    },
+    {
+      "path": "OpenAL32.dll",
+      "sha256": "fad5d658816b19761d5316206452b876abbf803f962b4b2725660ba480bdf9da"
+    },
+    {
+      "path": "OpenThreads.dll",
+      "sha256": "588925dd5524d6abfc04750fbfad95fcd27d6ef727ba09fc78227b83e72e2a3b"
+    },
+    {
+      "path": "osg.dll",
+      "sha256": "1305ffe1bee7c5d43a65216a5433d224a7d6a37b500a02b69307a64383978909"
+    },
+    {
+      "path": "osgAnimation.dll",
+      "sha256": "798e6fe1a35f947d17b21a58d6fac30c8aa361f87718bb319913e06c80752e3a"
+    },
+    {
+      "path": "osgDB.dll",
+      "sha256": "f73e99f88cc7f945703acaed6932fa7e17f29408ea5326e38facaf49ef1c2f46"
+    },
+    {
+      "path": "osgFX.dll",
+      "sha256": "fef253fa62da31273bf418303413077f4b236e2dc1962c61c093fb0e6efe8336"
+    },
+    {
+      "path": "osgGA.dll",
+      "sha256": "01964a77dca082ca69f9216c3ea5782ae5e7e247ad85e4b1b1fdf02d2039ed03"
+    },
+    {
+      "path": "osgParticle.dll",
+      "sha256": "5860ea70a1b9f09598e22d0d0c2137a05218cd92788610e1faf40b9822771d41"
+    },
+    {
+      "path": "osgPlugins-3.6.5/osgdb_bmp.dll",
+      "sha256": "3b30fd49553e39bc46907f72631f5e487da91984069afc25a25bcb2d72d5b0e7"
+    },
+    {
+      "path": "osgPlugins-3.6.5/osgdb_dds.dll",
+      "sha256": "df39dd25c70b4ec24aad9d27a05d3c5716f329224ea982ec7ab89ab207234093"
+    },
+    {
+      "path": "osgPlugins-3.6.5/osgdb_freetype.dll",
+      "sha256": "1280960d3d13f4c914fc859ef79b599db08d0999bcb77405abea526ac0fd675d"
+    },
+    {
+      "path": "osgPlugins-3.6.5/osgdb_jpeg.dll",
+      "sha256": "2d1cc8e5f36a28b7c3d20685a5cd82ccd5af09c9590291a748a2be1be8f0501b"
+    },
+    {
+      "path": "osgPlugins-3.6.5/osgdb_osg.dll",
+      "sha256": "2e012d9666007414fee5deb08fc2719fb3222835e9c1f19cb252e22ba8f89474"
+    },
+    {
+      "path": "osgPlugins-3.6.5/osgdb_png.dll",
+      "sha256": "41ffe0d4a25ce78f9e5ab299f9d2d153b8f0b2010672b4a6e71ebfdb217f6907"
+    },
+    {
+      "path": "osgPlugins-3.6.5/osgdb_serializers_osg.dll",
+      "sha256": "45d6092bf8bf7c83f136a9aef85a9372098be3d547d963f019e72706dc29da56"
+    },
+    {
+      "path": "osgPlugins-3.6.5/osgdb_serializers_osganimation.dll",
+      "sha256": "51dcb02102d7c44cc9dd4a781fef9ea443f8f1ed86f7a7ec7b02a9d8f89ade2f"
+    },
+    {
+      "path": "osgPlugins-3.6.5/osgdb_serializers_osgfx.dll",
+      "sha256": "d99aa33ea18f63bbd738e7db25a08abd99051ea0a45449ea24dc576a07da24af"
+    },
+    {
+      "path": "osgPlugins-3.6.5/osgdb_serializers_osgga.dll",
+      "sha256": "ef0766ecbd9a5d558593a04e61800a1d57e2508b0f969fe425af6708ebcd56e9"
+    },
+    {
+      "path": "osgPlugins-3.6.5/osgdb_serializers_osgparticle.dll",
+      "sha256": "35e603ffc5f5d8a65547a7c4a41aac735e40d8012995fce3681b3e0f32921490"
+    },
+    {
+      "path": "osgPlugins-3.6.5/osgdb_serializers_osgshadow.dll",
+      "sha256": "f6ece15625ac2035b77759b192925968fdbb2d4be981a57122b355f8a939e37b"
+    },
+    {
+      "path": "osgPlugins-3.6.5/osgdb_serializers_osgtext.dll",
+      "sha256": "bacd2c8cd882b7decf4bb89121b36fb1baa0e79a5d02be496530a33033470b65"
+    },
+    {
+      "path": "osgPlugins-3.6.5/osgdb_serializers_osgutil.dll",
+      "sha256": "d468405321da68713c1ae21aa038c0b138565e2df3a0a7e4b9edd204dac9ac2c"
+    },
+    {
+      "path": "osgPlugins-3.6.5/osgdb_serializers_osgviewer.dll",
+      "sha256": "4b02d08c5a53ee8d8889a626bae601da163bd7ee9f662003dea0f4c8000d79e2"
+    },
+    {
+      "path": "osgPlugins-3.6.5/osgdb_tga.dll",
+      "sha256": "a260509e6fa2f46ed8aef643f09039b685482d3f43eb5f7bd6879d02fb110fd0"
+    },
+    {
+      "path": "osgShadow.dll",
+      "sha256": "22f7ea31391fc04bd07c58ecf77d2426f5a5197b387d149d89a50ebe2788179f"
+    },
+    {
+      "path": "osgText.dll",
+      "sha256": "876186a9248b418eda2aea8f290bc8e6307465cb6aeae70abf2a0a5bfcaa6880"
+    },
+    {
+      "path": "osgUtil.dll",
+      "sha256": "4e2ae8f13e91a827670f6bd789948b27d0fd48474e738b99a97531bc85114b09"
+    },
+    {
+      "path": "osgViewer.dll",
+      "sha256": "b613bd3083d1e550317106df1be6bf9357fa8d66fcf08fecc0f7f887b2b0b4e1"
+    },
+    {
+      "path": "platforms/qwindows.dll",
+      "sha256": "ba0278ed9851dff2ae29b9b21bbf8cfbc0500973fbd0214e8a6a97c95f8a53f9"
+    },
+    {
+      "path": "Qt5Core.dll",
+      "sha256": "45861a45902474fc1fea389c0d7375c57831e781e8fd346e1f968abe0b9f8cb5"
+    },
+    {
+      "path": "Qt5Gui.dll",
+      "sha256": "fc9955aeedef3a439f536f243bf5258b6c28a7c92d0506312b003568a5667765"
+    },
+    {
+      "path": "Qt5Network.dll",
+      "sha256": "77909f5def4682b63bc1a9c14d3eabafec532d67227aca2b0c1e3cc3c9587048"
+    },
+    {
+      "path": "Qt5OpenGL.dll",
+      "sha256": "f47c255bae302cf19f5ca085a06cb21726f40f8dec4543db597e1305041b854d"
+    },
+    {
+      "path": "Qt5Widgets.dll",
+      "sha256": "cf4da208c6648e32472f58939c31913c4178208c9b1133a856be735eb87ace25"
+    },
+    {
+      "path": "SDL2.dll",
+      "sha256": "aae1e2c1a5a2a360be4d849a503ced184425913f89b5f5967ac7231281970d0b"
+    },
+    {
+      "path": "styles/qwindowsvistastyle.dll",
+      "sha256": "a347fcd340ab6df13fff7294585696af5cbbb71104944204507f0c3b9ead6afd"
+    },
+    {
+      "path": "swresample-3.dll",
+      "sha256": "3760fb0a544c554caf168bf717e4fa8a0da55e64f36f8c873a861cd8d983bb23"
+    },
+    {
+      "path": "swscale-5.dll",
+      "sha256": "c41e8978d59fa216a1ae061cb5ce7b49a6c344d33aea6ac2b555cb490322c10e"
+    },
+    {
+      "path": "zlib.dll",
+      "sha256": "978c55998b9c96887cd2b7b3f4d54eaf4a99ce1f074df0d34aa10f3b9871258c"
+    }
   ]
 }

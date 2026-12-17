@@ -51,10 +51,34 @@ RUNTIME_ROOTS = {"client", "chat-host", "licenses", "runtime"}
 ROOT_FILES = {"tes3np.exe", "release_notes.md", GUIDE_FILE.casefold()}
 
 
+def console_file_map(entries: list[dict]) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for entry in entries:
+        name, checksum = entry["path"], entry["sha256"]
+        if (not re.fullmatch(r"[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*(?:/[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*)*", name)
+                or re.search(r"(^|/)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])([.]|/|$)", name, re.I)
+                or (name != "tes3mp.exe" and not name.lower().endswith(".dll"))
+                or not re.fullmatch(r"[0-9a-fA-F]{64}", checksum)
+                or name.casefold() in result):
+            raise ValueError(f"Invalid or duplicate console-client inventory entry: {name}")
+        result[name.casefold()] = checksum.lower()
+    return result
+
+
+def approved_console_map(candidate: dict) -> dict[str, str]:
+    approved = console_file_map(candidate["files"])
+    if (candidate["dllCount"] != 45 or len(approved) != 46
+            or approved.get("tes3mp.exe") != candidate["executableSha256"].lower()
+            or not all(name.casefold() in approved for name in candidate["requiredDlls"])):
+        raise ValueError("Incomplete or inconsistent approved console-client inventory")
+    return approved
+
+
 def check_console_client(archive: zipfile.ZipFile, root: Path, executable: bytes,
                          members: dict[str, zipfile.ZipInfo]) -> None:
     candidate = json.loads((root / "research/markerless/console-candidate.json").read_text(encoding="utf-8"))
-    if hashlib.sha256(executable).hexdigest() != candidate["executableSha256"]:
+    approved = approved_console_map(candidate)
+    if hashlib.sha256(executable).hexdigest() != approved["tes3mp.exe"]:
         raise ValueError("Packaged console executable does not match the playtested build")
     if len(executable) < 64 or executable[:2] != b"MZ":
         raise ValueError("Packaged console client has no Windows executable header")
@@ -74,19 +98,12 @@ def check_console_client(archive: zipfile.ZipFile, root: Path, executable: bytes
             raise ValueError(f"Packaged markerless source material or notice differs: {name}")
 
     manifest = json.loads(archive.read(members[(source_dir + "client-files.json").casefold()]).decode("utf-8-sig"))
-    listed = set()
-    for entry in manifest["files"]:
-        name = entry["path"]
-        relative = PurePosixPath(name)
-        if (relative.is_absolute() or ".." in relative.parts or "\\" in name or ":" in name
-                or name.casefold() in listed or (name != "tes3mp.exe" and relative.suffix.lower() != ".dll")):
-            raise ValueError(f"Invalid or duplicate markerless manifest entry: {name}")
-        listed.add(name.casefold())
-        if hashlib.sha256(archive.read(members[("client/" + name).casefold()])).hexdigest() != entry["sha256"].lower():
-            raise ValueError(f"Packaged markerless file checksum differs: {name}")
-    if ("tes3mp.exe" not in listed or len(listed) != candidate["dllCount"] + 1
-            or not all(name.casefold() in listed for name in candidate["requiredDlls"])):
-        raise ValueError("Packaged markerless manifest does not contain the complete tested payload")
+    if console_file_map(manifest["files"]) != approved:
+        raise ValueError("Packaged console-client manifest differs from approved inventory")
+    for name, expected in approved.items():
+        member = members["client/" + name]
+        if hashlib.sha256(archive.read(member)).hexdigest() != expected:
+            raise ValueError(f"Packaged console-client file differs from approved inventory: {name}")
 
 
 def check_package(path: Path, require_console_client: bool = False) -> None:
@@ -164,6 +181,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         check_package(args.path, args.require_console_client)
-    except (OSError, KeyError, ValueError, zipfile.BadZipFile) as exc:
+    except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         sys.exit(1)

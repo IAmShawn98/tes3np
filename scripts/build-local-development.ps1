@@ -7,46 +7,25 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $releaseZipHash = '1fb8b349d465e4e41ff71d54755a63410b891ea2e6530409294585fd421f78d2'
-$approvedExeHash = '9028acd49dd6d87df54daa1fd4c3ea393e5e80f3680d0b4ef01d364a0d28d50b'
 $root = Split-Path -Parent $PSScriptRoot
 $temporary = $null
 $oldExe = $env:TES3NP_MARKERLESS_CONSOLE_EXE
 $oldDlls = $env:TES3NP_MARKERLESS_CONSOLE_DLLS
 
+. (Join-Path $PSScriptRoot 'approved-console-client.ps1')
+$approvedCandidate = Get-Content -LiteralPath (Join-Path $root 'research\markerless\console-candidate.json') -Raw | ConvertFrom-Json
+
 function Assert-ClientFiles($manifestPath, $exe, $dlls) {
+    Assert-ConsolePath $manifestPath $false
     $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-    if (@($manifest.files).Count -ne 46) { throw 'Expected exactly 46 console-client manifest entries.' }
-    $seen = @{}
-    foreach ($entry in $manifest.files) {
-        $relative = [string]$entry.path
-        if (!$relative -or $seen.ContainsKey($relative) -or $relative -match '(^/|\\|:|(^|/)\.\.(/|$))') {
-            throw 'Invalid or duplicate console-client manifest path.'
-        }
-        if ([string]$entry.sha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Invalid console-client hash.' }
-        $seen[$relative] = $true
-        if ($relative -eq 'tes3mp.exe') {
-            if ($entry.sha256 -ine $approvedExeHash) { throw 'Unapproved console-client executable.' }
-            $file = $exe
-        } else {
-            if ($relative -notmatch '\.dll$') { throw 'Unexpected console-client payload.' }
-            $file = Join-Path $dlls $relative
-        }
-        if (!(Test-Path -LiteralPath $file -PathType Leaf) -or
-            (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $entry.sha256) {
-            throw "Console-client verification failed: $relative"
-        }
-    }
-    if (!$seen.ContainsKey('tes3mp.exe')) { throw 'Verified client executable missing.' }
-    $dllFiles = @(Get-ChildItem -LiteralPath $dlls -Recurse -File -Force)
-    if ($dllFiles.Count -ne 45 -or @($dllFiles | Where-Object { $_.Extension -ine '.dll' }).Count) {
-        throw 'Expected exactly 45 matching DLL files.'
-    }
+    Assert-ConsoleManifest $manifest $approvedCandidate
+    Assert-ApprovedConsoleInputs $exe $dlls $approvedCandidate
 }
 
 function Assert-MatchingFile($source, $installed) {
     if (!(Test-Path -LiteralPath $installed -PathType Leaf) -or
-        (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne
-        (Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash) {
+        (GetTes3npSha256 $source) -ne
+        (GetTes3npSha256 $installed)) {
         throw "Installed file missing or hash mismatch: $installed"
     }
 }
@@ -76,26 +55,24 @@ try {
         $null = New-Item -ItemType Directory -Path $temporary
         $zip = Join-Path $temporary 'published.zip'
         Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/IAmShawn98/tes3np/releases/download/v0.1.21-alpha.2/tes3np-v0.1.21-alpha.2-windows.zip' -OutFile $zip
-        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine $releaseZipHash) { throw 'Published ZIP hash mismatch.' }
+        if ((GetTes3npSha256 $zip) -ine $releaseZipHash) { throw 'Published ZIP hash mismatch.' }
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $extract = Join-Path $temporary 'original'
         [IO.Compression.ZipFile]::ExtractToDirectory($zip, $extract)
         $manifestPath = Join-Path $extract 'licenses\TES3MP\markerless-source\client-files.json'
+        Assert-ConsolePath $manifestPath $false
         $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-        if (@($manifest.files).Count -ne 46) { throw 'Published console-client manifest is incomplete.' }
+        Assert-ConsoleManifest $manifest $approvedCandidate
         $dlls = Join-Path $temporary 'dlls'
         $null = New-Item -ItemType Directory -Path $dlls
         $exe = Join-Path $extract 'client\tes3mp.exe'
-        $seen = @{}
-        foreach ($entry in $manifest.files) {
+        foreach ($entry in $approvedCandidate.files) {
             $relative = [string]$entry.path
-            if (!$relative -or $seen.ContainsKey($relative) -or $relative -match '(^/|\\|:|(^|/)\.\.(/|$))') { throw 'Invalid manifest path.' }
-            $seen[$relative] = $true
-            if ($relative -eq 'tes3mp.exe') { continue }
-            if ($relative -notmatch '\.dll$') { throw 'Unexpected manifest entry.' }
+            if ($relative -ceq 'tes3mp.exe') { continue }
             $source = Join-Path (Join-Path $extract 'client') $relative
+            Assert-ConsoleFile $source $entry.sha256
             $target = Join-Path $dlls $relative
-            $null = New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force
+            New-ConsoleFileParent $dlls $relative
             Copy-Item -LiteralPath $source -Destination $target
         }
         Assert-ClientFiles $manifestPath $exe $dlls

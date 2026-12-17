@@ -1,47 +1,20 @@
 function Stage-MarkerlessConsole([string]$Executable, [string]$Dependencies, [string]$Destination, $Candidate) {
-    if (!(Test-Path -LiteralPath $Executable -PathType Leaf) -or
-        (GetTes3npSha256 $Executable) -ine $Candidate.executableSha256) {
-        throw 'The selected EXE must be the exact console markerless build that passed testing.'
-    }
-    if (!(Test-Path -LiteralPath $Dependencies -PathType Container)) {
-        throw 'The matching markerless DLL directory was not found.'
-    }
-
-    $directory = Get-Item -LiteralPath $Dependencies
-    $root = $directory.FullName.TrimEnd('\', '/')
-    $items = @(Get-ChildItem -LiteralPath $root -Recurse -Force)
-    if (($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        ($items | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint })) {
-        throw 'Select the verified DLL directory directly, without junctions or symlinks.'
-    }
-
-    $files = @($items | Where-Object { !$_.PSIsContainer })
-    if ($files.Count -ne $Candidate.dllCount -or ($files | Where-Object { $_.Extension -ine '.dll' })) {
-        throw "Expected the verified directory containing exactly $($Candidate.dllCount) DLL files."
-    }
-    foreach ($name in $Candidate.requiredDlls) {
-        if (!(Test-Path -LiteralPath (Join-Path $root $name) -PathType Leaf)) {
-            throw "The matching DLL directory is missing $name."
-        }
-    }
-
+    Assert-ApprovedConsoleInputs $Executable $Dependencies $Candidate
+    Assert-ConsolePath (Split-Path -Parent $Destination) $true
     $null = New-Item -ItemType Directory -Path $Destination -Force
-    $targetExe = Join-Path $Destination 'tes3mp.exe'
-    Copy-Item -LiteralPath $Executable -Destination $targetExe
-    if ((GetTes3npSha256 $targetExe) -ine $Candidate.executableSha256) {
-        throw 'The tested executable changed during staging.'
-    }
-    $entries = @( [ordered]@{ path = 'tes3mp.exe'; sha256 = $Candidate.executableSha256 } )
-    foreach ($file in ($files | Sort-Object FullName)) {
-        $relative = $file.FullName.Substring($root.Length + 1).Replace('\', '/')
+    Assert-ConsolePath $Destination $true
+    foreach ($entry in $Candidate.files) {
+        $relative = [string]$entry.path
+        $source = if ($relative -ceq 'tes3mp.exe') { $Executable } else { Join-Path $Dependencies $relative }
+        Assert-ConsoleFile $source $entry.sha256
         $target = Join-Path $Destination $relative
-        $hash = GetTes3npSha256 $file.FullName
-        $null = New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force
-        Copy-Item -LiteralPath $file.FullName -Destination $target
-        if ((GetTes3npSha256 $target) -ine $hash) { throw "DLL changed during staging: $relative" }
-        $entries += [ordered]@{ path = $relative; sha256 = $hash.ToLowerInvariant() }
+        New-ConsoleFileParent $Destination $relative
+        if (Test-Path -LiteralPath $target) { Assert-ConsolePath $target $false }
+        Copy-Item -LiteralPath $source -Destination $target -Force
+        Assert-ConsoleFile $target $entry.sha256
     }
-    return @{ files = $entries }
+    Assert-ApprovedConsoleFiles $Destination $Candidate
+    return @{ files = @($Candidate.files) }
 }
 
 function Test-PackagedMarkerlessConsole([string]$Executable) {

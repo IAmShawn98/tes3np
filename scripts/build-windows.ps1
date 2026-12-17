@@ -11,22 +11,7 @@ $extensionReviewReceipt = $null
 
 function Step([string]$Message) { Write-Host "BUILD CHECKPOINT | $Message" }
 
-# Use .NET hashing so archive verification works even when Get-FileHash is unavailable.
-function GetTes3npSha256([string]$FilePath) {
-    $algorithm = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        $stream = [System.IO.File]::OpenRead($FilePath)
-        try {
-            return [System.BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '')
-        }
-        finally {
-            $stream.Dispose()
-        }
-    }
-    finally {
-        $algorithm.Dispose()
-    }
-}
+. (Join-Path $PSScriptRoot 'approved-console-client.ps1')
 
 function Invoke-BuildProcess(
     [string]$Executable, [string]$Arguments, [string]$Label, [int]$TimeoutMs,
@@ -198,6 +183,11 @@ try {
     Step 'Checking privacy of diagnostic output and log-copy paths'
     & python (Join-Path $PSScriptRoot 'check-diagnostic-privacy.py')
     if ($LASTEXITCODE -ne 0) { throw 'Diagnostic privacy validation failed. Previous build artifacts were not removed.' }
+    Step 'Checking independent approved console-client integrity with inert fixtures'
+    & (Join-Path $PSScriptRoot 'test-approved-console-client.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'Approved console input fixture failed. Previous build artifacts were not removed.' }
+    & python (Join-Path $PSScriptRoot 'test-approved-console-package.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Approved console package fixture failed. Previous build artifacts were not removed.' }
     Step 'Testing ZIP and extracted-folder Expansion Pack imports using disposable fixture files'
     & (Join-Path $PSScriptRoot 'test-import-expansion-folder.ps1')
     if ($LASTEXITCODE -ne 0) { throw 'Expansion Pack folder/ZIP importer fixture failed. Previous build artifacts were not removed.' }
@@ -775,10 +765,12 @@ RunLauncherChecks(A_Args)
     if ($consolePayload) {
         foreach ($file in $consolePayload.files) {
             $destination = Join-Path $clientFolder $file.path
-            $null = New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force
+            New-ConsoleFileParent $clientFolder $file.path
+            if (Test-Path -LiteralPath $destination) { Assert-ConsolePath $destination $false }
             Copy-Item -LiteralPath (Join-Path $consoleStage $file.path) -Destination $destination -Force
         }
         $expectedMarkerless = ($consolePayload.files | Where-Object Path -eq 'tes3mp.exe').SHA256
+        Assert-ApprovedConsoleFiles $clientFolder $consoleCandidate
         Test-PackagedMarkerlessConsole $clientExe
         Step 'Packaged source-built console client printed --help with the bundled DLLs'
     }
