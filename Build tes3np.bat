@@ -139,5 +139,6 @@ echo the newly compiled candidate.
 echo.
 echo Read the error above.
 echo.
-if /i not "%~1"=="/noninteractive" if /i not "%~1"=="/check-shell" pause
+if /i "%~1"=="/check-shell" exit /b 1
+if /i not "%~1"=="/noninteractive" pause
 exit /b 1
