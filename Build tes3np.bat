@@ -2,13 +2,25 @@
 setlocal
 cd /d "%~dp0"
 
+rem Both PowerShell 7 and Windows PowerShell 5.1 may invoke this batch file.
+rem cmd.exe otherwise forwards PS7 module paths to Windows PowerShell, which
+rem can prevent its own modules from loading. setlocal confines this reset.
+set "BUILD_STAGE=Initializing Windows PowerShell 5.1"
+set "BUILD_POWERSHELL=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+if not exist "%BUILD_POWERSHELL%" (
+    echo Windows PowerShell 5.1 was not found.
+    goto :failed
+)
+set "PSModulePath="
+if /i "%~1"=="/check-shell" goto :check_shell
+
 echo ========================================
 echo          Building tes3np...
 echo ========================================
 echo.
 
 set "BUILD_STAGE=Compiling and validating distribution ZIP"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\build-windows.ps1"
+"%BUILD_POWERSHELL%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\build-windows.ps1"
 if errorlevel 1 goto :failed
 echo BUILD CHECKPOINT ^| Verified distribution ZIP ready.
 
@@ -26,7 +38,7 @@ mkdir "%PACKAGE%" >nul 2>&1
 if errorlevel 1 goto :failed
 
 set "TES3NP_BUILD_ZIP=%~dp0dist\tes3np-windows.zip"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($env:TES3NP_BUILD_ZIP, $env:PACKAGE)"
+"%BUILD_POWERSHELL%" -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($env:TES3NP_BUILD_ZIP, $env:PACKAGE)"
 if errorlevel 1 goto :failed
 
 if not exist "%PACKAGE%\tes3np.exe" (
@@ -104,6 +116,13 @@ echo.
 if /i not "%~1"=="/noninteractive" pause
 exit /b 0
 
+:check_shell
+rem Diagnostic only: exercise the exact initialized child without building.
+set "TES3NP_BUILD_ENTRY=%~f0"
+"%BUILD_POWERSHELL%" -NoProfile -Command "$ErrorActionPreference = 'Stop'; if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Windows PowerShell 5.1 required.' }; $null = Get-FileHash -LiteralPath $env:TES3NP_BUILD_ENTRY -Algorithm SHA256; Write-Host 'PASS: Windows PowerShell 5.1 build environment and file hashing.'"
+if errorlevel 1 goto :failed
+exit /b 0
+
 :failed
 echo.
 echo ========================================
@@ -120,5 +139,5 @@ echo the newly compiled candidate.
 echo.
 echo Read the error above.
 echo.
-if /i not "%~1"=="/noninteractive" pause
+if /i not "%~1"=="/noninteractive" if /i not "%~1"=="/check-shell" pause
 exit /b 1
