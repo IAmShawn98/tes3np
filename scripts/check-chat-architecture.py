@@ -2651,7 +2651,7 @@ expect(
     and in_order(
         session,
         "if !EnsureMorrowindForGameLaunch()",
-        "StartProfileSession(profile, executable)",
+        "StartProfileSession(profile, executable, false, false, -1, 0, 0, cacheExpectation)",
     )
     and "FindMorrowindFolder(PatchConfigurationPath())" in patcher
     and "EnsureOpenMWConfiguration(DefaultOpenMWConfigurationPath(), found)" in patcher

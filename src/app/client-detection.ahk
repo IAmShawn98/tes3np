@@ -66,89 +66,285 @@ PrepareMarkerlessClientRuntime()
     return true
 }
 
-; Pair a selected executable with a private copy of the bundled dependencies.
-GetManagedCustomClientExecutable(source)
+; Both managed modes use the same manifest, staging and immutable generation
+; protocol as the bundled-resource cache. These are user-selected bytes, not
+; the official executable allowlist.
+GetManagedCustomClientExecutable(source, &expectation)
+{
+    return PrepareManagedClient(A_ScriptDir "\client", "", source, &expectation)
+}
+
+GetMergedCustomClientExecutable(&expectation)
+{
+    return PrepareManagedClient(A_ScriptDir "\client", GetCustomOverrideFolder(), "", &expectation)
+}
+
+; Claim the in-process operation before any waiting lock call can yield.
+; The shared filesystem lock also serializes separately installed launchers.
+ClientCacheEnter()
 {
     global AppDataDirectory
-    SplitPath(source, &filename)
-    if StrLower(filename) != "tes3mp.exe" || !FileExist(source)
-        return source
-    bundled := A_ScriptDir "\client"
-    if !FileExist(bundled "\defaults.bin") || !FileExist(bundled "\tes3mp.exe")
-        return source
-    ; Custom replacements can have the same length and timestamp.
-    sourceHash := SHA256File(source)
-    if sourceHash = ""
-    {
-        LogLauncherEvent("GAME | Custom executable checksum unavailable.")
-        MsgBox("Could not read the selected TES3MP executable. Check its location and permissions.", "Custom client error", "Icon!")
-        return ""
-    }
-    token := source "|" sourceHash
-        . "|" FileGetSize(bundled "\defaults.bin") "|" FileGetTime(bundled "\defaults.bin", "M")
-        . "|" FileGetSize(bundled "\tes3mp.exe") "|" FileGetTime(bundled "\tes3mp.exe", "M")
-    folder := SelectClientCacheFolder(token)
-    cached := ReuseClientCache(folder, token)
-    if cached != ""
-        return cached
-    output := folder "\tes3mp.exe"
-    ; A new cache folder is assembled completely before its ready marker is
-    ; written. Interrupted preparation will be retried on the next launch.
+    global ClientCacheBusy
+    previous := Critical("On")
     try
     {
-        if DirExist(folder)
-            DirDelete(folder, true)
-        DirCreate(AppDataDirectory "\client-cache")
-        DirCopy(bundled, folder, true)
-        FileCopy(source, output, true)
-        if SHA256File(output) != sourceHash
-            throw Error("The custom executable changed during staging. Try again.")
-        FileAppend(token, folder "\.ready", "UTF-8")
-        LogLauncherEvent("GAME | Custom executable prepared with bundled runtime.")
-        return output
+        if ClientCacheBusy
+            throw Error("Custom client operation already in progress.")
+        ClientCacheBusy := true
+    }
+    finally Critical(previous)
+    try
+    {
+        root := AppDataDirectory "\client-cache-v2"
+        ResourceEnsureDirectory(root)
+        return {Root: root, Handle: ResourceCacheLock(root)}
+    }
+    catch
+    {
+        ClientCacheBusy := false
+        throw
+    }
+}
+
+ClientCacheLeave(operation)
+{
+    global ClientCacheBusy
+    DllCall("Kernel32\CloseHandle", "Ptr", operation.Handle)
+    ClientCacheBusy := false
+}
+
+global ClientCacheBusy := false
+
+ClientRelativeName(relative)
+{
+    if relative = "" || StrLen(relative) > 1024
+        throw Error("Invalid client dependency name.")
+    for part in StrSplit(relative, "\")
+        if part = "" || part = "." || part = ".."
+            || RegExMatch(part, '[\x00-\x1f<>:"/|?*]|[. ]$')
+            || RegExMatch(part, "i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)")
+            throw Error("Invalid client dependency name.")
+    relative := StrLower(relative)
+    if relative = "resource-version.txt" || relative = ".ready"
+        throw Error("Reserved cache metadata name.")
+    return relative
+}
+
+ClientCaptureFile(path)
+{
+    handle := ResourceOpenPlainFile(path)
+    if handle = -1
+        throw Error("A client file could not be read safely.")
+    try
+    {
+        length := 0
+        if !DllCall("Kernel32\GetFileSizeEx", "Ptr", handle, "Int64*", &length, "Int")
+            || length > 8 * 1024 * 1024 * 1024
+            throw Error("A client file size could not be read or exceeds the limit.")
+        digest := SHA256File(path)
+        if !RegExMatch(digest, "^[0-9a-f]{64}$")
+            throw Error("A client file checksum could not be read.")
+        return {Source: path, Size: length, Hash: digest}
+    }
+    finally DllCall("Kernel32\CloseHandle", "Ptr", handle)
+}
+
+ClientCaptureDirectory(root, folder, manifest, seen, prefix, &count, &total)
+{
+    if !ResourcePlainDirectory(folder)
+        throw Error("A client directory is unavailable or redirected.")
+    Loop Files folder "\*", "FD"
+    {
+        count += 1
+        if count > 20000
+            throw Error("Client dependency inventory limit exceeded.")
+        path := A_LoopFileFullPath
+        relative := ClientRelativeName(prefix SubStr(path, StrLen(root) + 2))
+        if seen.Has(relative)
+            throw Error("Duplicate client dependency name.")
+        seen[relative] := true
+        if InStr(A_LoopFileAttrib, "L")
+            throw Error("Redirected client dependency is not supported.")
+        if InStr(A_LoopFileAttrib, "D")
+            ClientCaptureDirectory(root, path, manifest, seen, prefix, &count, &total)
+        else
+        {
+            if manifest.Has(relative)
+                throw Error("Duplicate client dependency name.")
+            expected := ClientCaptureFile(path)
+            total += expected.Size
+            if total > 8 * 1024 * 1024 * 1024
+                throw Error("Client dependency size limit exceeded.")
+            manifest[relative] := expected
+        }
+    }
+}
+
+ClientCaptureTree(root, prefix := "")
+{
+    root := RTrim(GetFullPath(root), "\")
+    manifest := Map(), seen := Map(), count := 0, total := 0
+    ClientCaptureDirectory(root, root, manifest, seen, prefix, &count, &total)
+    return manifest
+}
+
+ClientOverlay(manifest, overrides)
+{
+    for relative, expected in overrides
+        manifest[relative] := expected
+}
+
+ClientManifestVersion(manifest)
+{
+    names := "", total := 0
+    if manifest.Count > 20000
+        throw Error("Client dependency inventory limit exceeded.")
+    for relative, expected in manifest
+    {
+        names .= relative "`n"
+        total += expected.Size
+        if total > 8 * 1024 * 1024 * 1024
+            throw Error("Client dependency size limit exceeded.")
+    }
+    serialized := ""
+    for relative in StrSplit(Sort(RTrim(names, "`n"), "C"), "`n")
+    {
+        expected := manifest[relative]
+        serialized .= StrLen(relative) ":" relative ":" expected.Size ":" expected.Hash "`n"
+    }
+    bytes := Buffer(StrPut(serialized, "UTF-8"))
+    StrPut(serialized, bytes, "UTF-8")
+    algorithm := 0, digest := Buffer(32)
+    if DllCall("bcrypt\BCryptOpenAlgorithmProvider", "Ptr*", &algorithm,
+        "WStr", "SHA256", "Ptr", 0, "UInt", 0, "Int") != 0
+        throw Error("Client manifest hashing unavailable.")
+    try
+    {
+        if DllCall("bcrypt\BCryptHash", "Ptr", algorithm, "Ptr", 0, "UInt", 0,
+            "Ptr", bytes.Ptr, "UInt", bytes.Size - 1, "Ptr", digest.Ptr, "UInt", 32, "Int") != 0
+            throw Error("Client manifest hashing failed.")
+        version := ""
+        Loop 32
+            version .= Format("{:02x}", NumGet(digest, A_Index - 1, "UChar"))
+        return version
+    }
+    finally DllCall("bcrypt\BCryptCloseAlgorithmProvider", "Ptr", algorithm, "UInt", 0, "Int")
+}
+
+ClientBuildManifest(bundled, overrides, source)
+{
+    manifest := ClientCaptureTree(bundled)
+    if overrides != ""
+    {
+        custom := ClientCaptureTree(overrides)
+        if !custom.Has("tes3mp.exe")
+            throw Error("Saved custom executable unavailable.")
+        ClientOverlay(manifest, custom)
+    }
+    else
+    {
+        source := GetFullPath(source)
+        SplitPath(source, &filename)
+        if StrLower(filename) != "tes3mp.exe"
+            throw Error("Selected executable name is invalid.")
+        manifest["tes3mp.exe"] := ClientCaptureFile(source)
+    }
+    for required in ["tes3mp.exe", "tes3mp-client-default.cfg", "defaults.bin", "openmw.cfg"]
+        if !manifest.Has(required)
+            throw Error("Incomplete selected runtime.")
+    ; Reject file/directory collisions before creating a staging tree.
+    for relative, expected in manifest
+    {
+        SplitPath(relative, , &parent)
+        while parent != ""
+        {
+            if manifest.Has(parent)
+                throw Error("Conflicting client file and directory names.")
+            SplitPath(parent, , &parent)
+        }
+    }
+    return manifest
+}
+
+ClientCopySnapshot(manifest, stage)
+{
+    for relative, expected in manifest
+    {
+        target := stage "\" relative
+        SplitPath(relative, , &parent)
+        if parent != ""
+            ResourceExtractDirectory(stage, parent)
+        ; Check the captured bytes at source and destination. No second
+        ; copy enumeration or metadata-only fallback is permitted.
+        if !ResourceMatches(expected.Source, expected)
+            throw Error("Client source changed while preparing the runtime.")
+        FileCopy(expected.Source, target, false)
+        if !ResourceMatches(target, expected)
+            throw Error("Client copy verification failed.")
+    }
+}
+
+ClientExtractSnapshot(manifest, version, bundled, overrides, source, stage)
+{
+    ClientCopySnapshot(manifest, stage)
+    if ClientManifestVersion(ClientBuildManifest(bundled, overrides, source)) != version
+        throw Error("Client source inventory changed while preparing the runtime.")
+}
+
+ClientSelectVerifiedGeneration(root, bundled, overrides, source)
+{
+    manifest := ClientBuildManifest(bundled, overrides, source)
+    version := ClientManifestVersion(manifest)
+    ; Bound the number of distinct identities, as well as the per-identity
+    ; generation cap enforced by ResourceSelectGeneration. Never prune here.
+    count := 0
+    Loop Files root "\v-*", "FD"
+    {
+        count += 1
+        if count > 32 || !RegExMatch(A_LoopFileName, "^v-[0-9a-f]{64}$")
+            || !InStr(A_LoopFileAttrib, "D") || InStr(A_LoopFileAttrib, "L")
+            throw Error("Client cache identity limit or unsafe entry.")
+    }
+    if count >= 32 && !ResourcePlainDirectory(root "\v-" version)
+        throw Error("Client cache capacity reached; contact support for safe maintenance.")
+    generation := ResourceSelectGeneration(root, manifest, version,
+        ClientExtractSnapshot.Bind(manifest, version, bundled, overrides, source))
+    return {Folder: generation, Manifest: manifest, Version: version}
+}
+
+PrepareManagedClient(bundled, overrides, source, &expectation)
+{
+    expectation := 0
+    operation := 0
+    try
+    {
+        operation := ClientCacheEnter()
+        if overrides != ""
+            RecoverCustomClientOverridesLocked()
+        expectation := ClientSelectVerifiedGeneration(operation.Root, bundled, overrides, source)
+        return expectation.Folder "\tes3mp.exe"
     }
     catch Error as err
     {
-        LogLauncherEvent("GAME | Custom executable staging failed (" Type(err) ").")
-        MsgBox("Could not prepare custom TES3MP executable:`n" err.Message
-            . "`n`nYour original file and bundled client were not changed.", "Custom client error", "Icon!")
+        expectation := 0
+        LogLauncherEvent("GAME | Managed custom runtime verification failed (" Type(err) ").")
+        MsgBox("Could not verify the custom TES3MP setup. Check the selected files and permissions, then retry or select the included setup. Your original files were not changed.",
+            "Custom client error", "Icon!")
         return ""
     }
+    finally
+        if IsObject(operation)
+            ClientCacheLeave(operation)
 }
 
-SelectClientCacheFolder(signature, prefix := "")
+; A delayed launch retains the exact expected manifest from selection.
+; Neither the cache marker nor later settings can replace that expectation.
+ValidateManagedClientDispatch(executable, expectation)
 {
-    global AppDataDirectory
-
-    ; Match the existing cache names so prepared runtimes survive launcher updates.
-    key := 2166136261
-    Loop Parse signature
-        key := Mod((key ^ Ord(A_LoopField)) * 16777619, 4294967296)
-    folder := AppDataDirectory "\client-cache\" prefix Format("{:08X}", key)
-
-    if !DirExist(folder) || ClientCacheMatches(folder, signature)
-        return folder
-    ; Preserve an existing cache that another running game may be using.
-    Loop Files folder "-*", "D"
-        if ClientCacheMatches(A_LoopFileFullPath, signature)
-            return A_LoopFileFullPath
-    return folder "-" NewLauncherFileId()
-}
-
-ReuseClientCache(folder, signature)
-{
-    executable := folder "\tes3mp.exe"
-    if !ClientCacheMatches(folder, signature) || !FileExist(executable)
-        return ""
-    try FileSetTime(, folder "\.ready")
-    return executable
-}
-
-ClientCacheMatches(folder, signature)
-{
-    try return FileRead(folder "\.ready", "UTF-8") == signature
-    catch
-        return false
+    if !IsObject(expectation)
+        return true
+    return executable == expectation.Folder "\tes3mp.exe"
+        && ResourceGenerationMatches(expectation.Folder, expectation.Manifest, expectation.Version)
 }
 
 ; Validate the selected runtime rather than assuming the bundled client.
@@ -172,22 +368,45 @@ ValidateSelectedClientRuntime(executable)
     return true
 }
 
-; Restore an existing custom client if Windows closed during an override swap.
+; Restore the prior verified-or-legacy saved overrides if an interrupted swap
+; left the active directory absent. Never delete or replace either tree.
 RecoverCustomClientOverrides()
 {
     global AppDataDirectory
     managed := AppDataDirectory "\custom-client"
-    active := managed "\overrides"
-    previous := managed "\previous"
-    if DirExist(active) || !DirExist(previous)
+    if DirExist(managed "\overrides") || !DirExist(managed "\previous")
         return
+    operation := 0
     try
     {
-        DirMove(previous, active)
-        LogLauncherEvent("GAME | Recovered saved overrides from interrupted custom-client installation.")
+        operation := ClientCacheEnter()
+        RecoverCustomClientOverridesLocked()
     }
     catch Error as err
         LogLauncherEvent("GAME | Interrupted custom-client recovery failed (" Type(err) ").")
+    finally
+        if IsObject(operation)
+            ClientCacheLeave(operation)
+}
+
+ClientMoveDirectory(source, target)
+{
+    SplitPath(target, , &parent)
+    if !ResourcePlainDirectory(source) || !ResourcePlainDirectory(parent)
+        || ResourceAttributes(target) != 0xFFFFFFFF
+        || !DllCall("Kernel32\MoveFileExW", "WStr", source, "WStr", target, "UInt", 8, "Int")
+        throw Error("Client directory transaction failed.")
+}
+
+RecoverCustomClientOverridesLocked()
+{
+    global AppDataDirectory
+    managed := AppDataDirectory "\custom-client"
+    active := managed "\overrides", previous := managed "\previous"
+    if ResourceAttributes(active) != 0xFFFFFFFF || ResourceAttributes(previous) = 0xFFFFFFFF
+        return
+    ClientMoveDirectory(previous, active)
+    LogLauncherEvent("GAME | Recovered saved overrides from interrupted custom-client installation.")
 }
 
 GetCustomOverrideFolder()
@@ -196,140 +415,94 @@ GetCustomOverrideFolder()
     return AppDataDirectory "\custom-client\overrides"
 }
 
-GetMergedCustomClientExecutable()
+ClientOverrideManifest(source, dependencies)
 {
-    global AppDataDirectory
-    bundled := A_ScriptDir "\client"
-    RecoverCustomClientOverrides()
-    overrides := GetCustomOverrideFolder()
-    if !DirExist(overrides) || !FileExist(overrides "\tes3mp.exe")
-        return ""
-    signature := ""
-    for root in [bundled, overrides]
+    manifest := Map()
+    if dependencies != ""
     {
-        signature .= root "|"
-        ; Use file content checksums rather than timestamps: archives and
-        ; copied mods can retain their original sizes and modified times.
-        files := []
-        Loop Files root "\*", "FR"
-            files.Push(A_LoopFileFullPath)
-        for file in files
-        {
-            relative := StrLower(SubStr(file, StrLen(root) + 2))
-            ; Bundled files are shipped as a build artifact. Avoid launching
-            ; certutil for every bundled asset on each GetSharedExecutable call.
-            if root = bundled
-                signature .= relative "|" FileGetSize(file) "|" FileGetTime(file, "M") ";"
-            else
-            {
-                checksum := SHA256File(file)
-                if checksum = ""
-                {
-                    LogLauncherEvent("GAME | SHA256 unavailable for custom override; using file metadata to preserve launch ability.")
-                    checksum := FileGetSize(file) "|" FileGetTime(file, "M")
-                }
-                signature .= relative "|" checksum ";"
-            }
-        }
+        dependencies := RTrim(GetFullPath(dependencies), "\")
+        SplitPath(dependencies, &selectedName)
+        prefix := StrLower(selectedName) = "mygui" ? "resources\mygui\" :
+            StrLower(selectedName) = "resources" ? "resources\" : ""
+        manifest := ClientCaptureTree(dependencies, prefix)
+        if !manifest.Count
+            throw Error("Selected dependencies folder contains no files.")
     }
-    folder := SelectClientCacheFolder(signature, "merged-")
-    cached := ReuseClientCache(folder, signature)
-    if cached != ""
-        return cached
-    output := folder "\tes3mp.exe"
-    try
-    {
-        DirCreate(AppDataDirectory "\client-cache")
-        if DirExist(folder)
-            DirDelete(folder, true)
-        DirCopy(bundled, folder, true)
-        Loop Files overrides "\*", "FR"
-        {
-            relative := SubStr(A_LoopFileFullPath, StrLen(overrides) + 2)
-            target := folder "\" relative
-            SplitPath(target, , &parent)
-            DirCreate(parent)
-            FileCopy(A_LoopFileFullPath, target, true)
-        }
-        if !ValidateSelectedClientRuntime(output)
-            throw Error("Incomplete merged runtime.")
-        FileAppend(signature, folder "\.ready", "UTF-8")
-        LogLauncherEvent("GAME | Merged custom override runtime prepared.")
-        return output
-    }
-    catch Error as err
-    {
-        LogLauncherEvent("GAME | Merged runtime failed (" Type(err) ").")
-        MsgBox("Could not prepare custom client: " err.Message, "Game Client", "Icon!")
-        return ""
-    }
+    source := GetFullPath(source)
+    SplitPath(source, &filename)
+    if StrLower(filename) != "tes3mp.exe"
+        throw Error("Invalid custom executable name.")
+    ; Explicit selected EXE always wins.
+    manifest["tes3mp.exe"] := ClientCaptureFile(source)
+    return manifest
 }
 
 InstallCustomClientOverrides(source, dependencies := "")
 {
     global AppDataDirectory
-    SplitPath(source, &filename)
-    if StrLower(filename) != "tes3mp.exe" || !FileExist(source)
-        return false
-    managed := AppDataDirectory "\custom-client"
-    incoming := managed "\incoming"
-    overrides := managed "\overrides"
-    backup := managed "\previous"
+    operation := 0
     try
     {
-        RecoverCustomClientOverrides()
-        if DirExist(backup) && !DirExist(overrides)
-            throw Error("The previous custom client could not be recovered.")
-        if dependencies != "" && (!DirExist(dependencies) || InStr(StrLower(dependencies), StrLower(managed)))
-            throw Error("Invalid dependencies folder.")
-        DirCreate(managed)
-        if DirExist(incoming)
-            DirDelete(incoming, true)
-        DirCreate(incoming)
+        operation := ClientCacheEnter()
+        managed := AppDataDirectory "\custom-client"
+        overrides := managed "\overrides", backup := managed "\previous"
+        ResourceEnsureDirectory(managed)
+        RecoverCustomClientOverridesLocked()
         if dependencies != ""
         {
-            ; Both resources\mygui and mygui folder selections must yield
-            ; resources\mygui\*.layout in the assembled client runtime.
-            dependencies := RTrim(dependencies, "\/")
-            SplitPath(dependencies, &selectedName)
-            prefix := StrLower(selectedName) = "mygui" ? "resources\mygui\" :
-                StrLower(selectedName) = "resources" ? "resources\" : ""
-            copied := 0
-            Loop Files dependencies "\*", "FR"
-            {
-                relative := prefix SubStr(A_LoopFileFullPath, StrLen(dependencies) + 2)
-                destination := incoming "\" relative
-                SplitPath(destination, , &destinationFolder)
-                DirCreate(destinationFolder)
-                FileCopy(A_LoopFileFullPath, destination, true)
-                copied += 1
-                LogLauncherEvent("GAME | Custom dependency staged.")
-            }
-            if copied = 0
-                throw Error("Selected dependencies folder contains no files.")
-            LogLauncherEvent("GAME | Dependencies selected | Files: " copied " | Prefix: " prefix ".")
+            dependencyPath := StrLower(RTrim(GetFullPath(dependencies), "\") "\")
+            managedPath := StrLower(managed "\")
+            if InStr(dependencyPath, managedPath) = 1 || InStr(managedPath, dependencyPath) = 1
+                throw Error("Invalid dependencies folder.")
         }
-        ; Explicitly selected EXE always wins even when the dependencies
-        ; folder also happens to contain its own tes3mp.exe.
-        FileCopy(source, incoming "\tes3mp.exe", true)
-        if DirExist(backup)
-            DirDelete(backup, true)
-        if DirExist(overrides)
-            DirMove(overrides, backup)
-        try DirMove(incoming, overrides)
-        catch Error as err
+        ; Keep old incoming and prior saved copies for recovery. Bound the
+        ; unique staging/retired entries instead of deleting user data.
+        count := 0
+        Loop Files managed "\*", "FD"
         {
-            if DirExist(backup) && !DirExist(overrides)
-                DirMove(backup, overrides)
-            throw err
+            if RegExMatch(A_LoopFileName, "i)^(incoming|retired)-[0-9a-f]{32}$")
+            {
+                if !InStr(A_LoopFileAttrib, "D") || InStr(A_LoopFileAttrib, "L")
+                    throw Error("Unsafe custom-client transaction entry.")
+                count += 1
+            }
         }
-        LogLauncherEvent("GAME | Custom executable and dependencies stored as overrides.")
+        if count >= 15
+            throw Error("Custom-client transaction capacity reached.")
+        manifest := ClientOverrideManifest(source, dependencies)
+        version := ClientManifestVersion(manifest)
+        incoming := managed "\incoming-" NewLauncherFileId()
+        ResourceEnsureDirectory(incoming, true)
+        ClientCopySnapshot(manifest, incoming)
+        if !ResourceGenerationMatches(incoming, manifest, version, false)
+            || ClientManifestVersion(ClientOverrideManifest(source, dependencies)) != version
+            throw Error("Custom dependency staging verification failed.")
+        ; The old previous directory is never recursively deleted. Move it
+        ; aside before the existing previous/active recovery transaction.
+        if ResourceAttributes(backup) != 0xFFFFFFFF
+        {
+            if !ResourcePlainDirectory(overrides)
+                throw Error("The previous custom client could not be recovered.")
+            ClientMoveDirectory(backup, managed "\retired-" NewLauncherFileId())
+        }
+        if ResourceAttributes(overrides) != 0xFFFFFFFF
+            ClientMoveDirectory(overrides, backup)
+        try ClientMoveDirectory(incoming, overrides)
+        catch
+        {
+            RecoverCustomClientOverridesLocked()
+            throw
+        }
+        LogLauncherEvent("GAME | Custom executable and dependencies stored as verified overrides.")
         return true
     }
     catch Error as err
     {
         LogLauncherEvent("GAME | Custom override installation failed (" Type(err) ").")
-        MsgBox("Unable to save custom files: " err.Message, "Game Client", "Icon!")
+        MsgBox("Unable to verify and save the custom files. Check the selected files and permissions, then retry. Existing files were retained.", "Game Client", "Icon!")
         return false
     }
+    finally
+        if IsObject(operation)
+            ClientCacheLeave(operation)
 }

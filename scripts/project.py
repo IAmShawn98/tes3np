@@ -129,7 +129,7 @@ def check(allow_missing_payload: bool = False) -> None:
                 # duplicates: only the real executable's includes define its
                 # production function namespace. Still check fixture syntax,
                 # balance, whitespace and #Include paths above/below.
-                if relative == "scripts/test-expansion-diagnostics.ahk":
+                if relative in {"scripts/test-expansion-diagnostics.ahk", "scripts/test-custom-client-cache.ahk"}:
                     continue
                 name = match[1].lower()
                 if name in declarations:
@@ -305,7 +305,7 @@ def check(allow_missing_payload: bool = False) -> None:
     refinements = (ROOT / "src/ui/v016-refinements.ahk").read_text(encoding="utf-8-sig")
     main_menu = (ROOT / "src/ui/front-page.ahk").read_text(encoding="utf-8-sig")
     if not (
-        "StartProfileSession(profile, executable)" in session
+        "StartProfileSession(profile, executable, false, false, -1, 0, 0, cacheExpectation)" in session
         and "CanStartAnotherTES3NPGame()" in session
         and 'MenuEntries.Push(["Launch " Profiles[SelectedProfile].Name, LaunchProfile])' in main_menu
         and "SetBookControlVisible(control, visible)" in refinements
@@ -346,9 +346,9 @@ def check(allow_missing_payload: bool = False) -> None:
         and 'OpenClientSelectionSettings(*)' in refinements
         and 'mode := IniRead(DataFile, "Launch", "ClientMode", "Bundled")' in client_settings
         and 'if mode = "CustomOverrides"' in client_settings
-        and 'return GetMergedCustomClientExecutable()' in client_settings
+        and 'return GetMergedCustomClientExecutable(&expectation)' in client_settings
         and 'return A_ScriptDir "\\client\\tes3mp.exe"' in client_settings
-        and "GetSharedExecutable()" in client_settings
+        and "GetSharedExecutable(&expectation)" in client_settings
         and "InstallCustomClientOverrides(source, dependencies := \"\")" in client_detection
         and 'try executable := GetBackupExecutable(DataFile)' in portable_backup
         and not any(call in portable_backup for call in (
@@ -363,6 +363,19 @@ def check(allow_missing_payload: bool = False) -> None:
     )
     if not client_contract:
         errors.append("Live TES3MP Setup, client executable resolution, or backup persistence was lost.")
+    if not (
+        session.count("GetSharedExecutable(&cacheExpectation)") == 3
+        and "CacheExpectation: cacheExpectation" in session
+        and "ResumeProfileLaunch.Bind(profile, executable, recoveryGeneration, record, macroClaim, cacheExpectation)" in session
+        and "ValidateManagedClientDispatch(session.Executable, session.CacheExpectation)" in session
+        and "ResourceSelectGeneration(root, manifest, version," in client_detection
+        and "ResourceGenerationMatches(expectation.Folder, expectation.Manifest, expectation.Version)" in client_detection
+        and "ResourceMatches(target, expected)" in client_detection
+        and "using file metadata" not in client_detection
+        and "test-custom-client-cache.ahk" in build_source
+    ):
+        errors.append("Managed client cache must verify captured bytes at publication, reuse and delayed dispatch.")
+
 
     # The Enhanced Readability control remains a live callback in Launcher
     # Settings. Its native label updater was incorrectly deleted in an audit;

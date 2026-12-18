@@ -140,16 +140,17 @@ SaveDefaultProfile(index)
     UpdateCharacterMenuLabel()
 }
 
-GetSharedExecutable()
+GetSharedExecutable(&expectation)
 {
+    expectation := 0
     global DataFile
     mode := IniRead(DataFile, "Launch", "ClientMode", "Bundled")
     if mode = "CustomOverrides"
-        return GetMergedCustomClientExecutable()
+        return GetMergedCustomClientExecutable(&expectation)
     if mode = "CustomExe"
     {
         source := Trim(IniRead(DataFile, "Launch", "CustomExecutable", ""))
-        return source = "" ? "" : GetManagedCustomClientExecutable(source)
+        return source = "" ? "" : GetManagedCustomClientExecutable(source, &expectation)
     }
     if mode = "CustomRuntime" || mode = "Custom"
         return Trim(IniRead(DataFile, "Launch", "CustomExecutable", ""))

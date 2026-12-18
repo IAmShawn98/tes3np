@@ -102,7 +102,7 @@ LaunchProfileIndex(index)
     if index < 1 || index > Profiles.Length || !CanUseNPLauncher() || !CanStartAnotherTES3NPGame()
         return
     profile := Profiles[index]
-    executable := GetSharedExecutable()
+    executable := GetSharedExecutable(&cacheExpectation)
     claim := GetWaitingMacroSession(profile.Name)
     if IsObject(claim) && !profile.AutoReconnect
     {
@@ -115,14 +115,14 @@ LaunchProfileIndex(index)
     if ValidateLaunch(profile, executable)
     {
         if IsObject(claim)
-            StartProfileSession(profile, executable, false, false, -1, 0, claim)
+            StartProfileSession(profile, executable, false, false, -1, 0, claim, cacheExpectation)
         else
-            StartProfileSession(profile, executable)
+            StartProfileSession(profile, executable, false, false, -1, 0, 0, cacheExpectation)
     }
 }
 
 StartProfileSession(profile, executable, packChecked := false, packCurrent := false, recoveryGeneration := -1,
-    record := 0, macroClaim := 0)
+    record := 0, macroClaim := 0, cacheExpectation := 0)
 {
     global Client, TES3MPLastMismatchEvidence, DataFile, GameRecoveryGeneration, TES3NPRecoveryQueue
     recovering := recoveryGeneration >= 0
@@ -154,7 +154,7 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
             DisposeGameRecoveryNotice()
         }
         if TES3MPCheckExpansionBeforeAction(config,
-            ResumeProfileLaunch.Bind(profile, executable, recoveryGeneration, record, macroClaim))
+            ResumeProfileLaunch.Bind(profile, executable, recoveryGeneration, record, macroClaim, cacheExpectation))
         {
             if recovering
                 record.PreflightUntil := A_TickCount + 120000
@@ -199,7 +199,7 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
         if IsObject(record)
             SetTrackedGameState(record, "LoggingIn")
         session := {PID: 0, HWND: 0, Phase: "launch", Deadline: 0, Enabled: true, LaunchIssued: false,
-            Profile: IsObject(profile) ? {Name: profile.Name, Password: profile.Password} : 0, Executable: executable,
+            Profile: IsObject(profile) ? {Name: profile.Name, Password: profile.Password} : 0, Executable: executable, CacheExpectation: cacheExpectation,
             UsernameDelay: IsObject(profile) ? profile.UsernameDelay : 0,
             PasswordDelay: IsObject(profile) ? profile.PasswordDelay : 0,
             LoadDelay: IsObject(profile) ? profile.LoadDelay : 0, ProcessHandle: 0,
@@ -232,9 +232,9 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
     ClientTick()
 }
 
-ResumeProfileLaunch(profile, executable, recoveryGeneration, record := 0, macroClaim := 0, packCurrent := false)
+ResumeProfileLaunch(profile, executable, recoveryGeneration, record, macroClaim, cacheExpectation, packCurrent := false)
 {
-    StartProfileSession(profile, executable, true, packCurrent, recoveryGeneration, record, macroClaim)
+    StartProfileSession(profile, executable, true, packCurrent, recoveryGeneration, record, macroClaim, cacheExpectation)
 }
 
 StopGameRecovery(*)
@@ -1099,11 +1099,11 @@ CheckTES3MPCrashRecovery()
                 continue
             generation := GameRecoveryGeneration
             record.Due := A_TickCount + 5000
-            executable := GetSharedExecutable()
+            executable := GetSharedExecutable(&cacheExpectation)
             if !ValidateLaunch(profile, executable)
                 CancelQueuedGameRecovery(record)
             else if generation = GameRecoveryGeneration && TES3NPRecoveryQueue.Has(record)
-                StartProfileSession(profile, executable, false, false, generation, record)
+                StartProfileSession(profile, executable, false, false, generation, record, 0, cacheExpectation)
             break
         }
     }
@@ -1162,6 +1162,8 @@ ClientTick()
             }
             if IsObject(Client.Profile)
                 Client.AutoMaximize := PrepareGameWindowMode()
+            if !ValidateManagedClientDispatch(session.Executable, session.CacheExpectation)
+                throw Error("Managed client runtime changed before launch.")
             ; Recheck consent after window-mode preparation, immediately before
             ; dispatch. Serialize the check with host Stop/detach actions.
             ; Once a process has been launched, normal login may finish.
@@ -1454,13 +1456,13 @@ StartNewAdventure(*)
         return
     if !EnsureMorrowindForGameLaunch()
         return
-    executable := GetSharedExecutable()
+    executable := GetSharedExecutable(&cacheExpectation)
     if !ValidateSelectedClientRuntime(executable)
         return
     ; Use the same tracked launch watchdog so a new-adventure connection
     ; receives exactly the same fresh-log mismatch handling as saved profiles.
     LogLauncherEvent("GAME | New Adventure launch requested.")
-    StartProfileSession(0, executable)
+    StartProfileSession(0, executable, false, false, -1, 0, 0, cacheExpectation)
 }
 
 

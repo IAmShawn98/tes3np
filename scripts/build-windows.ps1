@@ -16,7 +16,7 @@ function Step([string]$Message) { Write-Host "BUILD CHECKPOINT | $Message" }
 
 function Invoke-BuildProcess(
     [string]$Executable, [string]$Arguments, [string]$Label, [int]$TimeoutMs,
-    [string]$WorkingDirectory = $projectRoot, [switch]$ShowOutput
+    [string]$WorkingDirectory = $projectRoot, [switch]$ShowOutput, [string]$RequiredReceipt
 ) {
     Step "Starting $Label"
     $start = New-Object Diagnostics.ProcessStartInfo
@@ -46,6 +46,10 @@ function Invoke-BuildProcess(
         if ($ShowOutput -or $exitCode -ne 0) {
             if ($output.Result) { Write-Host $output.Result }
             if ($errors.Result) { Write-Host $errors.Result }
+        }
+        if ($RequiredReceipt -and ($output.Result -notmatch $RequiredReceipt -or
+            ($output.Result + $errors.Result) -match '(?i)Warning:|This line will never execute|appears to never be assigned')) {
+            throw "$Label did not produce a clean completion receipt."
         }
         $result = if ($exitCode -eq 0) { 'PASS' } else { "FAIL (exit $exitCode)" }
         Step "$Label exited with code $exitCode"
@@ -468,6 +472,13 @@ try {
         throw 'Diagnostic privacy runtime fixture failed; packaging stopped.'
     }
 
+
+    Step 'Testing custom client cache with disposable AutoHotkey fixtures'
+    $clientCacheFixture = Join-Path $projectRoot 'scripts\test-custom-client-cache.ahk'
+    $clientCacheExit = Invoke-BuildProcess $base ('/ErrorStdOut "' + $clientCacheFixture + '"') 'Custom client cache fixtures' 60000 -ShowOutput -RequiredReceipt '(?m)^COMPLETE \| Custom client cache fixtures \| 24\r?$'
+    if ($clientCacheExit -ne 0) {
+        throw 'Custom client cache runtime fixture failed; packaging stopped.'
+    }
 
     # Check the COMPLETE launcher source before staging/embed compilation.
     # #Warn issues such as an undeclared AHK built-in can fail Ahk2Exe

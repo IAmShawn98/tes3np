@@ -56,10 +56,8 @@ CleanupStaleLauncherData()
                 try FileDelete(A_LoopFileFullPath)
         }
 
-    ; Only the uncommitted copy is disposable. Recovery owns overrides/previous.
-    customClient := root "\custom-client"
-    if IsPlainLauncherFolder(customClient) && IsOldLauncherFile(customClient "\incoming", 1)
-        DeleteLauncherStagingTree(customClient "\incoming")
+    ; Custom-client transactions own their staging and recovery trees.
+    ; Do not age-delete even legacy incoming while another launcher may own it.
 
     portraits := root "\portraits"
     if IsPlainLauncherFolder(portraits)
@@ -125,16 +123,8 @@ CleanupStaleLauncherData()
         PruneLauncherCache(root "\resources", "i)^v-[0-9a-f]{20}$", "resource-version.txt",
             [BundledResourceRoot], 30)
     }
-    ; Game clients can outlive the launcher. Leave all runtimes alone while
-    ; any TES3MP process may still read its DLLs, layouts, or configuration.
-    if !Client.Enabled && !ProcessExist("tes3mp.exe")
-    {
-        keep := []
-        SplitPath(IniRead(DataFile, "Launch", "CustomExecutable", ""), , &folder)
-        if folder != ""
-            keep.Push(folder)
-        PruneLauncherCache(root "\client-cache", "i)^(merged-)?[0-9a-f]{8}(-[0-9a-f]{32})?$", ".ready", keep, 30)
-    }
+    ; Managed client generations and legacy caches may have live or pending
+    ; readers in other launcher processes. Retain them for safe maintenance.
 }
 
 IsMacroImportFolderName(name)
