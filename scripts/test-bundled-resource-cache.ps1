@@ -15,7 +15,7 @@ if ([IO.Path]::GetFullPath($FixtureRoot) -ine [IO.Path]::GetFullPath($expectedRo
 function Assert-PlainDirectory([string]$Path) {
     $directory = Get-Item -LiteralPath $Path -Force
     while ($null -ne $directory) {
-        if (!$directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        if (!(($directory.Attributes -band [IO.FileAttributes]::Directory)) -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw 'Resource fixture directory is unsafe.'
         }
         $directory = $directory.Parent
