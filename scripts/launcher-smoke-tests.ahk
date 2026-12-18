@@ -610,8 +610,9 @@ CheckExpansionPackToggleState()
             || RestoreExistingExpansionPackVerification(config, crc, "v0.2c")
             throw Error("A modified ESP must invalidate the recovered trust and official comparison.")
 
-        ; Reusing an official checksum must not override a conflicting version
-        ; declared by the installed plugin's TES3/HEDR description.
+        ; A descriptive header can lag the published ZIP release name.
+        ; The current official checksum covers that header as well as the
+        ; rest of the ESP; an unrelated checksum still cannot restore trust.
         FileDelete(esp)
         header := Buffer(336, 0)
         NumPut("UInt", 0x33534554, "UInt", 320, header, 0) ; TES3 record
@@ -626,11 +627,57 @@ CheckExpansionPackToggleState()
         headerCrc := ExpansionPackEspChecksum(esp)
         if TES3MPReadExpansionHeaderVersion(esp) != "v0.2a"
             throw Error("The test ESP must expose its declared version.")
-        if RestoreExistingExpansionPackVerification(config, headerCrc, "v0.2c")
-            throw Error("An official attachment with a different version must not restore trust.")
-        if !RestoreExistingExpansionPackVerification(config, headerCrc, "v0.2a")
+        if !RestoreExistingExpansionPackVerification(config, headerCrc, "v0.2c")
             || !ExpansionPackInstalled(game, config)
-            throw Error("An installed ESP with matching checksum and version must be recoverable.")
+            || InstalledExpansionPackVersion(headerCrc) != "v0.2c"
+            throw Error("An official checksum match must recover a stale descriptive header.")
+
+        ; Fresh AppData: no saved Morrowind/config location or verification
+        ; record. The active config discovers the GOTY game and an arbitrary
+        ; separately configured Unicode data directory without a content entry.
+        alternate := root "\Mods Caf" Chr(0xE9) "\Custom Pack"
+        DirCreate(alternate)
+        alternateEsp := alternate "\NP Expansion Pack.esp"
+        FileMove(esp, alternateEsp)
+        IniDelete(DataFile, "Patch")
+        IniDelete(DataFile, "ExpansionPack")
+        FileDelete(config)
+        FileAppend('data="' data '"`r`ndata="' alternate '"`r`ndata="' alternate '\."'
+            . "`r`ncontent=Morrowind.esm`r`n", config, "UTF-8-RAW")
+        originalConfig := FileRead(config, "UTF-8")
+        paths := ExpansionPackEspPaths(FindMorrowindFolder(config), config)
+        if paths.Length != 1 || !ExpansionPackContainsPath(paths, alternateEsp)
+            throw Error("Configured arbitrary data path discovery or deduplication failed.")
+        if !ExpansionPackNeedsOfficialVerification(config)
+            || !RestoreExistingExpansionPackVerification(config, headerCrc, "v0.2c")
+            || !ExpansionPackInstalled(game, config) || ExpansionPackInLoadOrder(config)
+            || FileRead(config, "UTF-8") != originalConfig
+            throw Error("Automatic fresh-profile recovery must preserve a disabled load order.")
+        IniDelete(DataFile, "ExpansionPack")
+        outside := root "\NP Expansion Pack.esp"
+        FileCopy(alternateEsp, outside)
+        reason := ""
+        if !ExpansionPackIsEspSelection(alternateEsp)
+            || RestoreExistingExpansionPackVerification(config, headerCrc, "v0.2c", "", outside, &reason)
+            || reason = "" || IniRead(DataFile, "ExpansionPack", "VerifiedEspPath", "") != ""
+            throw Error("An ESP outside the discovered data folders must not establish trust.")
+        FileCopy(alternateEsp, esp)
+        FileAppend("different bytes", esp, "UTF-8-RAW")
+        if RestoreExistingExpansionPackVerification(config, headerCrc, "v0.2c", "", alternateEsp, &reason)
+            || reason = "" || IniRead(DataFile, "ExpansionPack", "VerifiedEspPath", "") != ""
+            throw Error("A conflicting configured ESP must block recovery.")
+        FileDelete(esp)
+        FileCopy(alternateEsp, esp)
+        if !RestoreExistingExpansionPackVerification(config, headerCrc, "v0.2c", "", alternateEsp, &reason)
+            || reason != "" || IniRead(DataFile, "ExpansionPack", "VerifiedEspPath", "") != alternateEsp
+            || !ExpansionPackInstalled(game, config) || FileRead(config, "UTF-8") != originalConfig
+            || SHA256File(alternateEsp) != SHA256File(outside)
+            throw Error("Manual ESP recovery must save the chosen discovered path without copying or enabling.")
+        FileDelete(alternateEsp)
+        IniDelete(DataFile, "ExpansionPack")
+        if RestoreExistingExpansionPackVerification(config, headerCrc, "v0.2c", "", alternateEsp, &reason)
+            || reason = ""
+            throw Error("A removed selected ESP must not be silently replaced by another copy.")
     }
     catch Error as err
     {

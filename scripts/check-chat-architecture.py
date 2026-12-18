@@ -962,7 +962,7 @@ expect(
     and 'try WinActivate("ahk_id " dialog.Hwnd)' in mismatch_dialog
     and 'nativeStatus := dialog.Add("Text", "x25 y508 w610 h44 cD8C38C BackgroundTrans +Wrap",' in mismatch_dialog
     and 'AddStyledButton(dialog, 300, 580, 180, 38,' in mismatch_dialog
-    and '"Repair / Install ZIP"' in mismatch_dialog
+    and '"Browse for Pack"' in mismatch_dialog
     and 'Open Expansion Pack Downloads' in bootstrap,
 )
 expect(
@@ -1162,7 +1162,7 @@ expect(
     'ShowExpansionInstallPrompt()' in patcher
     and 'CreateGoldNativePrompt(LauncherGui, "Install Expansion Pack", 680, 256)' in patcher
     and '"Download and Install"' in patcher
-    and '"Choose ZIP or Folder"' in patcher
+    and '"Browse for Pack"' in patcher
     and in_order(expansion_toggle_action, "ShowExpansionInstallPrompt()", "PrepareExpansionOpenMWConfiguration(cfg, morrowind)")
     and in_order(
         expansion_upload,
@@ -1193,7 +1193,7 @@ expect(
         first_install_prompt,
         '"Download and Install"',
         'CloseExpansionInstallPrompt.Bind(prompt, "Download")',
-        '"Choose ZIP or Folder"',
+        '"Browse for Pack"',
         'CloseExpansionInstallPrompt.Bind(prompt, "Upload")',
         '"Cancel"',
         'CloseExpansionInstallPrompt.Bind(prompt, "Cancel")',
@@ -1206,7 +1206,7 @@ expect(
     'CreateGoldNativePrompt(LauncherGui, title, 700, 318)' in patcher
     and 'ShowExpansionAutoFailureDialog(reason := "", stage := "Download", retry := 0)' in patcher
     and 'AddStyledButton(prompt, 30, 254 + extra, 185, 38, "Try Again",' in patcher
-    and 'AddStyledButton(prompt, 230, 254 + extra, 270, 38, "Choose ZIP or Folder",' in patcher
+    and 'AddStyledButton(prompt, 230, 254 + extra, 270, 38, "Browse for Pack",' in patcher
     and 'AddStyledButton(prompt, 515, 254 + extra, 155, 38, "Cancel",' in patcher
     and 'CloseGoldNativePrompt(prompt)' in patcher
     and 'if action = "Retry"' in patcher
@@ -1238,8 +1238,8 @@ expect(
     and 'File.Delete(partial)' in source
     and 'if (!accepted && completed!=null) try { File.Delete(completed); }' in source
     and 'TES3MPExpansionDownloadProgress(wParam, lParam, msg, hwnd)' in mismatch
-    and 'TES3MPExpansionRevealRepair("Automatic download unavailable. Choose Repair / Install ZIP.")' in mismatch
-    and 'Repair / Install ZIP' in mismatch
+    and 'TES3MPExpansionRevealRepair("Automatic download unavailable. Choose Browse for Pack.")' in mismatch
+    and 'Browse for Pack' in mismatch
     and 'if !autoApproved && MsgBox(' in expansion_upload
     and 'StartExpansionImportWorker(package, morrowind, config, package)' in expansion_upload
     and 'AutoDownloadedZip: autoDownloadedZip' in expansion_upload
@@ -1728,7 +1728,7 @@ expect(
     and "Remove-Item (Join-Path $projectRoot 'dist') -Recurse" not in windows_build,
 )
 expect(
-    "One native Windows Explorer-style source browser picks ZIP or extracted folder",
+    "One native Windows Explorer-style source browser picks ZIP, ESP or extracted folder",
     'package := SelectExpansionPackagePath()' in expansion_upload
     and 'InstallSelectedExpansionPackage(package)' in expansion_upload
     and 'StartExpansionImportWorker(package, morrowind, config)' in expansion_upload
@@ -1744,6 +1744,14 @@ expect(
     and "'Staged AutoHotkey launcher warnings detected before compilation.'" in windows_build
     and 'DirExist(package)' in expansion_upload
     and 'StrLower(extension) = "zip"' in expansion_upload
+    and 'ExpansionPackIsEspSelection(package)' in expansion_upload
+    and 'RecoverSelectedExpansionPack(package)' in expansion_upload
+    and 'TES3MPCheckExpansionBeforeAction(config, continuation, false, enabled, package)' in expansion_upload
+    and 'ExpansionPackPreflight.SelectedEsp' in mismatch
+    and 'IsSupportedPath(path)' in expansion_picker
+    and 'String.Equals(Path.GetFileName(path), "NP Expansion Pack.esp"' in expansion_picker
+    and 'ExpansionPackContainsPath(paths, selectedEsp)' in patcher
+    and 'Manual ESP recovery must save the chosen discovered path' in launcher_smoke_tests
     and 'ChooseExpansionPackageSource' not in expansion_upload
     and 'Select ZIP (Recommended)' not in expansion_upload
     and 'System.IO.Compression' not in expansion_picker

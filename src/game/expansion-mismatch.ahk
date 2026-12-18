@@ -359,7 +359,7 @@ TES3MPExpansionCancelNativeDownload()
         CloseTES3MPExpansionMismatchDialog(ExpansionMismatchDialog, ExpansionMismatchSlot)
 }
 
-TES3MPCheckExpansionBeforeAction(config, onContinue, authenticate := false, reviewOnly := false)
+TES3MPCheckExpansionBeforeAction(config, onContinue, authenticate := false, reviewOnly := false, selectedEsp := "")
 {
     global ExpansionMismatchDialog, ExpansionMismatchSlot, ExpansionPackPreflight, ExpansionAutoFailurePromptGui
     if IsObject(ExpansionAutoFailurePromptGui)
@@ -375,12 +375,12 @@ TES3MPCheckExpansionBeforeAction(config, onContinue, authenticate := false, revi
         return true
     }
     localChecksum := TES3MPExpansionCallNativeUi("InstalledExpansionPackChecksum", config)
-    needsRecovery := localChecksum != ""
-        && TES3MPExpansionCallNativeUi("ExpansionPackNeedsOfficialVerification", config)
+    needsRecovery := selectedEsp != ""
+        || TES3MPExpansionCallNativeUi("ExpansionPackNeedsOfficialVerification", config)
     alreadyEnabled := TES3MPExpansionCallNativeUi("ExpansionPackInLoadOrder", config)
     ExpansionPackPreflight := {Checksum: localChecksum, Continue: onContinue,
         Waiting: true, Config: config, NeedsRecovery: needsRecovery,
-        AlreadyEnabled: alreadyEnabled, ReviewOnly: reviewOnly}
+        AlreadyEnabled: alreadyEnabled, ReviewOnly: reviewOnly, SelectedEsp: selectedEsp}
     ShowTES3MPExpansionMismatchDialog("Preflight")
     dialog := ExpansionMismatchDialog
     if !IsObject(dialog)
@@ -388,10 +388,10 @@ TES3MPCheckExpansionBeforeAction(config, onContinue, authenticate := false, revi
         ExpansionPackPreflight := 0
         TES3MPExpansionCallNativeUi("ShowExpansionAutoFailureDialog",
             "The update check could not open.", "Check",
-            TES3MPCheckExpansionBeforeAction.Bind(config, onContinue, true, reviewOnly))
+            TES3MPCheckExpansionBeforeAction.Bind(config, onContinue, true, reviewOnly, selectedEsp))
         return true
     }
-    ExpansionPackPreflight.Retry := TES3MPCheckExpansionBeforeAction.Bind(config, onContinue, true, reviewOnly)
+    ExpansionPackPreflight.Retry := TES3MPCheckExpansionBeforeAction.Bind(config, onContinue, true, reviewOnly, selectedEsp)
     ExpansionPackPreflight.Deadline := TES3MPExpansionPreflightUnavailable.Bind(dialog,
         "Discord did not finish checking for the latest pack.")
     if authenticate
@@ -487,28 +487,38 @@ TES3MPExpansionStartDiscoveredZip(slot, status)
                 TES3MPExpansionPreflightUnavailable(dialog, "No official Expansion Pack release was found in Discord.")
                 return
             }
+            ; Recovery always requires the fresh authenticated checksum, even
+            ; when the historical cache contains a matching attachment checksum.
+            if ExpansionPackPreflight.NeedsRecovery
+            {
+                if ExpansionMismatchZipChecksum = ""
+                {
+                    TES3MPExpansionPreflightUnavailable(dialog,
+                        "Could not verify the existing Expansion Pack against the current official ZIP.")
+                    return
+                }
+                ; No common checksum means copies may be missing, unreadable
+                ; or different. Do not turn that into an automatic replacement.
+                if installedChecksum = ""
+                {
+                    TES3MPExpansionPreflightUnavailable(dialog,
+                        "Installed Expansion Pack copies could not be read or do not agree.")
+                    return
+                }
+            }
             if packMatches
             {
-                ; A matched checksum is not, by itself, an installed trust
-                ; record. On fresh installs, rebuild that record only from
-                ; the current authenticated official ZIP lookup, never from
-                ; historical cached attachment checksums.
                 recoveredExisting := false
                 if ExpansionPackPreflight.NeedsRecovery
                 {
-                    if ExpansionMismatchZipChecksum = ""
-                    {
-                        TES3MPExpansionPreflightUnavailable(dialog,
-                            "Could not verify the existing Expansion Pack against the current official ZIP.")
-                        return
-                    }
+                    failure := ""
                     recoveredExisting := TES3MPExpansionCallNativeUi(
                         "RestoreExistingExpansionPackVerification", ExpansionPackPreflight.Config,
-                        ExpansionMismatchZipChecksum, version, attachment)
+                        ExpansionMismatchZipChecksum, version, attachment, ExpansionPackPreflight.SelectedEsp, &failure)
                     if !recoveredExisting
                     {
-                        TES3MPExpansionPreflightUnavailable(dialog,
-                            "The existing Expansion Pack could not be verified. Retry the official check or choose the official ZIP.")
+                        TES3MPExpansionPreflightUnavailable(dialog, failure != "" ? failure
+                            : "The existing Expansion Pack could not be verified.")
                         return
                     }
                     LogLauncherEvent("EXPANSION | Existing pack matched current official ZIP; no reinstall required.")
@@ -516,6 +526,12 @@ TES3MPExpansionStartDiscoveredZip(slot, status)
                 else
                     LogLauncherEvent("EXPANSION | Pre-launch check matched the official pack.")
                 TES3MPExpansionContinuePreflight(dialog, recoveredExisting)
+                return
+            }
+            if ExpansionPackPreflight.SelectedEsp != ""
+            {
+                TES3MPExpansionPreflightUnavailable(dialog,
+                    "The selected installed ESP does not match the latest official Expansion Pack.")
                 return
             }
             ExpansionPackPreflight.Waiting := false
@@ -672,7 +688,7 @@ TES3MPExpansionRetryNativeProgress(dialog)
     if !TES3MPExpansionBeginNativeProgress()
     {
         ExpansionAutoDownloadAttempted := true
-        TES3MPExpansionRevealRepair("Native download window could not initialize. Retry or use Repair / Install ZIP.")
+        TES3MPExpansionRevealRepair("Native download window could not initialize. Retry or use Browse for Pack.")
         return
     }
     LogLauncherEvent("EXPANSION | Native download progress recovered on deferred retry.")
@@ -692,7 +708,7 @@ TES3MPExpansionDiscoveryDeadline(dialog)
         || (ExpansionMismatchMode != "Update"
             && (ExpansionMismatchMode != "Install" || !IsObject(ExpansionAutoProgressFrame)))
         return
-    TES3MPExpansionRevealRepair("Official ZIP discovery timed out. Retry or choose Repair / Install ZIP.")
+    TES3MPExpansionRevealRepair("Official ZIP discovery timed out. Retry or choose Browse for Pack.")
 }
 
 ; The native explanation opens immediately. Discord-backed ZIP discovery
@@ -850,7 +866,7 @@ ShowTES3MPExpansionMismatchDialog(mode := "Mismatch", authConfirmed := false)
         help := mode = "Browse"
             ? "The Expansion Pack is optional. Your existing game and other mods won't be changed "
                 . "until you select a downloaded file to install."
-            : "The manual repair option uses the same backed-up installer. Other mods are preserved."
+            : "Manual imports use the backed-up installer. Existing ESP recovery does not replace game files."
     }
     else
     {
@@ -865,11 +881,11 @@ ShowTES3MPExpansionMismatchDialog(mode := "Mismatch", authConfirmed := false)
     dialog.Add("Text", "x25 y74 w610 h74 BackgroundTrans", intro)
     instructions := mode = "Install"
         ? "Automatic setup didn't finish. Click Download and Install to retry the "
-            . "latest official ZIP, or use Repair / Install ZIP for your own complete "
-            . "download. If Discord isn't connected, sign in through Game Chat."
+            . "latest official ZIP, or use Browse for Pack to select a ZIP, folder or installed ESP. "
+            . "If Discord isn't connected, sign in through Game Chat."
         : "Click the latest Expansion Pack ZIP below to download it through your browser. "
-            . "When the download finishes, click Install ZIP to select the ZIP "
-            . "or its extracted folder and import it safely."
+            . "Use Browse for Pack to install a ZIP or extracted folder, "
+            . "or verify an existing installed ESP."
     dialog.Add("Text", "x25 y159 w610 h88 BackgroundTrans", instructions)
     dialog.Add("Text", "x25 y256 w610 h66 BackgroundTrans", help)
     SetAccessibleTextFont(dialog, "s10 Bold cC5A45C", LauncherThemeFont())
@@ -905,7 +921,7 @@ ShowTES3MPExpansionMismatchDialog(mode := "Mismatch", authConfirmed := false)
     dialog.Add("Link", "x25 y553 w610 h22",
         '<a href="https://discord.com/channels/509601787901116437/1555049936800718928">Open the download channel in Discord if the embed is unavailable</a>')
     AddStyledButton(dialog, 300, 580, 180, 38,
-        mode = "Install" ? "Repair / Install ZIP" : "Install ZIP",
+        "Browse for Pack",
         (*) => CloseTES3MPExpansionMismatchDialog(dialog, downloadSlot.Hwnd, true))
     AddStyledButton(dialog, 490, 580, 140, 38, "Cancel",
         (*) => CloseTES3MPExpansionMismatchDialog(dialog, downloadSlot.Hwnd))
@@ -1168,13 +1184,13 @@ TES3MPExpansionRequestAutoInstall(slotHwnd, statusControl)
         return
     if ExpansionMismatchZipUrl = ""
     {
-        TES3MPExpansionRevealRepair("Could not confirm the official ZIP. Retry or use Repair / Install ZIP.")
+        TES3MPExpansionRevealRepair("Could not confirm the official ZIP. Retry or use Browse for Pack.")
         return
     }
     if !RegExMatch(ExpansionMismatchZipUrl, "i)^https://(?:cdn\.discordapp\.com|media\.discordapp\.net)/attachments/[^?#]+\.zip(?:[?#]|$)")
         || RegExMatch(ExpansionMismatchZipUrl, '[\s"<>]') || StrLen(ExpansionMismatchZipUrl) > 4000
     {
-        TES3MPExpansionRevealRepair("Invalid Discord download link. Use Repair / Install ZIP.")
+        TES3MPExpansionRevealRepair("Invalid Discord download link. Use Browse for Pack.")
         return
     }
     attachment := TES3MPExpansionAttachmentPath(ExpansionMismatchZipUrl)
@@ -1182,7 +1198,7 @@ TES3MPExpansionRequestAutoInstall(slotHwnd, statusControl)
         Version: TES3MPExpansionVersionFromAttachment(attachment), Attachment: attachment}
     if !SendLauncherChatCommand(13, slotHwnd)
     {
-        TES3MPExpansionRevealRepair("Automatic download unavailable. Choose Repair / Install ZIP.")
+        TES3MPExpansionRevealRepair("Automatic download unavailable. Choose Browse for Pack.")
         return
     }
     ExpansionAutoDownloadActive := true
@@ -1215,7 +1231,7 @@ TES3MPExpansionDownloadProgress(wParam, lParam, msg, hwnd)
         return 0
     if wParam < 0 || wParam > 99
     {
-        TES3MPExpansionRevealRepair("Automatic download failed. Retry or choose Repair / Install ZIP.")
+        TES3MPExpansionRevealRepair("Automatic download failed. Retry or choose Browse for Pack.")
         return 0
     }
     label := wParam = 0 ? "Connecting to official download..." : "Downloading Expansion Pack... " wParam "%"

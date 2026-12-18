@@ -26,9 +26,8 @@ UploadExpansionFromFile(args*)
         InstallSelectedExpansionPackage(package, true)
         return
     }
-    ; One native Explorer-style picker handles both kinds of complete pack.
-    ; Standard Open selects ZIPs; "Use This Folder" returns the extracted
-    ; package folder from the same dialog, without a second selector.
+    ; One native Explorer-style picker handles ZIPs, extracted folders,
+    ; and existing installed ESPs. ESP recovery never invokes the importer.
     ShowLauncherWindow(true)
     package := SelectExpansionPackagePath()
     if package != ""
@@ -63,8 +62,9 @@ SelectExpansionPackagePath()
         {
             package := Trim(FileRead(resultPath, "UTF-8"), Chr(13) Chr(10))
             SplitPath(package, , , &extension)
-            if !DirExist(package) && !(FileExist(package) && StrLower(extension) = "zip")
-                throw Error("Choose an existing Expansion Pack ZIP or extracted folder.")
+            if !DirExist(package) && !(FileExist(package) && (StrLower(extension) = "zip"
+                || ExpansionPackIsEspSelection(package)))
+                throw Error("Choose an existing Expansion Pack ZIP, ESP or extracted folder.")
         }
     }
     catch Error as err
@@ -85,8 +85,43 @@ SelectExpansionPackagePath()
     return package
 }
 
+ExpansionPackIsEspSelection(package)
+{
+    SplitPath(package, &name)
+    return StrLower(name) = "np expansion pack.esp" && FileExist(package) && !DirExist(package)
+}
+
+RecoverSelectedExpansionPack(package)
+{
+    if PatchInProgress() || !CanUseNPLauncher()
+        return
+    if ProcessExist("tes3mp.exe") || ProcessExist("openmw.exe") || ProcessExist("openmw-launcher.exe")
+    {
+        MsgBox("Close all TES3MP/OpenMW games before recovering the Expansion Pack.", "Expansion Pack", "Icon!")
+        return
+    }
+    config := PatchConfigurationPath()
+    if !ExpansionPackContainsPath(ExpansionPackEspPaths(FindMorrowindFolder(config), config), package)
+    {
+        MsgBox("The selected ESP is not in the detected Morrowind Data Files or an active OpenMW data folder."
+            . "`n`nChoose the installed ESP, or configure its data folder in OpenMW first.", "Expansion Pack", "Icon!")
+        return
+    }
+    enabled := ExpansionPackInLoadOrder(config)
+    continuation := (*) => ApplyExpansionPackToggle(true)
+    if enabled
+        continuation := (*) => RefreshExpansionPackToggle()
+    TES3MPCheckExpansionBeforeAction(config, continuation, false, enabled, package)
+}
+
 InstallSelectedExpansionPackage(package, autoApproved := false)
 {
+    ; Standalone ESPs selected by the user are recovery sources, not imports.
+    if !autoApproved && !DirExist(package) && ExpansionPackIsEspSelection(package)
+    {
+        RecoverSelectedExpansionPack(package)
+        return
+    }
     ; Revalidate the approved automatic download after any deferred setup.
     if autoApproved
     {

@@ -1,7 +1,7 @@
-# Native Windows Explorer-style unified ZIP/folder chooser.
+# Native Windows Explorer-style unified ZIP/ESP/folder chooser.
 # The standard Common Item Dialog cannot return files AND directories via its
 # stock Open button. Add "Use This Folder" to the SAME native file dialog:
-# Open -> ZIP, Use This Folder -> selected/current extracted folder.
+# Open -> ZIP or ESP, Use This Folder -> selected/current extracted folder.
 # This helper selects a path only; it never modifies game files.
 param(
     [string]$ResultFile = '',
@@ -188,13 +188,13 @@ namespace TES3NP.Expansion
             Marshal.ThrowExceptionForHR(dialog.GetOptions(out opts));
             Marshal.ThrowExceptionForHR(dialog.SetOptions(opts | FilesystemOnly | NoChangeDir | FileMustExist | PathMustExist));
             var types = new FilterSpec[] {
-                new FilterSpec { Name = "Expansion Pack ZIP (*.zip)", Pattern = "*.zip" },
+                new FilterSpec { Name = "Expansion Pack (*.zip;*.esp)", Pattern = "*.zip;*.esp" },
                 new FilterSpec { Name = "All Files (*.*)", Pattern = "*.*" }
             };
             Marshal.ThrowExceptionForHR(dialog.SetFileTypes((uint)types.Length, types));
             Marshal.ThrowExceptionForHR(dialog.SetFileTypeIndex(1));
-            Marshal.ThrowExceptionForHR(dialog.SetTitle("Choose an NP Expansion Pack ZIP or folder"));
-            Marshal.ThrowExceptionForHR(dialog.SetOkButtonLabel("Open ZIP"));
+            Marshal.ThrowExceptionForHR(dialog.SetTitle("Choose an NP Expansion Pack ZIP, ESP or folder"));
+            Marshal.ThrowExceptionForHR(dialog.SetOkButtonLabel("Open"));
             Marshal.ThrowExceptionForHR(custom.AddPushButton(ChooseFolderButton, "Use This Folder"));
 
             // A remembered shell location may supersede this default.
@@ -230,15 +230,21 @@ namespace TES3NP.Expansion
                     if (result == null) throw new InvalidOperationException("The picker returned no selected item.");
                     try {
                         string path = ItemPath(result);
-                        if (Directory.Exists(path) ||
-                            (File.Exists(path) && String.Equals(Path.GetExtension(path), ".zip", StringComparison.OrdinalIgnoreCase)))
+                        if (IsSupportedPath(path))
                             return path;
-                        throw new InvalidOperationException("Choose a ZIP, or use the 'Use This Folder' button.");
+                        throw new InvalidOperationException("Choose an Expansion Pack ZIP, NP Expansion Pack.esp, or use the 'Use This Folder' button.");
                     } finally { Marshal.ReleaseComObject(result); }
                 }
                 finally { dialog.Unadvise(cookie); GC.KeepAlive(events); }
             }
             finally { Marshal.ReleaseComObject(dialog); }
+        }
+
+        public static bool IsSupportedPath(string path)
+        {
+            return Directory.Exists(path) || (File.Exists(path) &&
+                (String.Equals(Path.GetExtension(path), ".zip", StringComparison.OrdinalIgnoreCase)
+                 || String.Equals(Path.GetFileName(path), "NP Expansion Pack.esp", StringComparison.OrdinalIgnoreCase)));
         }
 
         // Noninteractive build preflight: construct the native COM dialog,
@@ -263,6 +269,21 @@ try {
     Add-Type -TypeDefinition $source -Language CSharp -ErrorAction Stop
     if ($SmokeTest) {
         [TES3NP.Expansion.NativePicker]::SmokeTest()
+        $fixture = Join-Path ([IO.Path]::GetTempPath()) ('tes3np-picker-' + [guid]::NewGuid().ToString('N'))
+        try {
+            $null = [IO.Directory]::CreateDirectory($fixture)
+            foreach ($name in @('NP Expansion Pack.esp', 'pack.zip', 'other.esp')) {
+                [IO.File]::WriteAllText((Join-Path $fixture $name), 'fixture')
+            }
+            foreach ($path in @($fixture, (Join-Path $fixture 'NP Expansion Pack.esp'), (Join-Path $fixture 'pack.zip'))) {
+                if (![TES3NP.Expansion.NativePicker]::IsSupportedPath($path)) { throw 'Valid picker source rejected.' }
+            }
+            foreach ($name in @('other.esp', 'missing.zip')) {
+                if ([TES3NP.Expansion.NativePicker]::IsSupportedPath((Join-Path $fixture $name))) { throw 'Invalid picker source accepted.' }
+            }
+        } finally {
+            if ([IO.Directory]::Exists($fixture)) { [IO.Directory]::Delete($fixture, $true) }
+        }
         Write-Host 'Unified native Expansion Pack picker COM smoke test passed.'
         exit 0
     }

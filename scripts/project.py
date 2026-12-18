@@ -272,7 +272,7 @@ def check(allow_missing_payload: bool = False) -> None:
         'ExpansionDiscordPromptPending := 0',
         'Sign in through Game Chat to view the latest official Expansion Pack ZIP',
         'AddStyledButton(dialog, 300, 580, 180, 38,',
-        '"Repair / Install ZIP"',
+        '"Browse for Pack"',
     )):
         errors.append("Expansion Pack dialog must always open, support retries, and clear pending authentication.")
     if 'Open Expansion Pack Downloads' not in bootstrap:

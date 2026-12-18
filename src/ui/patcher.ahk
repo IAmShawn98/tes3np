@@ -386,69 +386,89 @@ ExpansionPackInstalled(morrowind, config)
 ; Recover a missing local record only after an authenticated, current
 ; official ZIP supplied its verified ESP checksum and release name.
 ; Existing copies must all agree; a cached historical checksum is insufficient.
-RestoreExistingExpansionPackVerification(config, officialChecksum, officialVersion, attachment := "")
+RestoreExistingExpansionPackVerification(config, officialChecksum, officialVersion, attachment := "",
+    selectedEsp := "", &failure := "")
 {
     global DataFile
+    failure := "The official Expansion Pack checksum or release name is unavailable."
     if !RegExMatch(officialChecksum, "i)^[0-9a-f]{8}$")
         || !RegExMatch(officialVersion, "i)^v\d{1,3}(?:\.\d{1,3}){1,3}[a-z]{0,3}$")
         return false
     checksum := StrUpper(officialChecksum)
     morrowind := FindMorrowindFolder(config)
     paths := ExpansionPackEspPaths(morrowind, config)
-    if !paths.Length || InstalledExpansionPackChecksum(config) != checksum
+    failure := "The installed ESP is no longer in a discovered game or OpenMW data folder."
+    if !paths.Length || (selectedEsp != "" && !ExpansionPackContainsPath(paths, selectedEsp))
         return false
 
-    verifiedPath := ""
+    verifiedPath := selectedEsp != "" ? ExpansionPackFullPath(selectedEsp) : paths[1]
     verifiedHash := ""
+    staleDescription := false
     for esp in paths
     {
         try
         {
+            failure := "An installed ESP differs from the current official Expansion Pack."
             if FileGetSize(esp) <= 0 || ExpansionPackEspChecksum(esp) != checksum
                 return false
-            ; A recognizable installed version must not contradict the
-            ; current official attachment name.
+            ; The official ZIP checksum covers the whole ESP, including its
+            ; descriptive header. A stale human-readable release label is not
+            ; independent byte evidence and must not prevent matched recovery.
             version := TES3MPReadExpansionHeaderVersion(esp)
             if version != "" && StrLower(version) != StrLower(officialVersion)
-                return false
+                staleDescription := true
+            failure := "Installed ESP copies could not be read or do not agree."
             hash := StrLower(SHA256File(esp))
             if !RegExMatch(hash, "i)^[0-9a-f]{64}$")
                 || (verifiedHash != "" && verifiedHash != hash)
                 return false
-            fullPath := ExpansionPackFullPath(esp)
-            if fullPath = ""
-                return false
-            if verifiedPath = ""
-                verifiedPath := fullPath
             verifiedHash := hash
         }
         catch
             return false
     }
-    ; Repeat checks before persisting, in case a game file changed mid-scan.
-    if verifiedPath = "" || InstalledExpansionPackChecksum(config) != checksum
+    ; Repeat discovery and compare the entire current set before persisting.
+    ; A newly added, removed or replaced copy must not inherit a trust record.
+    failure := "The installed Expansion Pack or its configured folders changed during verification."
+    latest := ExpansionPackEspPaths(FindMorrowindFolder(config), config)
+    if verifiedPath = "" || latest.Length != paths.Length || InstalledExpansionPackChecksum(config) != checksum
         return false
-    for esp in paths
+    for esp in latest
     {
         try
-            if StrLower(SHA256File(esp)) != verifiedHash
+        {
+            if !ExpansionPackContainsPath(paths, esp) || StrLower(SHA256File(esp)) != verifiedHash
                 return false
+        }
         catch
             return false
     }
+    failure := "The installed Expansion Pack matched, but its verification record could not be saved."
+    previousCritical := Critical("On")
     try
     {
-        IniWrite(verifiedPath, DataFile, "ExpansionPack", "VerifiedEspPath")
-        IniWrite(verifiedHash, DataFile, "ExpansionPack", "VerifiedEspSHA256")
+        ; Write both fields together. This section owns only the installed ESP
+        ; trust record; release history is saved separately.
+        IniWrite("VerifiedEspPath=" verifiedPath "`nVerifiedEspSHA256=" verifiedHash, DataFile, "ExpansionPack")
         if !ExpansionPackInstalled(morrowind, config)
             return false
-        RememberExpansionPackVersion(checksum, officialVersion, attachment)
-        RefreshExpansionPackToggle()
+        ; Optional release-history/UI failures must not turn a successfully
+        ; persisted and re-read verification record into a false failure.
+        try RememberExpansionPackVersion(checksum, officialVersion, attachment)
+        catch
+            LogLauncherEvent("EXPANSION | Recovered verification; release history could not be saved.")
+        try RefreshExpansionPackToggle()
+        catch
+            LogLauncherEvent("EXPANSION | Recovered verification; status refresh failed.")
+        if staleDescription
+            LogLauncherEvent("EXPANSION | Official checksum matched; installed descriptive release label differs.")
         LogLauncherEvent("EXPANSION | Existing official pack verified; local installation record restored.")
+        failure := ""
         return true
     }
     catch
         return false
+    finally Critical(previousCritical)
 }
 
 ExpansionPackNeedsOfficialVerification(config)
@@ -497,16 +517,34 @@ ExpansionPackEspPaths(morrowind, config)
     }
     candidates := Map()
     candidates.CaseSense := "Off"
+    paths := []
     for folder in folders
     {
-        esp := RTrim(StrReplace(folder, "/", "\"), "\") "\NP Expansion Pack.esp"
-        if FileExist(esp)
+        ; Do not resolve a relative OpenMW data path against the launcher's
+        ; working directory, or search arbitrary drives. Only known absolute
+        ; game/data locations are candidates.
+        folder := StrReplace(folder, "/", "\")
+        if !RegExMatch(folder, 'i)^(?:[a-z]:\\|\\\\)')
+            continue
+        esp := ExpansionPackFullPath(RTrim(folder, "\") "\NP Expansion Pack.esp")
+        if esp != "" && FileExist(esp) && !DirExist(esp) && !candidates.Has(esp)
+        {
             candidates[esp] := true
+            paths.Push(esp)
+        }
     }
-    paths := []
-    for esp in candidates
-        paths.Push(esp)
     return paths
+}
+
+ExpansionPackContainsPath(paths, path)
+{
+    fullPath := ExpansionPackFullPath(path)
+    if fullPath = ""
+        return false
+    for esp in paths
+        if StrLower(esp) = StrLower(fullPath)
+            return true
+    return false
 }
 
 ExpansionPackEspChecksum(path)
@@ -570,13 +608,14 @@ InstalledExpansionPackVersion(checksum)
     global DataFile
     if RegExMatch(checksum, "i)^[0-9a-f]{8}$")
     {
+        ; Official checksum-to-release history is authoritative when available.
+        version := IniRead(DataFile, "ExpansionPackVersions", checksum, "")
+        if RegExMatch(version, "i)^v\d{1,3}(?:\.\d{1,3}){1,3}[a-z]{0,3}$")
+            return version
+
         version := ""
         try version := InstalledExpansionHeaderVersion(checksum)
         if version != ""
-            return version
-
-        version := IniRead(DataFile, "ExpansionPackVersions", checksum, "")
-        if RegExMatch(version, "i)^v\d{1,3}(?:\.\d{1,3}){1,3}[a-z]{0,3}$")
             return version
 
         version := ""
@@ -724,7 +763,7 @@ ApplyExpansionPackToggle(checked := false, disableUnverified := false)
             . "`n`nDisable this load-order entry?", "Expansion Pack", "YesNo Icon?") != "Yes"
             return
     }
-    if enable && !checked && FileExist(cfg) && ExpansionPackEspPaths(morrowind, cfg).Length
+    if enable && !checked && ExpansionPackEspPaths(morrowind, cfg).Length
         && TES3MPCheckExpansionBeforeAction(cfg, (*) => ApplyExpansionPackToggle(true))
         return
     if enable && !ExpansionPackInstalled(morrowind, cfg)
@@ -850,10 +889,10 @@ ShowExpansionInstallPrompt(onDecision := 0, installedVersion := "", updateVersio
     else
     {
         extra += AddGoldPromptCopy(prompt, 30, 89 + extra, 620, 81,
-            "Download and install the official Expansion Pack from Discord, or choose a ZIP or extracted folder you already downloaded.")
+            "Download and install the official Expansion Pack from Discord, or choose a ZIP, extracted folder or installed ESP.")
         AddStyledButton(prompt, 30, 189 + extra, 226, 38, "Download and Install",
             CloseExpansionInstallPrompt.Bind(prompt, "Download"))
-        AddStyledButton(prompt, 271, 189 + extra, 220, 38, "Choose ZIP or Folder",
+        AddStyledButton(prompt, 271, 189 + extra, 220, 38, "Browse for Pack",
             CloseExpansionInstallPrompt.Bind(prompt, "Upload"))
         AddStyledButton(prompt, 506, 189 + extra, 144, 38, "Cancel",
             CloseExpansionInstallPrompt.Bind(prompt, "Cancel"))
@@ -1009,10 +1048,10 @@ ShowExpansionAutoFailureDialog(reason := "", stage := "Download", retry := 0)
     title := stage = "Check" ? "Check Expansion Pack" : stage = "Install"
         ? "Expansion Pack Installation Failed" : "Expansion Pack Download Failed"
     explanation := stage = "Check"
-        ? "Try the Discord check again or choose an official Expansion Pack ZIP or extracted folder from your computer."
+        ? "Try the Discord check again or choose an official ZIP, extracted folder or installed ESP from your computer."
         : stage = "Install"
-        ? "Automatic installation could not be completed. Existing verified backups are preserved. Try the official download again, or choose your own Expansion Pack ZIP or extracted folder."
-        : "The automatic download could not be completed. You can try again, or choose an Expansion Pack ZIP or extracted folder already on your computer."
+        ? "Automatic installation could not be completed. Existing verified backups are preserved. Try the official download again, or choose an Expansion Pack ZIP, folder or installed ESP."
+        : "The automatic download could not be completed. You can try again, or choose an Expansion Pack ZIP, folder or installed ESP already on your computer."
     prompt := CreateGoldNativePrompt(LauncherGui, title, 700, 318)
     prompt.ExpansionRetry := retry
     SetAccessibleTextFont(prompt, "s17 Bold cC5A45C", LauncherThemeFont())
@@ -1032,7 +1071,7 @@ ShowExpansionAutoFailureDialog(reason := "", stage := "Download", retry := 0)
     }
     AddStyledButton(prompt, 30, 254 + extra, 185, 38, "Try Again",
         CloseExpansionAutoFailureDialog.Bind(prompt, "Retry"))
-    AddStyledButton(prompt, 230, 254 + extra, 270, 38, "Choose ZIP or Folder",
+    AddStyledButton(prompt, 230, 254 + extra, 270, 38, "Browse for Pack",
         CloseExpansionAutoFailureDialog.Bind(prompt, "Local"))
     AddStyledButton(prompt, 515, 254 + extra, 155, 38, "Cancel",
         CloseExpansionAutoFailureDialog.Bind(prompt, "Cancel"))
