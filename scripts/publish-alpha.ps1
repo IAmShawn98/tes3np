@@ -77,6 +77,9 @@ if ($hash -ine $CandidateSha256 -or
     (Get-Content -LiteralPath $checksumPath -Raw).TrimEnd() -cne "$hash  $packageName") {
     throw 'The draft ZIP or checksum differs from the reviewed candidate.'
 }
+# Independently bind the review to the actual draft target and downloaded bytes.
+python scripts/check-release-gates.py --tag $Tag --candidate-sha256 $hash --source-revision $revision
+if ($LASTEXITCODE -ne 0) { throw 'Candidate-specific release evidence validation failed.' }
 python scripts/check-windows-package.py $packagePath --require-console-client
 
 # Generate metadata from the reviewed bytes and the source revision that built them.

@@ -176,6 +176,9 @@ try {
     Step 'Validating source tree and patch manifest before packaging'
     $python = Get-Command python -ErrorAction SilentlyContinue
     if (!$python) { throw 'Python is required to generate embedded resources and validate the source tree.' }
+    Step 'Testing release evidence validation with inert fixtures'
+    & python (Join-Path $PSScriptRoot 'test-release-gates.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Release evidence fixture failed. Previous build artifacts were not removed.' }
     Step 'Validating deterministic bundled-resource manifest and extraction generation'
     & python (Join-Path $PSScriptRoot 'test-bundled-resource-generator.py')
     if ($LASTEXITCODE -ne 0) { throw 'Bundled resource generator fixture failed.' }

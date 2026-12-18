@@ -32,8 +32,15 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Test candidate release evidence validation
+        run: python scripts/test-release-gates.py
+
       - name: Verify release evidence and active-only Happy Hour
-        run: python scripts/check-release-gates.py
+        shell: pwsh
+        env:
+          TES3NP_RELEASE_TAG: ${{ inputs.tag }}
+          TES3NP_CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
+        run: python scripts/check-release-gates.py --tag $env:TES3NP_RELEASE_TAG --candidate-sha256 $env:TES3NP_CANDIDATE_SHA256
 
       - name: Validate source and checked-in payload
         run: python scripts/project.py check

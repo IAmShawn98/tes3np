@@ -37,6 +37,10 @@ try {
         Write-Host 'PASS | Complete Windows build' -ForegroundColor Green
     }
 
+    Write-Host 'REGRESSION | Candidate release evidence fixtures' -ForegroundColor Cyan
+    & python (Join-Path $PSScriptRoot 'test-release-gates.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Candidate release evidence fixture failed.' }
+
     # All three fixtures use only synthetic update data / the TEMP folder.
     # None performs an actual launcher update or changes a Morrowind install.
     Run-OfflineTest 'Updater source and version-contract checks' $windowsPowerShell (Join-Path $PSScriptRoot 'test-update-client.ps1')

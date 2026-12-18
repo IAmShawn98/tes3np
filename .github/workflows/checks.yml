@@ -31,6 +31,8 @@ jobs:
         run: python scripts/check-chat-architecture.py
       - name: Check diagnostic privacy contracts
         run: python scripts/check-diagnostic-privacy.py
+      - name: Test candidate release evidence validation
+        run: python scripts/test-release-gates.py
       - name: Test launcher updater validation
         shell: pwsh
         run: ./scripts/test-update-client.ps1
