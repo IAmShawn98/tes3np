@@ -205,7 +205,9 @@ StartOfficialCatalogWorker(mode, entry := 0, item := 0)
     DirCreate(folder)
     try
     {
-        helper := A_ScriptDir "\scripts\extension-catalog.ps1"
+        helper := BundledWorkerPath("extension-catalog.ps1")
+        if helper = ""
+            throw Error("Bundled helper could not be verified. Restart TES3NP.")
         powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
         command := '"' powershell '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' helper '" -Mode ' mode ' -Destination "' folder '"'
         if IsObject(entry)

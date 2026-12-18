@@ -468,13 +468,13 @@ StopLauncherUnreadReleaseCount()
 ; full update preview and never installs or downloads a launcher build.
 StartLauncherUnreadReleaseCount(installed, latest)
 {
-    global BundledResourceRoot, LauncherUnreadReleaseJob
+    global LauncherUnreadReleaseJob
     if IsObject(LauncherUnreadReleaseJob)
         return
     ParseTes3npVersion(installed)
     ParseTes3npVersion(latest)
-    script := (A_IsCompiled ? BundledResourceRoot : A_ScriptDir) "\scripts\fetch-release-notes.ps1"
-    if !FileExist(script)
+    script := BundledWorkerPath("fetch-release-notes.ps1")
+    if script = "" || !FileExist(script)
         return
     prefix := A_Temp "\tes3np-unread-" DllCall("GetCurrentProcessId", "UInt") "-" A_TickCount
     releaseFile := prefix "-releases.txt"

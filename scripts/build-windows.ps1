@@ -6,6 +6,7 @@ $ProgressPreference = 'SilentlyContinue'
 $script:RegressionResults = [System.Collections.Generic.List[string]]::new()
 $buildStarted = [DateTime]::UtcNow.ToString('o')
 $buildCompleted = $false
+$resourceFixtureSet = $false
 $menuReceipt = $null
 $extensionReviewReceipt = $null
 
@@ -175,6 +176,9 @@ try {
     Step 'Validating source tree and patch manifest before packaging'
     $python = Get-Command python -ErrorAction SilentlyContinue
     if (!$python) { throw 'Python is required to generate embedded resources and validate the source tree.' }
+    Step 'Validating deterministic bundled-resource manifest and extraction generation'
+    & python (Join-Path $PSScriptRoot 'test-bundled-resource-generator.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Bundled resource generator fixture failed.' }
     & python (Join-Path $PSScriptRoot 'project.py') check
     if ($LASTEXITCODE -ne 0) { throw 'Source validation failed. Previous build artifacts were not removed.' }
     Step 'Checking embedded Chat Host architecture before packaging'
@@ -566,7 +570,7 @@ Public redistribution/licensing review remains a separate release gate.
     $resourceIdentityPath = Join-Path $stageRoot 'bundled-resource-id.txt'
     if (!(Test-Path -LiteralPath $resourceIdentityPath -PathType Leaf)) { throw 'Missing bundled resource identity.' }
     $resourceIdentity = (Get-Content -LiteralPath $resourceIdentityPath -Raw -Encoding ASCII).Trim()
-    if ($resourceIdentity -notmatch '^v-[a-f0-9]{20}$') { throw 'Invalid bundled resource identity.' }
+    if ($resourceIdentity -notmatch '^v-[a-f0-9]{64}$') { throw 'Invalid bundled resource identity.' }
     $stageEntry = Join-Path $stageRoot 'tes3np.ahk'
     $entryText = [IO.File]::ReadAllText($stageEntry)
     $resourceSetupMarker = '; @bundled-resource-setup@'
@@ -577,8 +581,6 @@ Public redistribution/licensing review remains a separate release gate.
     $resourceSetup = @'
 #Include src\app\bundled-resources.generated.ahk
 PrepareBundledResources()
-if A_Args.Length && A_Args[1] = "--check-resources"
-    ExitApp(0)
 '@
     $entryText = [regex]::Replace($entryText, $markerLine, $resourceSetup)
     # The staged source and compiled UI probes need assets before font/painter initialization.
@@ -587,8 +589,13 @@ if A_Args.Length && A_Args[1] = "--check-resources"
         throw 'Expected exactly one launcher check dispatch in tes3np.ahk.'
     }
     $resourceProbeSetup = @'
+if A_Args.Length && A_Args[1] = "--check-resources"
+{
+    PrepareBundledResources(true)
+    ReportBundledResourceProbe(A_Args)
+}
 if LauncherCheckUsesThemeFont(A_Args)
-    PrepareBundledResources()
+    PrepareBundledResources(true)
 RunLauncherChecks(A_Args)
 '@
     $entryText = [regex]::Replace($entryText, $launcherChecksLine, $resourceProbeSetup)
@@ -638,18 +645,23 @@ RunLauncherChecks(A_Args)
         if (!$detail) { $detail = 'Unknown check' }
         throw "Compiled launcher validation failed: $detail (exit $checkCode)."
     }
-    # The --check smoke test exits before FileInstall runs. Exercise extraction
-    # separately to ensure runtime workers/artwork exist and no patch payload is embedded.
-    Step 'Validating standalone runtime resource extraction'
-    $extractCode = Invoke-BuildProcess $executable '--check-resources' 'Embedded resource extraction' 30000
-    if ($extractCode -ne 0) { throw "Embedded resource extraction failed with code $extractCode." }
-    # Verify this executable's unique version; do not overwrite/delete the
-    # resource folder that an older, still-running launcher may be using.
-    $resourceRoot = Join-Path (Join-Path $env:APPDATA 'tes3np\resources') $resourceIdentity
+    # Exercise the exact compiled EXE in an isolated, GUID-named build cache.
+    # Native UI probes below share the verified fixture, never the normal cache.
+    Step 'Validating standalone runtime resource extraction and repair'
+    $resourceFixture = Join-Path $buildRoot 'resource-fixture'
+    $null = New-Item -Path $resourceFixture -ItemType Directory
+    $oldResourceFixture = $env:TES3NP_RESOURCE_FIXTURE
+    $env:TES3NP_RESOURCE_FIXTURE = (Split-Path $buildRoot -Leaf).Substring(13)
+    $resourceFixtureSet = $true
+    [IO.File]::WriteAllText((Join-Path $resourceFixture 'fixture-owner.txt'), $env:TES3NP_RESOURCE_FIXTURE)
+    $resourceRoot = & (Join-Path $PSScriptRoot 'test-bundled-resource-cache.ps1') -Executable $executable -StageRoot $stageRoot -FixtureRoot $resourceFixture
+    if (!$resourceRoot -or !(Test-Path -LiteralPath $resourceRoot -PathType Container)) {
+        throw 'Compiled resource fixture did not return a verified generation.'
+    }
     $marker = Join-Path $resourceRoot 'resource-version.txt'
     if (!(Test-Path -LiteralPath $marker -PathType Leaf)) { throw "Compiled launcher did not complete resource extraction." }
     $markerText = (Get-Content -LiteralPath $marker -Raw -Encoding UTF8).Trim()
-    if (!$markerText.StartsWith($resourceIdentity.Substring(2), [StringComparison]::OrdinalIgnoreCase)) {
+    if ($markerText -cne $resourceIdentity.Substring(2)) {
         throw 'Compiled resource version marker mismatch.'
     }
     foreach ($asset in @('assets\backgrounds\character-book.png', 'assets\icons\tes3np.ico')) {
@@ -957,6 +969,7 @@ Bethesda Morrowind game data is not bundled and must be supplied by users.
     $buildCompleted = $true
 }
 finally {
+    if ($resourceFixtureSet) { $env:TES3NP_RESOURCE_FIXTURE = $oldResourceFixture }
     Save-RegressionReport
     Step 'Cleaning temporary build directory (best effort)'
     # Windows may temporarily lock the downloaded compiler or macro runtime.

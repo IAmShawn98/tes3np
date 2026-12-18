@@ -182,7 +182,8 @@ if ($entry -notmatch $startup -or
     $installSource -notmatch 'FileRead\(statePath, "UTF-8"\)' -or
     $installSource -notmatch 'lines\[2\] != "State=AWAITING_CONFIRMATION" \|\| lines\[3\] != "Version=" AppConfig\.Version' -or
     -not $builder.Contains('$resourceSetupMarker = ''; @bundled-resource-setup@''') -or
-    $builder -notmatch 'PrepareBundledResources\(\)\r?\nif A_Args\.Length && A_Args\[1\] = "--check-resources"') {
+    $builder -notmatch '(?m)^PrepareBundledResources\(\)\r?$' -or
+    $builder -notmatch 'if A_Args\.Length && A_Args\[1\] = "--check-resources"\r?\n\{\r?\n    PrepareBundledResources\(true\)\r?\n    ReportBundledResourceProbe\(A_Args\)') {
     throw 'Update acknowledgement must follow resource extraction and successful launcher startup.'
 }
 $worker = Get-Content -LiteralPath 'scripts/tes3np-updater.ps1' -Raw -Encoding UTF8

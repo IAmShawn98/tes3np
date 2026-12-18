@@ -1312,7 +1312,9 @@ ImportMacroPackage(*)
     {
         staging := MacroRoot "\import-" FormatTime(, "yyyyMMddHHmmss") "-" NewLauncherFileId()
         DirCreate(staging)
-        helper := A_ScriptDir "\scripts\import-macro.ps1"
+        helper := BundledWorkerPath("import-macro.ps1")
+        if helper = ""
+            throw Error("Bundled helper could not be verified. Restart TES3NP.")
         powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
         Run('"' powershell '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' helper '" -Archive "' archive '" -Destination "' staging '"', , "Hide", &pid)
     }

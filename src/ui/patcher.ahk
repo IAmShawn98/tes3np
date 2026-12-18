@@ -14,7 +14,7 @@ PatchInProgress()
 
 RecoverExpansionImports()
 {
-    global AppDataDirectory, BundledResourceRoot, ExpansionRecoveryRunning, ExpansionRecoveryPending
+    global AppDataDirectory, ExpansionRecoveryRunning, ExpansionRecoveryPending
     if PatchInProgress()
         return false
     history := AppDataDirectory "\expansion-imports"
@@ -23,14 +23,14 @@ RecoverExpansionImports()
         ExpansionRecoveryPending := false
         return true
     }
-    resourceRoot := IsSet(BundledResourceRoot) && DirExist(BundledResourceRoot) ? BundledResourceRoot : A_ScriptDir
-    worker := resourceRoot "\scripts\import-expansion-pack.ps1"
+    worker := BundledWorkerPath("import-expansion-pack.ps1")
     powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
     ExpansionRecoveryRunning := true
     try
     {
         code := 3
-        try code := RunWait('"' powershell '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'
+        if worker != ""
+            try code := RunWait('"' powershell '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'
             . worker '" -RecoverHistory "' history '"', , "Hide")
         ExpansionRecoveryPending := code != 0 && code != 2
     }
@@ -608,7 +608,7 @@ InstalledExpansionHeaderVersion(checksum)
 
 RecoverExpansionImportVersion(checksum)
 {
-    global AppDataDirectory, BundledResourceRoot
+    global AppDataDirectory
     config := PatchConfigurationPath()
     paths := ExpansionPackEspPaths(FindMorrowindFolder(config), config)
     if !paths.Length || ExpansionPackEspChecksum(paths[1]) != checksum
@@ -624,9 +624,8 @@ RecoverExpansionImportVersion(checksum)
             return ""
         hashes .= (hashes = "" ? "" : ",") hash
     }
-    resourceRoot := IsSet(BundledResourceRoot) && DirExist(BundledResourceRoot) ? BundledResourceRoot : A_ScriptDir
-    worker := resourceRoot "\scripts\import-expansion-pack.ps1"
-    if !FileExist(worker)
+    worker := BundledWorkerPath("import-expansion-pack.ps1")
+    if worker = "" || !FileExist(worker)
         return ""
     powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
     output := A_Temp "\tes3np-expansion-version-" NewLauncherFileId() ".txt"
@@ -689,7 +688,7 @@ ToggleExpansionPack(*) => ApplyExpansionPackToggle()
 
 ApplyExpansionPackToggle(checked := false, disableUnverified := false)
 {
-    global AppDataDirectory, DataFile, BundledResourceRoot, ExpansionToggleRunning, Client
+    global AppDataDirectory, DataFile, ExpansionToggleRunning, Client
     if PatchInProgress()
         return
     if !RecoverExpansionImports()
@@ -746,10 +745,9 @@ ApplyExpansionPackToggle(checked := false, disableUnverified := false)
         return
     }
     action := enable ? "Enable" : "Disable"
-    resourceRoot := IsSet(BundledResourceRoot) && DirExist(BundledResourceRoot) ? BundledResourceRoot : A_ScriptDir
-    script := resourceRoot "\scripts\toggle-expansion-pack.ps1"
+    script := BundledWorkerPath("toggle-expansion-pack.ps1")
     powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
-    if !FileExist(script)
+    if script = "" || !FileExist(script)
     {
         MsgBox("Expansion Pack toggle helper missing. Rebuild TES3NP.", "Expansion Pack", "Icon!")
         return
@@ -772,6 +770,8 @@ ApplyExpansionPackToggle(checked := false, disableUnverified := false)
     try
     {
         ; RunWait yields to launcher callbacks while PowerShell edits the config.
+        if BundledWorkerPath("toggle-expansion-pack.ps1") != script
+            throw Error("Expansion Pack toggle helper could not be verified. Restart TES3NP.")
         exitCode := RunWait(command, , "Hide")
         details := FileExist(output) ? SanitizeDiagnosticText(Trim(FileRead(output, "UTF-8"))) : ""
         ; The worker result message alone is not proof of failure or success.

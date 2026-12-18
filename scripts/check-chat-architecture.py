@@ -3323,7 +3323,7 @@ expect(
         "-owned-menu-scaling", "-extension-review-input", "-game-login-card"])
     and "-expansion-ui" not in theme_probe.split("return (!A_IsCompiled", 1)[-1]
     and in_order(theme_dispatch, "if LauncherCheckUsesThemeFont(args)", "InitializeLauncherMorrowindFont()")
-    and "if LauncherCheckUsesThemeFont(A_Args)\n    PrepareBundledResources()\nRunLauncherChecks(A_Args)" in windows_build,
+    and "if LauncherCheckUsesThemeFont(A_Args)\n    PrepareBundledResources(true)\nRunLauncherChecks(A_Args)" in windows_build,
 )
 list_data_probe = section_between(launcher_smoke_tests, "\nCheckNativeMacroListProtocol()\n{", "\nCheckNativeMacroListWindow()")
 list_window_probe = section_between(launcher_smoke_tests, "\nCheckNativeMacroListWindow()\n{", "\nCheckNativeMacroCustomActions()")

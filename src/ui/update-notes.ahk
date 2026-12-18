@@ -29,10 +29,9 @@ ReadVersionReleaseNotes(version)
 
 ReadPublishedVersionNotes(version)
 {
-    global BundledResourceRoot
-    script := (A_IsCompiled ? BundledResourceRoot : A_ScriptDir) "\scripts\fetch-release-notes.ps1"
+    script := BundledWorkerPath("fetch-release-notes.ps1")
     unavailable := "Release notes for v" version " are currently unavailable. Check GitHub Releases for details."
-    if !FileExist(script)
+    if script = "" || !FileExist(script)
         return unavailable
     output := A_Temp "\tes3np-notes-" DllCall("GetCurrentProcessId", "UInt") "-" A_TickCount ".txt"
     powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -54,11 +53,10 @@ ReadPublishedVersionNotes(version)
 ; publications. Missing history is never presented as if it were complete.
 ReadPublishedUpdateHistory(installedVersion, latestVersion)
 {
-    global BundledResourceRoot
-    script := (A_IsCompiled ? BundledResourceRoot : A_ScriptDir) "\scripts\fetch-release-notes.ps1"
+    script := BundledWorkerPath("fetch-release-notes.ps1")
     unavailable := "Published release history is unavailable. See GitHub Releases for complete details."
     result := {Release: unavailable, Hotfix: unavailable}
-    if !FileExist(script)
+    if script = "" || !FileExist(script)
         return result
     prefix := A_Temp "\tes3np-history-" DllCall("GetCurrentProcessId", "UInt") "-" A_TickCount
     featureFile := prefix "-releases.txt"

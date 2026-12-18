@@ -73,12 +73,12 @@ PsQuote(value) => StrReplace(value, "'", "''")
 
 StartTransactionalUpdate(version, staged)
 {
-    worker := A_ScriptDir "\scripts\tes3np-updater.ps1"
+    worker := BundledWorkerPath("tes3np-updater.ps1")
     stateFile := staged "\update-state.ini"
 
     if PatchInProgress()
         throw Error("Finish the current Expansion Pack operation before updating.")
-    if !FileExist(worker)
+    if worker = "" || !FileExist(worker)
         throw Error("Updater worker is missing from this installation.")
     if !FileExist(stateFile)
         throw Error("Update state file is missing.")
@@ -146,7 +146,12 @@ RecoverInterruptedLauncherUpdate()
 {
     if !A_IsCompiled || !FileExist(A_ScriptDir ".tes3np-recovery\pending.txt")
         return
-    worker := A_ScriptDir "\scripts\tes3np-updater.ps1"
+    worker := BundledWorkerPath("tes3np-updater.ps1")
+    if worker = ""
+    {
+        MsgBox("TES3NP cannot verify the updater recovery helper. Restart TES3NP to repair the resource cache.", "TES3NP", "Icon!")
+        ExitApp(240)
+    }
     powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
     pid := DllCall("GetCurrentProcessId", "UInt")
     Run('"' powershell '" -NoProfile -ExecutionPolicy Bypass -File "' worker

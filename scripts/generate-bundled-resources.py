@@ -5,6 +5,7 @@ The generated include is build-only and is not required for source execution.
 """
 from pathlib import Path
 import hashlib
+import json
 import sys
 
 root = Path(sys.argv[1]).resolve()
@@ -40,55 +41,61 @@ for species in ("argonian", "breton", "dark-elf", "high-elf", "imperial",
         resources.append(icon)
 
 digest = hashlib.sha256()
+entries = []
 for path in sorted(resources):
-    digest.update(path.relative_to(root).as_posix().encode("utf-8"))
-    digest.update(hashlib.sha256(path.read_bytes()).digest())
+    relative = path.relative_to(root).as_posix()
+    content = path.read_bytes()
+    sha = hashlib.sha256(content)
+    digest.update(relative.encode("utf-8"))
+    digest.update(sha.digest())
+    entries.append({"path": relative, "size": len(content), "sha256": sha.hexdigest()})
 version = digest.hexdigest()
-# Content-addressed extraction prevents a new launcher overwriting files
-# currently in use by an older running executable.
-resource_id = "v-" + version[:20]
+# Build-only evidence; runtime trust is the literal manifest inside the EXE,
+# not this external JSON or the mutable cache marker.
+resource_id = "v-" + version
 (root / "bundled-resource-id.txt").write_text(resource_id + "\n", encoding="ascii")
+(root / "bundled-resource-manifest.json").write_text(
+    json.dumps({"version": version, "files": entries}, indent=2) + "\n", encoding="ascii")
 
 lines = [
     "; Generated at build time. Do not edit.",
-    "PrepareBundledResources()",
+    "PrepareBundledResources(probe := false)",
     "{",
-    "    global BundledResourceRoot",
-    f'    BundledResourceRoot := A_AppData "\\tes3np\\resources\\{resource_id}"',
-    "    if !A_IsCompiled",
-    "    {",
-    "        BundledResourceRoot := A_ScriptDir",
-    "        return",
-    "    }",
-    '    versionFile := BundledResourceRoot "\\resource-version.txt"',
-    f'    if FileExist(versionFile) && Trim(FileRead(versionFile, "UTF-8")) = "{version}"',
-    '        return',
+    "    manifest := Map()",
 ]
-for path in sorted(resources):
-    source = path.relative_to(root)
-    relative = source.as_posix().replace("/", "\\")
+for entry in entries:
+    relative = entry["path"].replace("/", "\\")
     if '"' in relative:
         raise SystemExit(f"Unsupported resource name: {relative}")
-    parent = source.parent.as_posix().replace("/", "\\")
-    lines.append(f'    DirCreate(BundledResourceRoot "\\{parent}")')
-    # Source of FileInstall must be literal for Ahk2Exe. Bounded retries
-    # tolerate transient scanner/indexer locks without hiding real failures.
+    lines.append(f'    manifest["{relative}"] := {{Size: {entry["size"]}, Hash: "{entry["sha256"]}"}}')
+lines.extend([
+    f'    InitializeBundledResourceCache(manifest, "{version}", ExtractBundledResources, probe)',
+    "}",
+    "",
+    "ExtractBundledResources(stage)",
+    "{",
+])
+for entry in entries:
+    relative = entry["path"].replace("/", "\\")
+    parent = entry["path"].rsplit("/", 1)[0].replace("/", "\\")
+    lines.append(f'    ResourceExtractDirectory(stage, "{parent}")')
+    # FileInstall source must be a literal. Never overwrite an existing entry.
     lines.extend([
         "    Loop 3",
         "    {",
         "        try",
         "        {",
-        f'            FileInstall("{relative}", BundledResourceRoot "\\{relative}", 1)',
+        f'            FileInstall("{relative}", stage "\\{relative}", 0)',
         "            break",
         "        }",
-        "        catch as err",
+        "        catch",
         "        {",
         "            if A_Index = 3",
-        f'                throw Error("Cannot extract bundled asset: {relative}. " err.Message)',
+        '                throw Error("Bundled resource extraction failed.")',
         "            Sleep(350)",
         "        }",
         "    }",
     ])
-lines.extend(['    try FileDelete(versionFile)', f'    FileAppend("{version}", versionFile, "UTF-8")', "}", ""])
+lines.extend(["}", ""])
 output.write_text("\n".join(lines), encoding="utf-8")
 print(f"Generated {len(resources)} embedded resources")

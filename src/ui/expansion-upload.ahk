@@ -37,11 +37,10 @@ UploadExpansionFromFile(args*)
 
 SelectExpansionPackagePath()
 {
-    global LauncherGui, BundledResourceRoot
-    resourceRoot := IsSet(BundledResourceRoot) && DirExist(BundledResourceRoot) ? BundledResourceRoot : A_ScriptDir
-    helper := resourceRoot "\scripts\select-expansion-package.ps1"
+    global LauncherGui
+    helper := BundledWorkerPath("select-expansion-package.ps1")
     powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
-    if !FileExist(helper) || !FileExist(powershell)
+    if helper = "" || !FileExist(helper) || !FileExist(powershell)
     {
         MsgBox("The Expansion Pack browser is unavailable. Rebuild TES3NP.",
             "Upload Expansion", "Icon!")
@@ -152,15 +151,13 @@ DeferExpansionInstallForMissingMorrowind(package, autoApproved)
 StartExpansionImportWorker(package, morrowind, config, autoDownloadedZip := "")
 {
     global AppDataDirectory, LauncherGui, PatchJob, PatchFrame, InterfaceLoadingText, Client
-    global BundledResourceRoot
     if Client.Enabled || PatchInProgress()
         return false
     if !RecoverExpansionImports()
         return false
-    resourceRoot := IsSet(BundledResourceRoot) && DirExist(BundledResourceRoot) ? BundledResourceRoot : A_ScriptDir
-    helper := resourceRoot "\scripts\import-expansion-pack.ps1"
+    helper := BundledWorkerPath("import-expansion-pack.ps1")
     powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
-    if !FileExist(helper) || !FileExist(powershell)
+    if helper = "" || !FileExist(helper) || !FileExist(powershell)
     {
         MsgBox("Expansion Pack import worker is unavailable. Rebuild TES3NP.", "Upload Expansion", "Icon!")
         return false
@@ -180,6 +177,8 @@ StartExpansionImportWorker(package, morrowind, config, autoDownloadedZip := "")
         InterfaceLoadingText := "Waiting for Jiub..."
         PatchFrame := CaptureInterfaceFrame(LauncherGui, true)
         LauncherGui.Opt("+Disabled")
+        if BundledWorkerPath("import-expansion-pack.ps1") != helper
+            throw Error("Expansion Pack import worker could not be verified. Restart TES3NP.")
         Run(command, , "Hide", &pid)
         handle := DllCall("OpenProcess", "UInt", 0x101000, "Int", false, "UInt", pid, "Ptr")
         PatchJob := {PID: pid, Handle: handle, Folder: jobFolder,

@@ -116,7 +116,10 @@ CleanupStaleLauncherData()
             CleanupFinishedExpansionImport(job)
         }
 
+    ; Only the old resource protocol used age-only legacy pruning. The new
+    ; immutable generations and older running launchers may have live readers.
     if A_IsCompiled && IsSet(BundledResourceRoot)
+        && RegExMatch(BundledResourceRoot, "i)\\resources\\v-[0-9a-f]{20}$")
     {
         try FileSetTime(, BundledResourceRoot "\resource-version.txt")
         PruneLauncherCache(root "\resources", "i)^v-[0-9a-f]{20}$", "resource-version.txt",
