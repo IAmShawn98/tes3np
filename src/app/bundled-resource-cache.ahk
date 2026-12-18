@@ -359,7 +359,7 @@ ReportBundledResourceProbe(args)
     if args.Length = 1
         ExitApp(0)
     if args.Length != 2 || EnvGet("TES3NP_RESOURCE_FIXTURE") = ""
-        || !RegExMatch(args[2], "^[a-z-]+\.ps1$") || BundledWorkerPath(args[2]) = ""
+        || !RegExMatch(args[2], "^[a-z0-9-]+\.ps1$") || BundledWorkerPath(args[2]) = ""
         ExitApp(241)
     fixture := ResourceCacheParent(true)
     signal := fixture "\worker-check-go"

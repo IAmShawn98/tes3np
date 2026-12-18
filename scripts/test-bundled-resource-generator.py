@@ -69,6 +69,20 @@ def verify(root, expected, output):
             "unexpected literal extraction or manifest member")
 
 
+# Keep the real compiled probe's name grammar aligned with the independent
+# worker inventory. Membership and byte verification remain runtime gates.
+probe_source = (GENERATOR.parent.parent / "src/app/bundled-resource-cache.ahk").read_text(encoding="utf-8")
+probe = probe_source.split("ReportBundledResourceProbe(args)", 1)[1]
+grammar = re.search(r'RegExMatch\(args\[2\], "([^"]+)"\)', probe)
+require(grammar is not None, "worker probe grammar missing")
+for worker in sorted(path.split("/")[-1] for path in REQUIRED if path.startswith("scripts/")):
+    require(re.fullmatch(grammar.group(1), worker) is not None,
+            f"worker probe rejects required worker: {worker}")
+for invalid in ("../tes3np-updater.ps1", "scripts/tes3np-updater.ps1",
+                r"scripts\tes3np-updater.ps1", "tes3np-updater.ps1:stream", "tes3np-updater.exe"):
+    require(re.fullmatch(grammar.group(1), invalid) is None, "unsafe worker probe name accepted")
+require("BundledWorkerPath(args[2])" in probe, "worker probe verification missing")
+
 with tempfile.TemporaryDirectory(prefix="tes3np-resource-generator-") as temp:
     root = Path(temp)
     (root / "src/app").mkdir(parents=True)

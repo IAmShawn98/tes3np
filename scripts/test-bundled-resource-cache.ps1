@@ -181,17 +181,24 @@ $signal = Join-Path (Split-Path $cache -Parent) 'worker-check-go'
 foreach ($worker in $expectedWorkers) {
     $p = $null
     try {
+        Write-Host "RESOURCE FIXTURE | worker $worker | START"
         $p = Start-ResourceProbe $Executable $worker
         $line1 = $p.StandardOutput.ReadLineAsync()
         if (!$line1.Wait(15000)) { throw 'Resource worker fixture did not initialize.' }
         $selected = Get-Generation $line1.Result
         if ($selected -ine $root) { throw 'Worker fixture selected unexpected generation.' }
         $line2 = $p.StandardOutput.ReadLineAsync()
-        if (!$line2.Wait(5000) -or $line2.Result -cne 'RESOURCE WORKER | READY') { throw 'Worker fixture was not ready.' }
+        if (!$line2.Wait(5000)) { throw "Resource worker $worker readiness timed out." }
+        if ($line2.Result -cne 'RESOURCE WORKER | READY') {
+            $state = if ($null -eq $line2.Result) { 'EOF' } else { 'unexpected output' }
+            $exit = if ($p.WaitForExit(1000)) { [string]$p.ExitCode } else { 'still running' }
+            throw "Resource worker $worker readiness failed ($state; exit $exit)."
+        }
         $target = Join-Path $selected ('scripts\' + $worker)
         if ($worker -eq 'import-macro.ps1') { Remove-Item -LiteralPath $target } else { Corrupt-File $target }
         [IO.File]::WriteAllText($signal, 'go')
         if ((Finish-Probe $p) -notmatch 'RESOURCE WORKER \| DENIED') { throw 'Altered worker not denied.' }
+        Write-Host "RESOURCE FIXTURE | worker $worker | DENIED"
     }
     finally {
         Stop-Probe $p
