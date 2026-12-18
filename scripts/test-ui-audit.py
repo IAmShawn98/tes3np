@@ -15,6 +15,46 @@ sys.modules[spec.name] = audit
 spec.loader.exec_module(audit)
 
 
+def macro_function(source, name, following):
+    start = source.index("\n" + name + "()\n{")
+    return source[start:source.index("\n" + following + "(", start)]
+
+
+def require_ordered(test, source, *markers):
+    offset = 0
+    for marker in markers:
+        index = source.find(marker, offset)
+        test.assertNotEqual(index, -1, f"Missing or misplaced contract: {marker}")
+        offset = index + len(marker)
+
+
+def check_macro_reflow(test, source):
+    require_ordered(test, macro_function(source, "ReflowPopulatedMacroBook", "ReflowEmptyMacroBook"),
+                    "indices := GetInstalledMacroIndices()",
+                    "pagePlan := GetMacroPagePlan(indices.Length, slots, MacroScrollOffset)",
+                    "MacroScrollOffset := pagePlan.Offset",
+                    "Loop pagePlan.Count", "position := A_Index",
+                    "metrics := collection.Items[indices[MacroScrollOffset + position]]",
+                    "widths.Push(metrics.Width)")
+
+
+def check_macro_refresh(test, source):
+    require_ordered(test, macro_function(source, "RefreshMacroBookRows", "FilterInstalledMacroIndices"),
+                    "shown := !LaunchSettingsHeading.Visible",
+                    "if !shown\n        return",
+                    'if CharacterPage.HasOwnProp("ExtensionBrowseActive") && CharacterPage.ExtensionBrowseActive\n'
+                    '    {\n        RefreshOfficialCatalogView()\n        return\n    }',
+                    "indices := GetInstalledMacroIndices()", "count := indices.Length",
+                    "selectedIndex := MacroList.GetNext()",
+                    "plan := GetMacroPagePlan(count, slots, MacroScrollOffset)",
+                    "MacroScrollOffset := plan.Offset", "ordinal := MacroScrollOffset + position",
+                    "visible := shown && position <= plan.Count && ordinal <= count",
+                    "index := visible ? indices[ordinal] : 0",
+                    "itemRow.Item := visible ? MacroItems[index] : 0",
+                    "DeferredIdentity := itemRow.Item", "item := MacroItems[index]",
+                    "selected := index = selectedIndex")
+
+
 class InventoryCoverageTests(unittest.TestCase):
     def test_all_known_native_and_chat_surfaces_are_present(self):
         result = audit.summarize(audit.inventory())
@@ -132,7 +172,7 @@ class InventoryCoverageTests(unittest.TestCase):
         self.assertNotIn("PrepareAccessibleBookName(sample, item.Name,", macros)
         self.assertIn("drawFlags := isLabel ? 0x8820", renderer)
         self.assertIn("MeasureMacroNameCollection(sample.Name, MacroItems, maxNameW)", macros)
-        self.assertIn("metrics := collection.Items[MacroScrollOffset + position]", macros)
+        check_macro_reflow(self, macros)
         self.assertIn("pages := PlanFixedBookPages(count, slots)", macros)
         self.assertIn("Loop pagePlan.Count", macros)
         self.assertIn("return PlanFixedBookPages(Profiles.Length, fixedSize)", characters)
@@ -277,9 +317,27 @@ class InventoryCoverageTests(unittest.TestCase):
         self.assertIn("MeasureAccessibleWrappedText(", characters)
         self.assertIn('SetCharacterBookLayoutExtra("Macros", plan.Extra)', characters)
         self.assertIn("ReflowProfileEditor()", characters)
-        self.assertIn("if !shown\n        return\n    selectedIndex", macros)
+        check_macro_refresh(self, macros)
         self.assertIn("controls.Species.Move(BookS(525), BookS(plan.DropdownY))", characters)
         self.assertIn("ButtonFaces[button.Hwnd].NoAccessibleDownfit := measured", characters)
+
+    def test_macro_contracts_reject_filtered_row_and_view_regressions(self):
+        macros = (SOURCE.parents[1] / "src/ui/macros.ahk").read_text(encoding="utf-8-sig")
+        cases = (
+            (check_macro_reflow, "collection.Items[indices[MacroScrollOffset + position]]",
+             "collection.Items[MacroScrollOffset + position]"),
+            (check_macro_refresh, "if !shown\n        return", "if !shown\n        shown := true"),
+            (check_macro_refresh, "RefreshOfficialCatalogView()\n        return",
+             "RefreshOfficialCatalogView()"),
+            (check_macro_refresh, "index := visible ? indices[ordinal] : 0",
+             "index := visible ? ordinal : 0"),
+            (check_macro_refresh, "DeferredIdentity := itemRow.Item", "DeferredIdentity := 0"),
+        )
+        for check, current, regression in cases:
+            with self.subTest(regression=regression):
+                self.assertIn(current, macros)
+                with self.assertRaises(AssertionError):
+                    check(self, macros.replace(current, regression))
 
     def test_settings_and_data_measure_existing_action_rows(self):
         root = SOURCE.parents[1] / "src/ui"

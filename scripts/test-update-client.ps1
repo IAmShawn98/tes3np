@@ -17,6 +17,115 @@ function Require-Source([string]$Pattern, [string]$Name, [string]$Code = $source
     Write-Host "PASS: $Name"
 }
 
+# Scope revised contracts to their actual production functions, not unrelated callers.
+function Get-AhkFunction([string]$Code, [string]$Name) {
+    $match = [regex]::Match($Code, '(?m)^' + [regex]::Escape($Name) + '\([^\r\n]*\)\r?\n\{[\s\S]*?^\}')
+    if (!$match.Success) { throw "Missing AHK function: $Name" }
+    return $match.Value
+}
+
+function Test-OrderedContract([string]$Code, [string[]]$Markers) {
+    $offset = 0
+    foreach ($marker in $Markers) {
+        $index = $Code.IndexOf($marker, $offset, [StringComparison]::Ordinal)
+        if ($index -lt 0) { return $false }
+        $offset = $index + $marker.Length
+    }
+    return $true
+}
+
+$compactMetadata = Get-AhkFunction $dialogSource 'AddCompactUpdatePreviewMetadata'
+$previewContract = Get-AhkFunction $dialogSource 'ShowUpdatePreview'
+$badgeCreate = Get-AhkFunction $source 'CreateLauncherUpdateBadge'
+$badgeFont = Get-AhkFunction $source 'ApplyLauncherBadgeFont'
+$badgeY = Get-AhkFunction $source 'GetLauncherUnreadBadgeY'
+$badgeDiameter = Get-AhkFunction $source 'LauncherUnreadBadgeDiameter'
+$autoPreview = Get-AhkFunction $source 'AutoPreviewNewUpdate'
+$goldSource = Get-Content -LiteralPath 'src/ui/gold-prompts.ahk' -Raw -Encoding UTF8
+$goldClose = Get-AhkFunction $goldSource 'CloseGoldNativePrompt'
+$goldCreate = Get-AhkFunction $goldSource 'CreateGoldNativePrompt'
+
+$previewMarkers = @(
+    'response := {Download: false}',
+    'AddStyledButton(preview, 109, actionY, 181, 34, "Update Now",',
+    '(*) => (response.Download := true, CloseGoldNativePrompt(preview)))',
+    'AddStyledButton(preview, 313, actionY, 181, 34, "Not Now", (*) => CloseGoldNativePrompt(preview))',
+    'preview.OnEvent("Close", (*) => CloseGoldNativePrompt(preview))',
+    'preview.OnEvent("Escape", (*) => CloseGoldNativePrompt(preview))',
+    'ShowGoldNativePrompt(preview, scale)',
+    'WinWaitClose("ahk_id " hwnd)',
+    'finally',
+    'if IsObject(closeMissed)',
+    'try closeMissed()',
+    'if IsObject(closeNotes)',
+    'try closeNotes()',
+    'CloseGoldNativePrompt(preview)',
+    'return response.Download ? "Yes" : "No"'
+)
+function Test-PreviewConsent([string]$Code) {
+    return ((Test-OrderedContract $Code $previewMarkers) -and
+        [regex]::Matches($Code, 'response\.Download\s*:=\s*true').Count -eq 1 -and
+        $Code -notmatch 'DestroyScaledMenu\(preview\)')
+}
+if (!(Test-PreviewConsent $previewContract)) {
+    throw 'Update preview must grant consent only on Update Now and close all callbacks and the prompt.'
+}
+$closeMarkers = @(
+    'backdrop := panel.HasOwnProp("NativePromptBackdrop") ? panel.NativePromptBackdrop : 0',
+    'AcquireNativePresentation(backdrop)', 'AcquireNativePresentation(panel)',
+    'try DestroyScaledMenu(panel)', 'if IsObject(backdrop)', 'try backdrop.Destroy()',
+    'finally', 'ReleaseNativePresentation(panel, panelStage)',
+    'ReleaseNativePresentation(backdrop, ownerStage)'
+)
+if (!(Test-OrderedContract $goldClose $closeMarkers) -or
+    !(Test-OrderedContract $goldCreate @('backdrop := CreateGoldPromptBackdrop(owner)',
+        'panel := Gui("-Caption -Border -DPIScale +Owner" backdrop.Hwnd, title)',
+        'panel.NativePromptBackdrop := backdrop'))) {
+    throw 'Gold prompt owner, panel and backdrop lifecycle must remain paired.'
+}
+$createMarkers = @(
+    'inner := Max(1, Round(diameter * 0.90))',
+    'inset := Floor((diameter - inner) / 2)',
+    'LauncherUpdateBadge := LauncherGui.Add("Picture",',
+    '"x" x " y" y " w" diameter " h" diameter " +0x40 BackgroundTrans",',
+    'A_ScriptDir "\assets\controls\update-unread-circle.png")',
+    'LauncherUpdateBadge.Value := "*w" bitmapPixels " *h" bitmapPixels',
+    'LauncherUpdateBadge.Move(x, y, diameter, diameter)',
+    'LauncherUpdateNumber := LauncherGui.Add("Text",',
+    '"x" (x + inset) " y" (y + inset) " w" inner " h" inner " Center +0x200 BackgroundTrans", "1")'
+)
+$autoMarkers = @(
+    'if UpdateBusy || LauncherObservedUpdateVersion != version || HasSeenUpdateAutoPreview(version)',
+    'return', 'if !IsObject(LauncherGui) || !DllCall("user32\IsWindowVisible"', 'return',
+    'CheckForUpdates()'
+)
+if (!(Test-OrderedContract $badgeCreate $createMarkers) -or
+    !(Test-OrderedContract $autoPreview $autoMarkers) -or
+    [regex]::Matches($badgeFont, 'number\.SetFont\("s" size " Bold cFFFFFF", LauncherThemeFont\(\)\)').Count -ne 2) {
+    throw 'Badge creation, themed font fallback and stale-offer guard must remain intact.'
+}
+# Exercise the same predicates against disposable in-memory regressions.
+foreach ($mutation in @(
+    @('response := {Download: false}', 'response := {Download: true}'),
+    @('(*) => (response.Download := true, CloseGoldNativePrompt(preview)))', '(*) => CloseGoldNativePrompt(preview)'),
+    @('preview.OnEvent("Escape", (*) => CloseGoldNativePrompt(preview))', 'preview.OnEvent("Escape", (*) => (response.Download := true, CloseGoldNativePrompt(preview)))'),
+    @('try closeNotes()', 'return')
+)) {
+    if (Test-PreviewConsent ($previewContract.Replace($mutation[0], $mutation[1]))) {
+        throw 'Preview consent contract accepted an invalid fixture.'
+    }
+}
+if ((Test-OrderedContract ($goldClose.Replace('try backdrop.Destroy()', 'return')) $closeMarkers) -or
+    (Test-OrderedContract ($badgeCreate.Replace('LauncherUpdateBadge.Move(x, y, diameter, diameter)', 'return')) $createMarkers) -or
+    (Test-OrderedContract ($autoPreview.Replace('LauncherObservedUpdateVersion != version || ', '')) $autoMarkers)) {
+    throw 'Updater lifecycle or freshness contract accepted an invalid fixture.'
+}
+Require-Source 'label.GetPos\(, &labelY, , &labelH\)' 'badge vertical centering reads actual label bounds' $badgeY
+Require-Source 'return Min\(Round\(labelY \+ \(labelH - diameter\) / 2\), Round\(714 \* scale\) - diameter\)' 'badge is centered and clamped inside the launcher' $badgeY
+Require-Source 'return Max\(1, Round\(physical / GetLauncherBadgeDpiScale\(\)\)\)' 'physical badge diameter is converted to control coordinates' $badgeDiameter
+Require-Source 'expectedPixels := Max\(24, Round\(AccessibilityFontSize\(33\) \* scale\)\)' 'native circle size follows accessibility and launcher scale' $badgeHarness
+Require-Source 'if width != height \|\| Abs\(width - expectedPixels\) > 2' 'native smoke verifies square dimensions and physical pixel tolerance' $badgeHarness
+
 Require-Source 'update-feed/" channel "\.json"' 'channel-specific manifest endpoint' $metadata
 Require-Source '"manifestVersion", "number"\) != 2' 'manifest schema rejection' $metadata
 Require-Source '!\(ReadUpdateManifestValue\(fields, "product", "string"\) == "tes3np"\)' 'product identity validation' $metadata
@@ -130,10 +239,10 @@ Require-Source 'sideLeft := 48' 'metadata retains 28px left frame padding' $dial
 Require-Source 'sideRight := 552' 'metadata retains 28px right frame padding' $dialogSource
 Require-Source 'startX := Round\(\(600 - fullWidth\) / 2\)' 'three compact fields remain centered as one group' $dialogSource
 Require-Source 'for fontSize in \[9, 8, 7, 6\]' 'compact metadata measures fonts before reflowing' $dialogSource
-Require-Source 'SetAccessibleTextFont\(probe, "s" fontSize " Bold cE7BE70", "Segoe UI"\)' 'reference label measurement uses gold bold typography' $dialogSource
-Require-Source 'SetAccessibleTextFont\(probe, "s" fontSize " Norm cFFF0DC", "Segoe UI"\)' 'reference value measurement uses pale ivory typography' $dialogSource
-Require-Source 'SetAccessibleTextFont\(panel, "s" compactFontSize " Bold cE7BE70", "Segoe UI"\)' 'only Installed, Latest and Channel prefixes are gold' $dialogSource
-Require-Source 'SetAccessibleTextFont\(panel, "s" compactFontSize " Norm cFFF0DC", "Segoe UI"\)' 'version and channel values remain ivory' $dialogSource
+Require-Source 'SetAccessibleTextFont\(probe, "s" fontSize " Bold cE7BE70", LauncherThemeFont\(\)\)' 'reference label measurement uses gold bold typography' $compactMetadata
+Require-Source 'SetAccessibleTextFont\(probe, "s" fontSize " Norm cFFF0DC", LauncherThemeFont\(\)\)' 'reference value measurement uses pale ivory typography' $compactMetadata
+Require-Source 'SetAccessibleTextFont\(panel, "s" compactFontSize " Bold cE7BE70", LauncherThemeFont\(\)\)' 'only Installed, Latest and Channel prefixes are gold' $compactMetadata
+Require-Source 'SetAccessibleTextFont\(panel, "s" compactFontSize " Norm cFFF0DC", LauncherThemeFont\(\)\)' 'version and channel values remain ivory' $compactMetadata
 Require-Source '\{Label: "Installed:", Value: "v" installedVersion\}' 'Installed label stays separate from its value' $dialogSource
 Require-Source '\{Label: "Latest:", Value: "v" latestVersion\}' 'Latest label stays separate from its value' $dialogSource
 Require-Source '\{Label: "Channel:", Value: channelName\}' 'Channel label stays separate from its value' $dialogSource
@@ -167,7 +276,7 @@ Require-Source 'AddUpdateNotesViewport\(preview, notes.Latest, scale,' 'latest c
 Require-Source '0, rowExtra, notesSpace, true, true, hasMissed\)' 'latest notes stop above the pinned missed history' $dialogSource
 Require-Source 'AddMissedUpdateLinks\(preview, missedVersions, scale,\s*rowExtra, notesSpace, missedHeading, 0, previewState\)' 'pinned missed releases use the measured heading to bound their viewport' $dialogSource
 Require-Source 'missedHeading := preview.Add\("Text", "x40 y" \(324 \+ rowExtra \+ notesSpace\)' 'the real missing-updates heading is retained for clipping tests' $dialogSource
-Require-Source '" w520 h28 BackgroundTrans", "Updates You Missed"\)' 'the full Georgia heading has room for native glyph descenders' $dialogSource
+Require-Source '" w520 h28 BackgroundTrans", "Updates You Missed"\)' 'the themed heading has room for native glyph descenders' $dialogSource
 Require-Source 'link.OnEvent\("Click", OpenMissedUpdateVersion.Bind\(page, slot\)\)' 'each missed version hyperlink resolves from its current scroll row' $dialogSource
 Require-Source 'badge.OnEvent\("Click", OpenMissedUpdateVersion.Bind\(page, slot\)\)' 'red (1) markers also open their associated GitHub changelog' $dialogSource
 Require-Source 'badges.Push\(badge\)' 'every visible missed version has its own red number one' $dialogSource
@@ -216,9 +325,9 @@ Require-Source 'MarkPublishedVersionRead\("0\.1\.21-alpha\.4", true, fixture\)' 
 Require-Source 'IsPublishedVersionRead\("0\.1\.21-alpha\.3", fixture\)' 'native test ensures older versions stay unread' $badgeHarness
 Require-Source 'if offered\s*IniWrite\(version, path, "Updates", "LastAutoPreviewVersion"\)' 'automatic preview dedup remains limited to offered version' $source
 Require-Source 'rowTop := px\(362 \+ topExtra \+ bottomExtra\)' 'version links begin beneath the complete heading' $dialogSource
-Require-Source 'centeredY := baseY - Floor\(\(diameter - baseDiameter\) / 2\) \+ Max\(1, Round\(5 / GetLauncherBadgeDpiScale\(\)\)\)' 'footer badge is lowered five physical pixels to align with version text' $source
+Require-Source 'centeredY := GetLauncherUnreadBadgeY\(LauncherVersionLabel, diameter, scale\)' 'footer badge follows the measured version label center' $source
 Require-Source 'if listY < Round\(462 \* scale\) - 1' 'native smoke guards the added space below the gold separator' $badgeHarness
-Require-Source 'downInset := Max\(1, Round\(5 / dpi\)\)' 'native badge smoke checks vertical correction at Windows display scale' $badgeHarness
+Require-Source 'if GetLauncherUnreadBadgeY\(label, diameter, scale\) != Round\(labelY \+ \(labelH - diameter\) / 2\)' 'native badge smoke checks measured vertical centering' $badgeHarness
 Require-Source 'heading.GetPos\(, &headingY, , &headingHeight\)' 'viewport positions against actual scaled heading bounds' $dialogSource
 Require-Source 'rowTop := Max\(rowTop, headingY \+ headingHeight \+ Max\(3, px\(10\)\)\)' 'list background cannot cover the end of the heading' $dialogSource
 Require-Source '" h" \(bottomLimit - rowTop\) " Background171008"' 'opaque history background stops before the gold card border' $dialogSource
@@ -248,7 +357,7 @@ if (!(Get-Content -LiteralPath 'scripts/generate-bundled-resources.py' -Raw).Con
 Require-Source 'actionY := 511 \+ rowExtra \+ notesSpace \+ missedSpace' 'production action buttons move beneath expanded history' $dialogSource
 Require-Source 'AddStyledButton\(preview, 109, actionY, 181, 34, "Update Now"' 'update button is centered under the card' $dialogSource
 Require-Source 'AddStyledButton\(preview, 313, actionY, 181, 34, "Not Now"' 'Not Now is centered beside Update Now' $dialogSource
-Require-Source 'response.Download := true, DestroyScaledMenu\(preview\)' 'production updater enters the single-action update flow' $dialogSource
+Require-Source 'response.Download := true, CloseGoldNativePrompt\(preview\)' 'production updater enters the single-action update flow' $previewContract
 Require-Source 'AddUpdateNotesViewport\(panel, releaseNotes, scale, 0, topExtra\)' 'installed Version Status stays unchanged' $dialogSource
 Require-Source 'BuildPublishedPreviewSections\(records\)' 'preview data comes only from the published version parser' $notesSource
 Require-Source 'EarlierLabels: earlierLabels' 'published missed versions are retained in the pinned summary' $notesSource
@@ -309,7 +418,7 @@ Write-Host 'PASS: normal startup uses published updates only; development previe
 
 Require-Source 'ReadInstalledCumulativeNotes\(notesVersion\)' 'status merges the installed base release and hotfixes' $dialogSource
 Require-Source 'AddUpdateNotesViewport\(panel, releaseNotes, scale, 0, topExtra\)' 'version status retains original note geometry' $dialogSource
-Require-Source 'response.Download := true, DestroyScaledMenu\(preview\)' 'production update retains the approved Update Now action' $dialogSource
+Require-Source 'response.Download := true, CloseGoldNativePrompt\(preview\)' 'production update retains the approved Update Now action' $previewContract
 
 $previewStart = $dialogSource.IndexOf('ShowUpdatePreview(installedVersion')
 $metadataStart = $dialogSource.IndexOf('AddUpdatePreviewMetadata(panel, installedVersion')
@@ -558,10 +667,10 @@ Require-Source 'LauncherUpdateBadge := LauncherGui.Add\("Picture",' 'footer noti
 Require-Source 'update-unread-circle\.png' 'footer uses a blank alpha circle, not a bitmap with an embedded numeral' $source
 Require-Source 'LauncherUpdateBadge.Value := "\*w" bitmapPixels " \*h" bitmapPixels' 'badge image is explicitly resized before its final control bounds' $source
 Require-Source 'LauncherUpdateNumber.OnEvent\("Click", CheckForUpdates\)' 'number overlay remains clickable like its circular backdrop' $source
-Require-Source 'number.SetFont\("s" size " Bold cFFFFFF", "Segoe UI"\)' 'number overlay stays white even as font grows' $source $source
+Require-Source 'number.SetFont\("s" size " Bold cFFFFFF", LauncherThemeFont\(\)\)' 'number overlay stays white even as font grows' $badgeFont
 Require-Source 'ShapeCircularUpdateBadge\(LauncherUpdateBadge\)' 'badge shape is updated at launcher scaling'
 Require-Source 'CreateEllipticRgn' 'native circle is drawn rather than parentheses'
-Require-Source 'size := Max\(6, Round\(AccessibilityFontSize\(16\) \* scale / GetLauncherBadgeDpiScale\(\)\)\)' 'unread numeral starts larger but retains DPI calibration' $source
+Require-Source 'size := Max\(6, Round\(AccessibilityFontSize\(20\) \* scale / GetLauncherBadgeDpiScale\(\)\)\)' 'unread numeral starts larger but retains DPI calibration' $badgeFont
 Require-Source 'SetLauncherUnreadBadgeNumber\(LauncherUpdateNumber.Text\)' 'resize of circular artwork recenters numeral at saved scale' $source
 Require-Source 'LauncherVersionLabel\.Visible := true' 'installed version remains visible'
 Require-Source 'LauncherUpdateBadge\.OnEvent\("Click", CheckForUpdates\)' 'red (1) opens the optional updater'
@@ -585,22 +694,22 @@ Require-Source 'ReleaseNoteFits\(number, number.Text,' 'unread counter still mea
 Require-Source 'ReleaseNoteLineHeight\(number\) <= availableHeight' 'unread counter still shrinks its font if it clips vertically' $source
 Require-Source 'ApplyLauncherBadgeFont\(scale, sample := 0\)' 'font fitting accepts isolated native GUI sample for regression test' $source
 Require-Source 'ApplyLauncherBadgeFont\(scale, number\)' 'native smoke exercises actual enlarged two-digit font' $badgeHarness
-Require-Source 'if percent = 100 && measuredHeight < 16' 'compiled test rejects illegibly small counter numbers' $badgeHarness
+Require-Source 'if percent = 100 && measuredHeight < 18' 'compiled test rejects illegibly small counter numbers' $badgeHarness
 Require-Source 'innerWidth := Max\(1, Round\(diameter \* 0\.90\)\)' 'number overlay uses most of the existing circle' $source
 Require-Source 'innerHeight := innerWidth' 'number overlay stays circular' $source
 Require-Source 'ShapeCircularUpdateBadge\(LauncherUpdateNumber\)' 'white numeral control retains circular clipping' $source
-Require-Source 'y694 w14 h11 Center \+0x200 BackgroundTrans' 'white numeral reveals existing circular PNG without a red square' $source
+Require-Source '"x" \(x \+ inset\) " y" \(y \+ inset\) " w" inner " h" inner " Center \+0x200 BackgroundTrans", "1"\)' 'white numeral reveals existing circular PNG without a red square' $badgeCreate
 Require-Source 'Center \+0x200 BackgroundTrans", "24"' 'native two-digit smoke uses transparent numeral overlay' $badgeHarness
-if ($source.Contains('y694 w14 h11 Center +0x200 BackgroundD63232')) { throw 'Opaque numeral text background would create a visible red square over the circular badge.' }
+if ($badgeCreate -match 'LauncherUpdateNumber := LauncherGui.Add\("Text",\s*[^\r\n]*Background(?!Trans)[^"\r\n]*"') { throw 'Opaque numeral text background would create a visible red square over the circular badge.' }
 Require-Source 'Unread numeral overlay region is not circular\.' 'native smoke validates the clipped numeral background' $badgeHarness
-Require-Source 'x" x " y689 w22 h22 \+0x40 BackgroundTrans' 'Picture control scales the circular bitmap to fit its resized bounds' $source
-Require-Source 'if width > 30' 'native GUI smoke rejects oversized circles while permitting 27 pixels' $badgeHarness
+Require-Source '"x" x " y" y " w" diameter " h" diameter " \+0x40 BackgroundTrans"' 'Picture control scales the circular bitmap to fit its resized bounds' $badgeCreate
+Require-Source 'if width > expectedPixels \+ 2' 'native GUI smoke rejects circles exceeding the accessible size tolerance' $badgeHarness
 Require-Source 'badge := panel.Add\("Picture"' 'smoke tests the real Picture renderer, not a surrogate Text control' $badgeHarness
 Require-Source 'assetRoot := A_IsCompiled \? BundledResourceRoot : A_ScriptDir' 'compiled GUI smoke reads the extracted resource root' $badgeHarness
 Require-Source 'badgeAsset := assetRoot "\\assets\\controls\\update-unread-circle\.png"' 'badge smoke loads its PNG from the runtime asset folder' $badgeHarness
 Require-Source 'if !FileExist\(badgeAsset\)' 'native smoke diagnoses missing bundled badge art before creating a Picture' $badgeHarness
 Require-Source 'badgeAsset\)' 'native smoke uses the verified PNG path when adding its Picture control' $badgeHarness
-Require-Source 'physical := Max\(20, Round\(\(21 \+ 6 \* \(digits - 1\)\) \* scale\)\)' 'two-digit footer circle targets 27 physical pixels, slightly larger than previous 23' $source
+Require-Source 'physical := Max\(24, Round\(AccessibilityFontSize\(26 \+ 7 \* \(digits - 1\)\) \* scale\)\)' 'footer circle tracks digit count, accessibility text size and a physical-pixel floor' $source
 Require-Source 'LauncherUpdateBadge.Move\(x, centeredY, diameter, diameter\)' 'numeric badge remains square in geometry and round in rendering' $source
 Require-Source 'region := DllCall\("gdi32\\CreateEllipticRgn"' 'unread notification always uses a clipped circle'
 Require-Source 'StartLauncherUnreadReleaseCount\(AppConfig.Version, manifest.version\)' 'startup counts actual published releases asynchronously'
@@ -633,11 +742,11 @@ if ($source.Contains('LauncherUpdateButton')) { throw 'Long update buttons must 
 $bootstrapSource = Get-Content -LiteralPath 'src/app/bootstrap.ahk' -Raw -Encoding UTF8
 Require-Source 'available := isAvailable && latestVersion != "" && unreadCount > 0' 'older unread releases keep the footer count after offered version is read' $source
 Require-Source 'IniWrite\("1", path, "ReadPublishedVersions", version\)' 'read receipts persist separately for each published version' $source
-Require-Source 'if UpdateBusy \|\| HasSeenUpdateAutoPreview\(version\)' 'previously viewed updates do not automatically reopen'
+Require-Source 'if UpdateBusy \|\| LauncherObservedUpdateVersion != version \|\| HasSeenUpdateAutoPreview\(version\)\s+return\s+if !IsObject\(LauncherGui\) \|\| !DllCall\("user32\\IsWindowVisible", "Ptr", LauncherGui\.Hwnd\)\s+return\s+CheckForUpdates\(\)' 'busy, stale and previously viewed offers do not automatically reopen' $autoPreview
 Require-Source 'ShowUpdatePreview\(installedVersion, latestVersion, channel, kind\)' 'production preview accepts only released update metadata' $dialogSource
 Require-Source 'history := ReadPublishedUpdateHistory\(installedVersion, latestVersion\)' 'category formatter reads only published history' $notesSource
 Require-Source 'AddStyledButton\(preview, 109, actionY, 181, 34, "Update Now"' 'real Update Now remains available' $dialogSource
-Require-Source 'response.Download := true, DestroyScaledMenu\(preview\)' 'Update Now begins the verified transactional update' $dialogSource
+Require-Source 'response.Download := true, CloseGoldNativePrompt\(preview\)' 'Update Now begins the verified transactional update' $previewContract
 Require-Source 'AddStyledButton\(preview, 313, actionY, 181, 34, "Not Now"' 'Not Now leaves the updater unchanged' $dialogSource
 Require-Source 'SetTimer\(CheckForUpdateAvailability, -250\)' 'normal update polling starts' $bootstrapSource
 Require-Source 'SetTimer\(OfferDesktopShortcutOnFirstLaunch, -1800\)' 'normal first-run prompt restored' $bootstrapSource
