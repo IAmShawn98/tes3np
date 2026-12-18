@@ -475,7 +475,7 @@ try {
 
     Step 'Testing custom client cache with disposable AutoHotkey fixtures'
     $clientCacheFixture = Join-Path $projectRoot 'scripts\test-custom-client-cache.ahk'
-    $clientCacheExit = Invoke-BuildProcess $base ('/ErrorStdOut "' + $clientCacheFixture + '"') 'Custom client cache fixtures' 60000 -ShowOutput -RequiredReceipt '(?m)^COMPLETE \| Custom client cache fixtures \| 24\r?$'
+    $clientCacheExit = Invoke-BuildProcess $base ('/ErrorStdOut "' + $clientCacheFixture + '"') 'Custom client cache fixtures' 60000 -ShowOutput -RequiredReceipt '(?m)^COMPLETE \| Custom client cache fixtures \| 31\r?$'
     if ($clientCacheExit -ne 0) {
         throw 'Custom client cache runtime fixture failed; packaging stopped.'
     }

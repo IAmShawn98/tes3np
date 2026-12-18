@@ -369,6 +369,10 @@ def check(allow_missing_payload: bool = False) -> None:
         and "ResumeProfileLaunch.Bind(profile, executable, recoveryGeneration, record, macroClaim, cacheExpectation)" in session
         and "ValidateManagedClientDispatch(session.Executable, session.CacheExpectation)" in session
         and "ResourceSelectGeneration(root, manifest, version," in client_detection
+        and "ClientExtractSnapshot.Bind(manifest, version, bundled, overrides, source), true)" in client_detection
+        and "ClientAssertPathBudget(manifest, bucket" in client_detection
+        and "ClientAssertPathBudget(manifest, incoming)" in client_detection
+        and "Custom client cache fixtures \\| 31" in build_source
         and "ResourceGenerationMatches(expectation.Folder, expectation.Manifest, expectation.Version)" in client_detection
         and "ResourceMatches(target, expected)" in client_detection
         and "using file metadata" not in client_detection

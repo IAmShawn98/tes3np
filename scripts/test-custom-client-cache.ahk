@@ -167,6 +167,50 @@ try
     ClientMoveDirectory(active, AppDataDirectory "\custom-client\fixture-retired")
     RecoverCustomClientOverrides()
     FixtureAssert(FileRead(active "\tes3mp.exe") = "custom-exe", "Interrupted override recovery")
+    ; Match the failed representative benchmark's 105-character profile
+    ; (97-character test root plus mode), with its 61-character relative file.
+    AppDataDirectory := root "\"
+    Loop Max(1, 105 - StrLen(AppDataDirectory))
+        AppDataDirectory .= "p"
+    ResourceEnsureDirectory(AppDataDirectory, true)
+    ResourceEnsureDirectory(bundled "\resources", true)
+    ResourceEnsureDirectory(bundled "\resources\mygui", true)
+    longName := "resources\mygui\openmw_interactive_messagebox_longtest.layout"
+    FixtureWrite(bundled "\" longName, "representative-layout")
+    operation := ClientCacheEnter()
+    manifest := ClientBuildManifest(bundled, "", source)
+    version := ClientManifestVersion(manifest)
+    legacy := operation.Root "\v-" version
+    ResourceEnsureDirectory(legacy, true)
+    FixtureWrite(legacy "\retained.txt", "legacy")
+    ; Force two distinct complete identities into the same compact bucket.
+    wrongVersion := SubStr(version, 1, 24) . (SubStr(version, 25, 1) = "a" ? "b" : "a") . SubStr(version, 26)
+    falseGeneration := ResourceSelectGeneration(operation.Root, manifest, wrongVersion,
+        ClientCopySnapshot.Bind(manifest), true)
+    compact := ClientSelectVerifiedGeneration(operation.Root, bundled, "", source)
+    FixtureAssert(compact.Folder != falseGeneration && ResourceMarkerMatches(falseGeneration, wrongVersion)
+        && ResourceMarkerMatches(compact.Folder, version), "Compact bucket collision rejected by full marker")
+    FixtureAssert(FileRead(legacy "\retained.txt") = "legacy", "Legacy full-name cache retained")
+    FixtureAssert(StrLen(legacy "\g-00000000000000000000000000000000\" longName) > 259
+        && StrLen(compact.Folder "\" longName) <= 259
+        && ValidateManagedClientDispatch(compact.Folder "\tes3mp.exe", compact),
+        "Representative long profile EXE-only generation")
+    warmLong := ClientSelectVerifiedGeneration(operation.Root, bundled, "", source)
+    FixtureAssert(warmLong.Folder = compact.Folder, "Long profile warm reuse")
+    tooLong := operation.Root "\"
+    Loop 260
+        tooLong .= "p"
+    FixtureReject(ClientAssertPathBudget.Bind(manifest, tooLong), "Over-budget path rejected before staging")
+    ClientCacheLeave(operation)
+    operation := 0
+    FixtureAssert(InstallCustomClientOverrides(source, mygui), "Long profile merged override install")
+    operation := ClientCacheEnter()
+    longMerged := ClientSelectVerifiedGeneration(operation.Root, bundled, GetCustomOverrideFolder(), "")
+    FixtureAssert(FileRead(longMerged.Folder "\resources\mygui\test.layout") = "layout"
+        && ValidateManagedClientDispatch(longMerged.Folder "\tes3mp.exe", longMerged),
+        "Long profile merged dispatch")
+    ClientCacheLeave(operation)
+    operation := 0
     FileAppend("COMPLETE | Custom client cache fixtures | " FixtureCount "`n", "*", "UTF-8")
     result := 0
 }

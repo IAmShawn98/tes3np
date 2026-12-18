@@ -221,10 +221,15 @@ ResourceExtractDirectory(stage, relative)
     }
 }
 
-ResourceSelectGeneration(parent, manifest, version, extract)
+ResourceSelectGeneration(parent, manifest, version, extract, compactIdentity := false)
 {
     ResourceEnsureDirectory(parent)
-    root := parent "\v-" version
+    ; Only F056 opts into a shorter directory key. It is a bucket, never
+    ; an expected identity: every reuse/publication checks the full marker
+    ; and manifest. F091 keeps its original full-length directory names.
+    if compactIdentity && !RegExMatch(version, "^[0-9a-f]{64}$")
+        throw Error("Invalid compact resource identity.")
+    root := parent "\v-" (compactIdentity ? SubStr(version, 1, 24) : version)
     ResourceEnsureDirectory(root)
     lock := ResourceCacheLock(root)
     try

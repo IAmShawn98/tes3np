@@ -291,24 +291,45 @@ ClientExtractSnapshot(manifest, version, bundled, overrides, source, stage)
         throw Error("Client source inventory changed while preparing the runtime.")
 }
 
+ClientAssertPathBudget(manifest, destination)
+{
+    ; Keep generated paths within the conservative ordinary Win32 path
+    ; budget. Fail before staging rather than accumulating partial copies.
+    ; Do not change OS settings, redirect profiles or weaken byte verification.
+    for relative, expected in manifest
+    {
+        target := destination "\" relative
+        SplitPath(target, , &parent)
+        if StrLen(target) > 259 || StrLen(parent) > 247 || StrLen(expected.Source) > 259
+            throw Error("Custom client path exceeds the supported path length.")
+    }
+}
+
 ClientSelectVerifiedGeneration(root, bundled, overrides, source)
 {
     manifest := ClientBuildManifest(bundled, overrides, source)
     version := ClientManifestVersion(manifest)
-    ; Bound the number of distinct identities, as well as the per-identity
-    ; generation cap enforced by ResourceSelectGeneration. Never prune here.
+    ; A 96-bit bucket key saves 40 characters; full SHA256 remains the
+    ; authoritative identity in the marker and complete verification.
+    bucket := root "\v-" SubStr(version, 1, 24)
+    ; Both legacy and compact buckets count toward the existing cap.
+    ; Legacy full-name generations are retained but never selected here.
     count := 0
     Loop Files root "\v-*", "FD"
     {
         count += 1
-        if count > 32 || !RegExMatch(A_LoopFileName, "^v-[0-9a-f]{64}$")
+        if count > 32 || !RegExMatch(A_LoopFileName, "^v-(?:[0-9a-f]{24}|[0-9a-f]{64})$")
             || !InStr(A_LoopFileAttrib, "D") || InStr(A_LoopFileAttrib, "L")
             throw Error("Client cache identity limit or unsafe entry.")
     }
-    if count >= 32 && !ResourcePlainDirectory(root "\v-" version)
+    if count >= 32 && !ResourcePlainDirectory(bucket)
         throw Error("Client cache capacity reached; contact support for safe maintenance.")
+    ; Staging and published names have the same length. Full marker and
+    ; inventory checks prevent even a bucket collision from selecting
+    ; another identity. Colliding identities share the per-bucket limit.
+    ClientAssertPathBudget(manifest, bucket "\s-00000000000000000000000000000000")
     generation := ResourceSelectGeneration(root, manifest, version,
-        ClientExtractSnapshot.Bind(manifest, version, bundled, overrides, source))
+        ClientExtractSnapshot.Bind(manifest, version, bundled, overrides, source), true)
     return {Folder: generation, Manifest: manifest, Version: version}
 }
 
@@ -472,6 +493,7 @@ InstallCustomClientOverrides(source, dependencies := "")
         manifest := ClientOverrideManifest(source, dependencies)
         version := ClientManifestVersion(manifest)
         incoming := managed "\incoming-" NewLauncherFileId()
+        ClientAssertPathBudget(manifest, incoming)
         ResourceEnsureDirectory(incoming, true)
         ClientCopySnapshot(manifest, incoming)
         if !ResourceGenerationMatches(incoming, manifest, version, false)
