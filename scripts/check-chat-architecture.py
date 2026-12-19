@@ -1661,13 +1661,23 @@ expect(
     and 'AutoHotkey fixture warnings detected; packaging stopped.' in windows_build,
 )
 
+mismatch_capture = section_between(mismatch, "\nCheckTES3MPPluginMismatch()", "\nHandleTES3MPPluginMismatch(session)")
 expect(
     "Mismatch capture remains bounded to the current failed login and reports safe comparison categories",
-    'Client.MismatchPending := true' in mismatch
-    and 'Client.MismatchLogKey := key' in mismatch
-    and 'key != Client.MismatchLogKey' in mismatch
-    and 'Client.MismatchCaptureUntil := A_TickCount + 1500' in mismatch
-    and 'TES3MPAccumulateMismatchDetailText(TES3MPLastMismatchEvidence, chunk)' in mismatch
+    in_order(mismatch_capture, "session := Client", "watch := session.LogWatch",
+             "if pending && key != session.MismatchLogKey", "continue")
+    and in_order(section_between(mismatch_capture, "if pending\n", "currentText :="),
+                 'previousCritical := Critical("On")', "if Client != session || !session.Enabled",
+                 "return false", "TES3MPAccumulateMismatchDetailText(TES3MPLastMismatchEvidence, chunk)",
+                 "finally Critical(previousCritical)")
+    and in_order(section_between(mismatch_capture, "currentText :=", "latest.Carry :="),
+                 'previousCritical := Critical("On")', "if Client != session || !session.Enabled",
+                 "return false", "TES3MPLastMismatchEvidence := TES3MPAnalyzeMismatchLogText(currentText)",
+                 "session.MismatchPending := true", "session.MismatchLogKey := key",
+                 "session.MismatchCaptureUntil := A_TickCount + 1500", "finally Critical(previousCritical)")
+    and 'start := Max(0, size - 262144, offset)' in mismatch_capture
+    and 'if A_TickCount >= session.MismatchCaptureUntil' in mismatch_capture
+    and 'HandleTES3MPPluginMismatch(session)' in mismatch_capture
     and 'TES3MPAccumulateMismatchLine(result, line)' in mismatch
     and 'Slot details (zero-based): ' in mismatch
     and 'if shown >= 12' in mismatch
