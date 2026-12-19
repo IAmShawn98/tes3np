@@ -2839,7 +2839,8 @@ expect(
     "Row grids optionally present a validated page caption and navigation below the rows",
     'pagination := IniRead(path, section, "Pagination", "side")' in macro_menu_ui
     and 'field.PaginationBelow := pagination = "below"' in macro_menu_ui
-    and 'pageCaption := IniRead(path, root, "PageCaption", Chr(1))' in macro_menu_ui
+    and 'pageCaption := NativeMacroPanelSnapshotValue(snapshot, root, "PageCaption", Chr(1))' in macro_menu_ui
+    and 'if !NativeMacroPanelText(pageCaption, 32) || pageCaption = ""' in macro_menu_ui
     and 'PageCaption: pageCaption' in macro_menu_ui
     and 'PageLabel: pageLabel' in macro_menu_ui
     and 'old.PageCaption != state.PageCaption' in macro_menu_ui
