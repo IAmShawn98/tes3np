@@ -6844,6 +6844,8 @@ CheckNativeMacroEventGrid()
             || view.Grids["colors"].Buttons["slot1"].Caption != "Blue"
             || view.Grids["colors"].Buttons["footer2"].Visible
             return false
+        if !CheckNativeMacroPanelSnapshotPublication(link, path)
+            return false
         IniWrite("2", path, "Grid.colors.slot1", "Enabled")
         if IsObject(ReadNativeMacroPanelView(link))
             return false
@@ -6861,6 +6863,95 @@ CheckNativeMacroEventGrid()
         return false
     finally
         try DirDelete(folder, true)
+}
+
+CheckNativeMacroPanelSnapshotPublication(link, path)
+{
+    ; Capture generation A, publish B atomically, and parse A only afterwards.
+    original := FileRead(path)
+    captured := ReadNativeMacroPanelSnapshot(path)
+    if !IsObject(captured)
+        return false
+    next := path ".next"
+    FileCopy(path, next)
+    IniWrite("1", next, "Panel", "Ack")
+    IniWrite("New", next, "Panel", "Status")
+    IniWrite("Next", next, "Values", "colors")
+    IniWrite("New heading", next, "Grid.colors", "Heading")
+    IniWrite("Red", next, "Grid.colors.slot1", "Caption")
+    IniWrite("0", next, "Grid.colors.slot1", "Selected")
+    IniWrite("0", next, "Grid.colors.slot1", "Enabled")
+    IniWrite("1", next, "Grid.colors.slot2", "Selected")
+    FileMove(next, path, 1)
+    old := ParseNativeMacroPanelSnapshot(captured, link)
+    fresh := ReadNativeMacroPanelView(link)
+    if !IsObject(old) || !IsObject(fresh) || old.Ack != 0 || fresh.Ack != 1
+        || old.Status != "Ready" || fresh.Status != "New"
+        || old.Values["colors"] != "" || fresh.Values["colors"] != "Next"
+        || old.Grids["colors"].Heading != "Choose a color" || fresh.Grids["colors"].Heading != "New heading"
+        || old.Grids["colors"].Buttons["slot1"].Caption != "Blue" || fresh.Grids["colors"].Buttons["slot1"].Caption != "Red"
+        || !old.Grids["colors"].Buttons["slot1"].Selected || fresh.Grids["colors"].Buttons["slot1"].Selected
+        || !old.Grids["colors"].Buttons["slot1"].Enabled || fresh.Grids["colors"].Buttons["slot1"].Enabled
+        || old.Grids["colors"].Buttons["slot2"].Selected || !fresh.Grids["colors"].Buttons["slot2"].Selected
+        return false
+
+    ; Reject ambiguous sections/keys, malformed lines and over-limit files.
+    for suffix in ["`n[panel]`nAck=1`n", "`n[Extra]`nKey=a`nkey=b`n", "`ninvalid`n"]
+    {
+        FileAppend(original suffix, next, "UTF-16")
+        FileMove(next, path, 1)
+        if IsObject(ReadNativeMacroPanelView(link))
+            return false
+    }
+    ; Confirm legacy ANSI, Unicode SDK output and quoted/empty values.
+    quoted := "[pAnEl]`r`nACK=0`r`nStatus=" Chr(34) " space = ok " Chr(34)
+        . "`r`nMessage=''`r`n[Values]`r`ncolors=`r`n"
+    parsed := ParseNativeMacroPanelIni(quoted)
+    if !IsObject(parsed) || NativeMacroPanelSnapshotValue(parsed, "Panel", "status", "") != " space = ok "
+        || NativeMacroPanelSnapshotValue(parsed, "Panel", "Message", Chr(1)) != ""
+        || NativeMacroPanelSnapshotValue(parsed, "Values", "colors", Chr(1)) != ""
+        return false
+    for encoding in ["CP0", "UTF-8", "UTF-16"]
+    {
+        FileAppend(quoted, next, encoding)
+        FileMove(next, path, 1)
+        parsed := ReadNativeMacroPanelSnapshot(path)
+        if !IsObject(parsed) || NativeMacroPanelSnapshotValue(parsed, "Panel", "status", "") != " space = ok "
+            return false
+    }
+    for encoding in ["UTF-8", "UTF-16"]
+    {
+        FileAppend("[Panel]`nStatus=" Chr(0x03A9) "`n", next, encoding)
+        FileMove(next, path, 1)
+        parsed := ReadNativeMacroPanelSnapshot(path)
+        if !IsObject(parsed) || NativeMacroPanelSnapshotValue(parsed, "Panel", "Status", "") != Chr(0x03A9)
+            return false
+    }
+    padding := ""
+    Loop 8192 - StrLen(quoted) - 1
+        padding .= "x"
+    FileAppend(quoted ";" padding, next, "CP0")
+    FileMove(next, path, 1)
+    if FileGetSize(path) != 8192 || !IsObject(ReadNativeMacroPanelSnapshot(path))
+        return false
+    FileAppend("x", path, "CP0")
+    if IsObject(ReadNativeMacroPanelSnapshot(path))
+        return false
+    ; A NUL must not hide trailing or duplicate content at decoding time.
+    for encoding in ["CP0", "UTF-16"]
+    {
+        FileAppend(quoted, next, encoding)
+        raw := FileOpen(next, "a", "CP0")
+        try raw.RawWrite(Buffer(encoding = "UTF-16" ? 2 : 1, 0))
+        finally raw.Close()
+        FileMove(next, path, 1)
+        if IsObject(ReadNativeMacroPanelSnapshot(path))
+            return false
+    }
+    ; Restore fixture A for existing missing-field and invalid-flag cases.
+    FileAppend(original, next, "UTF-16")
+    FileMove(next, path, 1)
+    return IsObject(ReadNativeMacroPanelView(link))
 }
 
 CheckNativeMacroRowActionProtocol()
@@ -6886,7 +6977,7 @@ CheckNativeMacroRowActionProtocol()
                 "Enabled", 1, "Visible", 1)
                 IniWrite(value, viewPath, section, name)
         }
-        view := ReadNativeMacroGridView(viewPath, field)
+        view := ParseNativeMacroGridView(ReadNativeMacroPanelSnapshot(viewPath), field)
         if !IsObject(view) || view.ActionRow != 2 || view.PageCaption != ""
             return false
         IniWrite("below", path, "Field", "Pagination")
@@ -6895,10 +6986,10 @@ CheckNativeMacroRowActionProtocol()
         IniWrite("Page 1 / 20", path, "Field", "PageSample")
         if !ReadNativeMacroGridSpec(path, "Field", field) || !field.PaginationBelow
             return false
-        if IsObject(ReadNativeMacroGridView(viewPath, field))
+        if IsObject(ParseNativeMacroGridView(ReadNativeMacroPanelSnapshot(viewPath), field))
             return false
         IniWrite("Page 2 / 3", viewPath, root, "PageCaption")
-        view := ReadNativeMacroGridView(viewPath, field)
+        view := ParseNativeMacroGridView(ReadNativeMacroPanelSnapshot(viewPath), field)
         if !IsObject(view) || view.PageCaption != "Page 2 / 3" || view.ActionRow != 2
             return false
         IniWrite("invalid", path, "Field", "Pagination")
@@ -6914,19 +7005,19 @@ CheckNativeMacroRowActionProtocol()
         if !ReadNativeMacroGridSpec(path, "Field", field) || field.DetailGap != 12
             return false
         IniWrite(1, viewPath, root ".slot1", "Selected")
-        if IsObject(ReadNativeMacroGridView(viewPath, field))
+        if IsObject(ParseNativeMacroGridView(ReadNativeMacroPanelSnapshot(viewPath), field))
             return false
         IniWrite(0, viewPath, root ".slot1", "Selected")
         IniWrite(0, viewPath, root ".slot2", "Visible")
-        if IsObject(ReadNativeMacroGridView(viewPath, field))
+        if IsObject(ParseNativeMacroGridView(ReadNativeMacroPanelSnapshot(viewPath), field))
             return false
         Loop 3
             IniWrite(0, viewPath, root ".action" A_Index, "Visible")
-        view := ReadNativeMacroGridView(viewPath, field)
+        view := ParseNativeMacroGridView(ReadNativeMacroPanelSnapshot(viewPath), field)
         if !IsObject(view) || view.ActionRow != 0
             return false
         IniDelete(viewPath, root ".action3", "Caption")
-        if IsObject(ReadNativeMacroGridView(viewPath, field))
+        if IsObject(ParseNativeMacroGridView(ReadNativeMacroPanelSnapshot(viewPath), field))
             return false
         IniWrite("4", path, "Field", "RowActions")
         if ReadNativeMacroGridSpec(path, "Field", field)
@@ -8590,13 +8681,20 @@ CheckNativeMacroPanelLayouts()
         if !IsObject(view) || view.Layout != "detail" || view.Title != "Edit item"
             || view.Spec != spec.Layouts["detail"] || view.Values["title"] != "Item"
             return false
+        captured := ReadNativeMacroPanelSnapshot(path)
         IniWrite("../detail", path, "Panel", "Layout")
         if IsObject(ReadNativeMacroPanelView(link))
             return false
-        IniWrite("main", path, "Panel", "Layout")
-        IniWrite("1", path, "Values", "selection")
+        next := path ".next"
+        FileCopy(path, next)
+        IniWrite("main", next, "Panel", "Layout")
+        IniWrite("1", next, "Values", "selection")
+        FileMove(next, path, 1)
+        previous := ParseNativeMacroPanelSnapshot(captured, link)
         view := ReadNativeMacroPanelView(link)
-        if !IsObject(view) || view.Spec != spec || view.Values["selection"] != "1"
+        if !IsObject(previous) || previous.Layout != "detail" || previous.Title != "Edit item"
+            || previous.Spec != spec.Layouts["detail"] || previous.Values["title"] != "Item"
+            || !IsObject(view) || view.Layout != "main" || view.Spec != spec || view.Values["selection"] != "1"
             return false
         IniWrite("detail,detail", basePath, "Panel", "Layouts")
         if IsObject(ReadNativeMacroPanelSpec(folder))

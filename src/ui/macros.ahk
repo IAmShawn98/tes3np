@@ -3569,38 +3569,117 @@ NativeMacroPanelLink(item)
 
 ReadNativeMacroPanelView(link)
 {
+    try return ParseNativeMacroPanelSnapshot(ReadNativeMacroPanelSnapshot(link.Folder "\panel-view.ini"), link)
+    catch
+        return 0
+}
+
+; Capture at most one complete 8192-byte publication from one open handle.
+; All fields and grid controls below are decoded from this same snapshot.
+ReadNativeMacroPanelSnapshot(path)
+{
     try
     {
-        path := link.Folder "\panel-view.ini"
-        if !FileExist(path) || FileGetSize(path) > 8192
+        stream := FileOpen(path, "r", "CP0")
+        try
+        {
+            stream.Pos := 0
+            bytes := Buffer(8193, 0)
+            count := stream.RawRead(bytes, 8193)
+            if !count || count > 8192 || !stream.AtEOF
+                return 0
+        }
+        finally stream.Close()
+        offset := 0, encoding := "CP0", unit := 1
+        if count >= 2 && NumGet(bytes, 0, "UShort") = 0xFEFF
+            offset := 2, encoding := "UTF-16", unit := 2
+        else if count >= 3 && NumGet(bytes, 0, "UChar") = 0xEF
+            && NumGet(bytes, 1, "UChar") = 0xBB && NumGet(bytes, 2, "UChar") = 0xBF
+            offset := 3, encoding := "UTF-8"
+        length := count - offset
+        if !length || Mod(length, unit)
             return 0
-        ack := IniRead(path, "Panel", "Ack", "")
-        status := IniRead(path, "Panel", "Status", "")
-        message := IniRead(path, "Panel", "Message", "")
+        ; Reject embedded NULs before decoding (StrGet can truncate at NUL).
+        Loop length // unit
+            if !NumGet(bytes, offset + (A_Index - 1) * unit, unit = 2 ? "UShort" : "UChar")
+                return 0
+        return ParseNativeMacroPanelIni(StrGet(bytes.Ptr + offset, length // unit, encoding))
+    }
+    catch
+        return 0
+}
+
+ParseNativeMacroPanelIni(raw)
+{
+    sections := Map(), current := ""
+    sections.CaseSense := "Off"
+    for line in StrSplit(raw, Chr(10))
+    {
+        line := Trim(line, " " Chr(9) Chr(13))
+        if line = "" || SubStr(line, 1, 1) = ";"
+            continue
+        if RegExMatch(line, "^\[([A-Za-z][A-Za-z0-9_.]{0,63})\]$", &match)
+        {
+            current := match[1]
+            if sections.Has(current)
+                return 0
+            entries := Map()
+            entries.CaseSense := "Off"
+            sections[current] := entries
+            continue
+        }
+        if current = "" || !RegExMatch(line, "^([A-Za-z][A-Za-z0-9_]{0,23})[ \t]*=(.*)$", &match)
+            return 0
+        entries := sections[current]
+        if entries.Has(match[1])
+            return 0
+        value := Trim(match[2], " " Chr(9))
+        quote := SubStr(value, 1, 1)
+        if StrLen(value) >= 2 && (quote = Chr(34) || quote = "'") && SubStr(value, -1) = quote
+            value := SubStr(value, 2, StrLen(value) - 2)
+        entries[match[1]] := value
+    }
+    return sections
+}
+
+NativeMacroPanelSnapshotValue(snapshot, section, key, fallback)
+{
+    return snapshot.Has(section) ? snapshot[section].Get(key, fallback) : fallback
+}
+
+ParseNativeMacroPanelSnapshot(snapshot, link)
+{
+    try
+    {
+        if !IsObject(snapshot)
+            return 0
+        ack := NativeMacroPanelSnapshotValue(snapshot, "Panel", "Ack", "")
+        status := NativeMacroPanelSnapshotValue(snapshot, "Panel", "Status", "")
+        message := NativeMacroPanelSnapshotValue(snapshot, "Panel", "Message", "")
         if !RegExMatch(ack, "^(0|[1-9][0-9]{0,8})$") || ack + 0 > link.PanelSerial
             || !NativeMacroPanelText(status, 120) || !NativeMacroPanelText(message, 120)
             return 0
         spec := link.PanelSpec, layout := "main", title := ""
         if spec.HasOwnProp("Layouts")
         {
-            layout := IniRead(path, "Panel", "Layout", "main")
+            layout := NativeMacroPanelSnapshotValue(snapshot, "Panel", "Layout", "main")
             if layout != "main"
             {
                 if !spec.Layouts.Has(layout)
                     return 0
                 spec := spec.Layouts[layout]
             }
-            title := IniRead(path, "Panel", "Title", "")
+            title := NativeMacroPanelSnapshotValue(snapshot, "Panel", "Title", "")
             if !NativeMacroPanelText(title, 100)
                 return 0
         }
         values := Map(), grids := Map()
         for field in spec.Fields
         {
-            value := IniRead(path, "Values", field.Id, Chr(1))
+            value := NativeMacroPanelSnapshotValue(snapshot, "Values", field.Id, Chr(1))
             if field.Kind = "event-grid"
             {
-                gridState := ReadNativeMacroGridView(path, field)
+                gridState := ParseNativeMacroGridView(snapshot, field)
                 if !IsObject(gridState)
                     return 0
                 grids[field.Id] := gridState
@@ -4582,12 +4661,14 @@ ReadNativeMacroGridSpec(path, section, field)
     return true
 }
 
-ReadNativeMacroGridView(path, field)
+ParseNativeMacroGridView(snapshot, field)
 {
+    if !IsObject(snapshot)
+        return 0
     root := "Grid." field.Id
-    heading := IniRead(path, root, "Heading", Chr(1))
-    help := IniRead(path, root, "Help", Chr(1))
-    detail := IniRead(path, root, "Detail", Chr(1))
+    heading := NativeMacroPanelSnapshotValue(snapshot, root, "Heading", Chr(1))
+    help := NativeMacroPanelSnapshotValue(snapshot, root, "Help", Chr(1))
+    detail := NativeMacroPanelSnapshotValue(snapshot, root, "Detail", Chr(1))
     if !NativeMacroPanelText(heading, 64) || !NativeMacroPanelText(help, 280)
         || !NativeMacroPanelText(detail, 120)
         return 0
@@ -4601,11 +4682,11 @@ ReadNativeMacroGridView(path, field)
     for id in ids
     {
         section := root "." id
-        caption := IniRead(path, section, "Caption", Chr(1))
-        secondary := IniRead(path, section, "Detail", Chr(1))
-        selected := IniRead(path, section, "Selected", "")
-        enabled := IniRead(path, section, "Enabled", "")
-        visible := IniRead(path, section, "Visible", "")
+        caption := NativeMacroPanelSnapshotValue(snapshot, section, "Caption", Chr(1))
+        secondary := NativeMacroPanelSnapshotValue(snapshot, section, "Detail", Chr(1))
+        selected := NativeMacroPanelSnapshotValue(snapshot, section, "Selected", "")
+        enabled := NativeMacroPanelSnapshotValue(snapshot, section, "Enabled", "")
+        visible := NativeMacroPanelSnapshotValue(snapshot, section, "Visible", "")
         slot := SubStr(id, 1, 4) = "slot"
         if !NativeMacroPanelText(caption, slot ? (field.HasOwnProp("RowStyle") && field.RowStyle ? 64 : 12) : 32)
             || !NativeMacroPanelText(secondary, slot ? 12 : 0)
@@ -4641,7 +4722,7 @@ ReadNativeMacroGridView(path, field)
     pageCaption := ""
     if field.HasOwnProp("PaginationBelow") && field.PaginationBelow
     {
-        pageCaption := IniRead(path, root, "PageCaption", Chr(1))
+        pageCaption := NativeMacroPanelSnapshotValue(snapshot, root, "PageCaption", Chr(1))
         if !NativeMacroPanelText(pageCaption, 32) || pageCaption = ""
             return 0
     }

@@ -2786,7 +2786,10 @@ expect(
     and 'ToggleNativeMacroChoiceValue(field, "", "0")' in launcher_smoke_tests
     and 'AddNativeMacroEventGrid(panel, field, &y, contentWidth)' in macro_menu_ui
     and 'ReadNativeMacroGridSpec(path, section, field)' in macro_menu_ui
-    and 'ReadNativeMacroGridView(path, field)' in macro_menu_ui
+    and 'ParseNativeMacroGridView(snapshot, field)' in macro_menu_ui
+    and 'ParseNativeMacroPanelSnapshot(ReadNativeMacroPanelSnapshot(link.Folder' in macro_menu_ui
+    and 'stream.RawRead(bytes, 8193)' in macro_menu_ui
+    and 'CheckNativeMacroPanelSnapshotPublication(link, path)' in launcher_smoke_tests
     and 'SendNativeMacroPanelCommand.Bind("event", field.Id, id)' in macro_menu_ui
     and 'IniWrite(fieldId, path, "Command", "Field")' in macro_menu_ui
     and 'IniWrite(eventId, path, "Command", "Event")' in macro_menu_ui
