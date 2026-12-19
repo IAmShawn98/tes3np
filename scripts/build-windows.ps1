@@ -484,6 +484,7 @@ try {
     # #Warn issues such as an undeclared AHK built-in can fail Ahk2Exe
     # without a useful error line in its compiler transcript.
     $launcherCheckNames = @{
+        236 = 'Tracked game process dispatch and client capacity'
         240 = 'Official extension catalog and transaction'
         241 = 'Macro panel text validation'
         242 = 'Native macro panel protocol'

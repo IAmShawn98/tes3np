@@ -12,23 +12,82 @@ global GameSessionJournalEnabled := false
 global GameSessionJournalPending := []
 global GameSessionJournalDirty := false
 
+GameProcessWaitState(handle)
+{
+    if !handle
+        return "unknown"
+    result := DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 0, "UInt")
+    return result = 0 ? "exited" : (result = 258 ? "running" : "unknown")
+}
+
 CountTES3NPGameClients()
 {
     global TES3NPActiveGameHandles, TES3NPCrashRecovery, Client
-    live := []
-    count := 0
-    for handle in TES3NPActiveGameHandles
+    previous := Critical("On")
+    try
     {
-        running := DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 0, "UInt") = 258
-        if running
-            count += 1
-        if running || TES3NPCrashRecovery.Has(handle) || (Client.Enabled && Client.ProcessHandle = handle)
-            live.Push(handle)
-        else
-            DllCall("CloseHandle", "Ptr", handle)
+        live := []
+        count := 0
+        for handle in TES3NPActiveGameHandles
+        {
+            ; Only a positively signaled exit releases capacity. An unexpected
+            ; wait failure is not evidence that the process has ended.
+            occupied := GameProcessWaitState(handle) != "exited"
+            if occupied
+                count += 1
+            if occupied || TES3NPCrashRecovery.Has(handle) || (Client.Enabled && Client.ProcessHandle = handle)
+                live.Push(handle)
+            else
+                DllCall("CloseHandle", "Ptr", handle)
+        }
+        TES3NPActiveGameHandles := live
+        return count
     }
-    TES3NPActiveGameHandles := live
-    return count
+    finally Critical(previous)
+}
+
+; CreateProcessW provides the original process handle, even for an immediate
+; exit, without a second PID lookup. No shell, inherited handles or changed
+; game arguments. The primary thread handle is not needed after dispatch.
+DispatchTrackedGameProcess(session, arguments, workingDirectory)
+{
+    global Client, TES3NPActiveGameHandles
+    previous := Critical("On")
+    try
+    {
+        if Client != session || !session.Enabled || session.ProcessHandle || session.Phase != "launch"
+            return "stale"
+        if CountTES3NPGameClients() >= 4
+            return "limit"
+        command := '"' session.Executable '" ' arguments
+        mutableCommand := Buffer(StrPut(command, "UTF-16") * 2, 0)
+        StrPut(command, mutableCommand, "UTF-16")
+        startup := Buffer(A_PtrSize = 8 ? 104 : 68, 0)
+        NumPut("UInt", startup.Size, startup, 0)
+        info := Buffer(2 * A_PtrSize + 8, 0)
+        ; Reserve array storage before starting a process.
+        TES3NPActiveGameHandles.Capacity := Max(TES3NPActiveGameHandles.Capacity, TES3NPActiveGameHandles.Length + 1)
+        if !DllCall("Kernel32\CreateProcessW", "Str", session.Executable, "Ptr", mutableCommand.Ptr,
+            "Ptr", 0, "Ptr", 0, "Int", false, "UInt", 0, "Ptr", 0, "Str", workingDirectory,
+            "Ptr", startup.Ptr, "Ptr", info.Ptr, "Int")
+            throw Error("Game process creation failed.")
+        handle := NumGet(info, 0, "Ptr")
+        thread := NumGet(info, A_PtrSize, "Ptr")
+        ; Successful CreateProcessW guarantees these handles and identifiers.
+        ; Publish ownership before any fallible follow-up or message pumping.
+        TES3NPActiveGameHandles.Push(handle)
+        session.ProcessHandle := handle
+        session.PID := NumGet(info, 2 * A_PtrSize, "UInt")
+        DllCall("CloseHandle", "Ptr", thread)
+        return "started"
+    }
+    finally Critical(previous)
+}
+
+GameSessionProcessIsLive(session)
+{
+    return GameProcessWaitState(session.ProcessHandle) = "running"
+        && DllCall("GetProcessId", "Ptr", session.ProcessHandle, "UInt") = session.PID
 }
 
 ReleaseTES3NPGameClients()
@@ -260,36 +319,41 @@ StopGameRecovery(*)
 StopClient(*)
 {
     global Client, LoginProgressMode, LoginProgressCloseAt, TES3NPCrashRecovery, TES3NPRecoveryQueue
-    if Client.HasOwnProp("SessionRecord") && IsObject(Client.SessionRecord)
+    previous := Critical("On")
+    try
     {
-        record := Client.SessionRecord
-        if record.State = "LoggingIn" || (record.State = "Recovering" && !TES3NPRecoveryQueue.Has(record))
-            SetTrackedGameState(record, "Failed")
-        Client.SessionRecord := 0
+        if Client.HasOwnProp("SessionRecord") && IsObject(Client.SessionRecord)
+        {
+            record := Client.SessionRecord
+            if record.State = "LoggingIn" || (record.State = "Recovering" && !TES3NPRecoveryQueue.Has(record))
+                SetTrackedGameState(record, "Failed")
+            Client.SessionRecord := 0
+        }
+        wasEnabled := Client.Enabled
+        phase := Client.Phase
+        Client.Enabled := false
+        Client.Phase := "stopped"
+        if !TES3NPCrashRecovery.Count && !TES3NPRecoveryQueue.Count
+            SetTimer(ClientTick, 0)
+        ; Saved LoadDelay may be only one second. Keep the four-second visual
+        ; finishing sequence alive when the successful manual watchdog ends.
+        keepProgress := Client.HasOwnProp("KeepLoginProgress") && Client.KeepLoginProgress
+            && LoginProgressMode = "complete" && A_TickCount < LoginProgressCloseAt
+        if !keepProgress
+        {
+            SetTimer(UpdateGameLoginProgress, 0)
+            ; Cancellation, crash, plugin rejection and manual Stop must tear
+            ; down the native always-on-top card, not merely clear its state.
+            DisposeGameLoginProgress()
+        }
+        Client.Profile := 0
+        if Client.HasOwnProp("SavedProfile")
+            Client.SavedProfile := 0
+        Client.ProcessHandle := 0
+        if wasEnabled
+            LogLauncherEvent("GAME | Recovery stopped | Previous phase: " phase ".")
     }
-    wasEnabled := Client.Enabled
-    phase := Client.Phase
-    Client.Enabled := false
-    Client.Phase := "stopped"
-    if !TES3NPCrashRecovery.Count && !TES3NPRecoveryQueue.Count
-        SetTimer(ClientTick, 0)
-    ; Saved LoadDelay may be only one second. Keep the four-second visual
-    ; finishing sequence alive when the successful manual watchdog ends.
-    keepProgress := Client.HasOwnProp("KeepLoginProgress") && Client.KeepLoginProgress
-        && LoginProgressMode = "complete" && A_TickCount < LoginProgressCloseAt
-    if !keepProgress
-    {
-        SetTimer(UpdateGameLoginProgress, 0)
-        ; Cancellation, crash, plugin rejection and manual Stop must tear
-        ; down the native always-on-top card, not merely clear its state.
-        DisposeGameLoginProgress()
-    }
-    Client.Profile := 0
-    if Client.HasOwnProp("SavedProfile")
-        Client.SavedProfile := 0
-    Client.ProcessHandle := 0
-    if wasEnabled
-        LogLauncherEvent("GAME | Recovery stopped | Previous phase: " phase ".")
+    finally Critical(previous)
 }
 
 FindGameWindow(pid)
@@ -603,8 +667,9 @@ RestoreJournalGame(entry)
     retained := false
     try
     {
-        if DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 0, "UInt") != 258
-            return "discard"
+        state := GameProcessWaitState(handle)
+        if state != "running"
+            return state = "exited" ? "discard" : "retry"
         stamp := ProcessCreationStamp(handle), image := TrackedGameProcessImage(handle)
         if !stamp || image = ""
             return "retry"
@@ -1012,7 +1077,10 @@ CheckTES3MPCrashRecovery()
     {
         for handle, record in TES3NPCrashRecovery
         {
-            if DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 0, "UInt") = 258
+            state := GameProcessWaitState(handle)
+            if state = "unknown"
+                continue
+            if state = "running"
             {
                 if record.RecoveryCause = "Maintenance"
                 {
@@ -1117,24 +1185,28 @@ CheckTES3MPCrashRecovery()
 
 ClientTick()
 {
-    global Client, DataFile, TES3NPActiveGameHandles, TES3NPCrashRecovery
-    if !Client.Enabled
+    global Client, DataFile, TES3NPCrashRecovery
+    session := Client
+    if !session.Enabled
     {
         CheckTES3MPCrashRecovery()
         return
     }
-    session := Client
     try
     {
-        if Client.Phase = "launch"
+        if session.Phase = "launch"
         {
-            ; Claim this launch attempt before Run(). If the watchdog re-enters while
-            ; Run is still in progress, the second invocation exits instead of
-            ; starting another TES3MP process.
-            if Client.LaunchIssued
-                return
-            Client.LaunchIssued := true
-            LogLauncherEvent("GAME | SOURCE | Executing TES3MP Run() | Character: " (IsObject(Client.Profile) ? Client.Profile.Name : "New Adventure") " | Phase: " Client.Phase ".")
+            ; Claim this launch attempt before preparation. A reentrant
+            ; watchdog must not dispatch another TES3MP process.
+            previous := Critical("On")
+            try
+            {
+                if Client != session || !session.Enabled || session.LaunchIssued
+                    return
+                session.LaunchIssued := true
+            }
+            finally Critical(previous)
+            LogLauncherEvent("GAME | SOURCE | Preparing tracked TES3MP launch | Character: " (IsObject(Client.Profile) ? Client.Profile.Name : "New Adventure") " | Phase: " Client.Phase ".")
             if !ValidateSelectedClientRuntime(Client.Executable)
                 throw Error("Selected TES3MP runtime is incomplete.")
             ; Recheck the game files immediately before starting the process.
@@ -1178,38 +1250,56 @@ ClientTick()
                     StopClient()
                     return
                 }
-                Run('"' Client.Executable '" --connect=' AppConfig.Server, workingDirectory, , &pid)
-                Client.PID := pid
+                result := DispatchTrackedGameProcess(session, "--connect=" AppConfig.Server, workingDirectory)
+                if result = "stale"
+                    return
+                if result = "limit"
+                {
+                    if session.Recovering
+                        QueueTrackedGameRecovery(session.SessionRecord, false)
+                    StopClient()
+                }
+                else
+                {
+                    if IsObject(session.SessionRecord)
+                    {
+                        record := session.SessionRecord
+                        record.Handle := session.ProcessHandle, record.PID := session.PID
+                        record.Birth := ProcessCreationStamp(session.ProcessHandle)
+                    }
+                    session.Phase := "window"
+                    session.Deadline := A_TickCount + AppConfig.GameWindowWaitMs
+                }
             }
             finally Critical(previous)
-            ; Keep a handle for the lifetime of the launched process, including
-            ; after the login controller has stopped watching it.
-            handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", pid, "Ptr")
-            if !handle
-                handle := DllCall("OpenProcess", "UInt", 0x101000, "Int", 0, "UInt", pid, "Ptr")
-            if handle
+            if result = "limit"
             {
-                Client.ProcessHandle := handle
-                TES3NPActiveGameHandles.Push(handle)
+                LogLauncherEvent("GAME | BLOCKED | Four tracked TES3MP client slots occupied at dispatch.")
+                if !session.Recovering
+                    MsgBox("TES3NP allows up to four simultaneous TES3MP clients. Close one game client before launching another.", "Game client limit")
+                return
             }
-            if IsObject(Client.SessionRecord)
-            {
-                record := Client.SessionRecord
-                record.Handle := handle, record.PID := pid
-                record.Birth := ProcessCreationStamp(handle)
-            }
-            Client.Phase := "window"
-            Client.Deadline := A_TickCount + AppConfig.GameWindowWaitMs
-            LogLauncherEvent("GAME | TES3MP process started | PID: " pid ".")
+            if Client != session || !session.Enabled
+                return
+            LogLauncherEvent("GAME | TES3MP process started | PID: " session.PID ".")
         }
         ; Read only log output created after this launch. This is part of the
         ; existing client watchdog, not a parallel reconnect or polling timer.
-        if Client.Phase != "launch" && CheckTES3MPPluginMismatch()
+        if Client != session || !session.Enabled
             return
-        running := Client.ProcessHandle
-            ? DllCall("WaitForSingleObject", "Ptr", Client.ProcessHandle, "UInt", 0, "UInt") = 258
-            : ProcessExist(Client.PID)
-        if !running
+        if session.Phase != "launch" && CheckTES3MPPluginMismatch()
+            return
+        if Client != session || !session.Enabled
+            return
+        state := GameProcessWaitState(session.ProcessHandle)
+        if state = "unknown" || (state = "running" && !GameSessionProcessIsLive(session))
+        {
+            ; Keep the slot reserved; never enter credentials or recover a
+            ; process whose exact identity/lifetime cannot be confirmed.
+            EndClientMonitoring("Game process identity or lifetime unavailable")
+            return
+        }
+        if state = "exited"
         {
             ; A rejected client may exit before its last log writes are flushed.
             ; Keep the existing watchdog alive briefly to capture only NEW
@@ -1278,19 +1368,28 @@ ClientTick()
                         EndClientMonitoring("Game-owned permanent login error; automatic recovery stopped")
                         return
                     }
-                    if IsObject(RecoveryProfileForRecord(record)) && Client.ProcessHandle
-                        && DllCall("TerminateProcess", "Ptr", Client.ProcessHandle, "UInt", 1)
+                    previous := Critical("On")
+                    try
                     {
-                        record.RecoveryCause := kind
-                        SetTrackedGameState(record, "Recovering")
+                        if Client != session || !session.Enabled
+                            return
+                        if IsObject(RecoveryProfileForRecord(record)) && GameSessionProcessIsLive(session)
+                            && DllCall("TerminateProcess", "Ptr", session.ProcessHandle, "UInt", 1)
+                        {
+                            record.RecoveryCause := kind
+                            SetTrackedGameState(record, "Recovering")
+                            return
+                        }
+                        EndClientMonitoring("Game-owned error dialog; automatic recovery unavailable")
                         return
                     }
-                    EndClientMonitoring("Game-owned error dialog; automatic recovery unavailable")
-                    return
+                    finally Critical(previous)
                 }
             }
         }
-        hwnd := FindGameWindow(Client.PID)
+        if Client != session || !session.Enabled || !GameSessionProcessIsLive(session)
+            return
+        hwnd := FindGameWindow(session.PID)
         if Client.Phase = "window"
         {
             if hwnd
@@ -1389,6 +1488,7 @@ ClientTick()
         try
         {
             if Client != session || !Client.Enabled || Client.HWND != hwnd
+                || !GameSessionProcessIsLive(session)
                 return
             if !WinActive("ahk_id " hwnd)
                 return
@@ -1396,7 +1496,7 @@ ClientTick()
             {
                 SetGameLoginProgressStage(2)
                 LogLauncherEvent("GAME | Login stage | Entering username.")
-                if !WinActive("ahk_id " hwnd) || WinGetPID("ahk_id " hwnd) != session.PID
+                if !GameSessionProcessIsLive(session) || !WinActive("ahk_id " hwnd) || WinGetPID("ahk_id " hwnd) != session.PID
                     return
                 SendText(Client.Profile.Name)
                 Send("{Enter}")
@@ -1408,7 +1508,7 @@ ClientTick()
             {
                 SetGameLoginProgressStage(4)
                 LogLauncherEvent("GAME | Login stage | Entering password.")
-                if !WinActive("ahk_id " hwnd) || WinGetPID("ahk_id " hwnd) != session.PID
+                if !GameSessionProcessIsLive(session) || !WinActive("ahk_id " hwnd) || WinGetPID("ahk_id " hwnd) != session.PID
                     return
                 SendText(Client.Profile.Password)
                 Send("{Enter}")
@@ -1422,19 +1522,24 @@ ClientTick()
     }
     catch Error as err
     {
-        if Client != session || !Client.Enabled
-            return
-        ; A real process exit during focus or login input belongs to the
-        ; normal exit watchdog, including its fresh mismatch grace period.
-        if GameLoginProcessExited(session)
-            return
-        ; If Run() succeeded and a later launch/login step failed, do not leave
-        ; the TES3MP process orphaned after recovery monitoring stops.
-        if Client.ProcessHandle
-            DllCall("TerminateProcess", "Ptr", Client.ProcessHandle, "UInt", 0)
-        LogLauncherEvent("GAME | ERROR | Client launch/login exception type: " Type(err) ".")
-        failedToStart := Client.Phase = "launch" || Client.Phase = "window"
-        EndClientMonitoring("Client launch or login failed")
+        previous := Critical("On")
+        try
+        {
+            if Client != session || !session.Enabled
+                return
+            ; A real process exit during focus or login input belongs to the
+            ; normal exit watchdog, including its fresh mismatch grace period.
+            if GameLoginProcessExited(session)
+                return
+            ; Only terminate the exact retained process on a launch/login
+            ; exception. A failed termination does not release its slot.
+            if GameSessionProcessIsLive(session)
+                DllCall("TerminateProcess", "Ptr", session.ProcessHandle, "UInt", 0)
+            LogLauncherEvent("GAME | ERROR | Client launch/login exception type: " Type(err) ".")
+            failedToStart := session.Phase = "launch" || session.Phase = "window"
+            EndClientMonitoring("Client launch or login failed")
+        }
+        finally Critical(previous)
         if failedToStart
             MsgBox("TES3MP could not start. Check the selected executable and its dependencies in TES3MP Setup.",
                 "TES3MP Startup Failed", "Icon!")

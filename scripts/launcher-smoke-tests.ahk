@@ -44,6 +44,8 @@ RunLauncherChecks(args)
                 ExitApp(230)
             if !CheckCategorizedUpdateNotes()
                 ExitApp(234)
+            if !CheckTrackedGameDispatch()
+                ExitApp(236)
             CheckCrashRecoveryProfiles()
         case "--check-expansion-ui":
             CheckExpansionProgressBindings()
@@ -726,6 +728,121 @@ CheckMacroRegressionFixtures()
         ExitApp(254)
     if !CheckNativeMacroMaintenanceProtocol() || !CheckActiveRunRecoveryProtocol()
         ExitApp(255)
+}
+
+; Native F053 regression: no game, credentials, network or real user profile.
+; The only child processes are bounded local Windows utilities created by
+; the production dispatch helper, and cleanup uses their retained handles.
+CheckTrackedGameDispatch()
+{
+    global Client, TES3NPActiveGameHandles, TES3NPCrashRecovery, TES3NPRecoveryQueue
+    global AppDataDirectory, DataFile, LauncherLogFile
+    if TES3NPActiveGameHandles.Length || TES3NPCrashRecovery.Count || TES3NPRecoveryQueue.Count || Client.Enabled
+        return false
+    savedClient := Client, savedRoot := AppDataDirectory, savedData := DataFile, savedLog := LauncherLogFile
+    root := A_Temp "\tes3np F053 " NewLauncherFileId()
+    previous := Critical("On")
+    try
+    {
+        DirCreate(root)
+        AppDataDirectory := root, DataFile := root "\settings.ini", LauncherLogFile := root "\launcher.log"
+        ; A real creation failure must leave no handle, PID or occupied slot.
+        Client := {Enabled: true, Phase: "launch", Executable: root "\missing.exe", PID: 0, ProcessHandle: 0}
+        failed := false
+        try DispatchTrackedGameProcess(Client, "", root)
+        catch
+            failed := true
+        if !failed || Client.PID || Client.ProcessHandle || CountTES3NPGameClients()
+            throw Error("F053 failed creation registered a process.")
+        ; A successful short-lived executable whose path includes spaces
+        ; returns its original handle even if it exits before the next probe.
+        quick := root "\fixture command.exe"
+        FileCopy(A_WinDir "\System32\cmd.exe", quick)
+        Client.Executable := quick
+        if DispatchTrackedGameProcess(Client, "/d /c exit 0", root) != "started"
+            || !Client.PID || !Client.ProcessHandle
+            throw Error("F053 immediate process dispatch failed.")
+        if DllCall("WaitForSingleObject", "Ptr", Client.ProcessHandle, "UInt", 10000, "UInt") != 0
+            || ReadTES3MPExitCode(Client.ProcessHandle) != 0
+            throw Error("F053 immediate child did not exit successfully.")
+        Client.Enabled := false, Client.ProcessHandle := 0
+        if CountTES3NPGameClients() || TES3NPActiveGameHandles.Length
+            throw Error("F053 signaled exit did not release its slot.")
+        ; A real query-only duplicate of this fixture's own process lacks
+        ; SYNCHRONIZE, so WaitForSingleObject must fail. Never terminate it.
+        self := DllCall("GetCurrentProcess", "Ptr"), restricted := 0
+        if !DllCall("DuplicateHandle", "Ptr", self, "Ptr", self, "Ptr", self,
+            "Ptr*", &restricted, "UInt", 0x1000, "Int", false, "UInt", 0)
+            throw Error("F053 could not create restricted observation fixture.")
+        try
+        {
+            TES3NPActiveGameHandles.Push(restricted)
+            try
+            {
+                if GameProcessWaitState(0) != "unknown" || GameProcessWaitState(restricted) != "unknown"
+                    || CountTES3NPGameClients() != 1
+                    throw Error("F053 denied wait incorrectly freed capacity.")
+            }
+            finally TES3NPActiveGameHandles.Pop()
+        }
+        finally DllCall("CloseHandle", "Ptr", restricted)
+        executable := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
+        args := '-NoLogo -NoProfile -NonInteractive -Command "Start-Sleep -Seconds 30"'
+        Loop 4
+        {
+            Client := {Enabled: true, Phase: "launch", Executable: executable, PID: 0, ProcessHandle: 0, Profile: 0}
+            if DispatchTrackedGameProcess(Client, args, root) != "started" || !GameSessionProcessIsLive(Client)
+                throw Error("F053 live fixture process not tracked.")
+            handle := Client.ProcessHandle, pid := Client.PID
+            Client.PID := 0
+            if GameSessionProcessIsLive(Client)
+                throw Error("F053 mismatched identity accepted.")
+            Client.PID := pid
+            ; The real Stop controller must not terminate or release a slot.
+            StopClient()
+            if Client.ProcessHandle || Client.Enabled || GameProcessWaitState(handle) != "running"
+                || CountTES3NPGameClients() != A_Index
+                throw Error("F053 Stop did not preserve the live slot.")
+        }
+        stale := Client
+        Client := {Enabled: true, Phase: "launch", Executable: executable, PID: 0, ProcessHandle: 0, Profile: 0}
+        if DispatchTrackedGameProcess(stale, args, root) != "stale"
+            || DispatchTrackedGameProcess(Client, args, root) != "limit"
+            || Client.PID || Client.ProcessHandle || CountTES3NPGameClients() != 4
+            throw Error("F053 stale or fifth dispatch bypassed the cap.")
+        ; Close just one fixture process by its exact retained handle, wait
+        ; for actual exit, then verify the newly available slot is reusable.
+        handle := TES3NPActiveGameHandles[1]
+        if !DllCall("TerminateProcess", "Ptr", handle, "UInt", 0)
+            || DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 5000, "UInt") != 0
+            || CountTES3NPGameClients() != 3
+            throw Error("F053 observed exit did not free one slot.")
+        if DispatchTrackedGameProcess(Client, args, root) != "started" || CountTES3NPGameClients() != 4
+            throw Error("F053 replacement dispatch did not occupy the freed slot.")
+        try FileAppend("PASS | F053 native process dispatch, identity, Stop, capacity and exit" Chr(10), "*")
+        return true
+    }
+    catch Error as err
+    {
+        try FileAppend("FAIL | " err.Message Chr(10), "**")
+        return false
+    }
+    finally
+    {
+        ; Only handles returned by the fixture's own dispatch are present.
+        for handle in TES3NPActiveGameHandles
+        {
+            if handle && GameProcessWaitState(handle) = "running"
+            {
+                DllCall("TerminateProcess", "Ptr", handle, "UInt", 0)
+                DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 5000, "UInt")
+            }
+        }
+        ReleaseTES3NPGameClients()
+        Client := savedClient, AppDataDirectory := savedRoot, DataFile := savedData, LauncherLogFile := savedLog
+        try DirDelete(root, true)
+        Critical(previous)
+    }
 }
 
 CheckTrackedGameJournal()

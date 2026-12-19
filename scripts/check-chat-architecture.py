@@ -2676,8 +2676,18 @@ expect(
 )
 expect(
     "Game client count tracks processes from launch and cancelled login discards its credentials",
-    in_order(session, "TES3NPActiveGameHandles.Push(handle)", 'Client.Phase := "window"')
+    in_order(section_between(session, "DispatchTrackedGameProcess(session,", "\nGameSessionProcessIsLive("),
+             "CountTES3NPGameClients() >= 4", 'DllCall("Kernel32\\CreateProcessW"',
+             "TES3NPActiveGameHandles.Push(handle)", "session.ProcessHandle := handle",
+             'DllCall("CloseHandle", "Ptr", thread)')
+    and in_order(section_between(session, "\nClientTick()", "\nStartNewAdventure("),
+                 'DispatchTrackedGameProcess(session, "--connect=" AppConfig.Server', 'session.Phase := "window"')
+    and 'ProcessExist(Client.PID)' not in section_between(session, "\nClientTick()", "\nStartNewAdventure(")
+    and 'GameProcessWaitState(handle) != "exited"' in session
     and 'if Client != session || !Client.Enabled || Client.HWND != hwnd' in session
+    and '|| !GameSessionProcessIsLive(session)' in session
+    and 'CheckTrackedGameDispatch()' in launcher_smoke_tests
+    and 'ProcessClose(' not in section_between(mismatch, "HandleTES3MPPluginMismatch(session)\n{", "\nTES3MPAllowsExpansionAutoUpdate(")
     and 'Client.Profile := 0' in section_between(session, "StopClient(*)", "\nFindGameWindow(")
     and 'ReleaseTES3NPGameClients()' in bootstrap,
 )

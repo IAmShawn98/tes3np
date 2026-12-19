@@ -29,7 +29,7 @@ global ExpansionDiscordPromptPending := 0
 ; Keep only fixed error classifications from the current failed login;
 ; never retain the original client log text, paths, or player content.
 global TES3MPLastMismatchEvidence := 0
-; TES3MP owns its error window; terminate only the failed PID before prompting.
+; TES3MP owns its error window; terminate only the retained failed process before prompting.
 CaptureTES3MPLogBaseline()
 {
     watch := {Paths: [], Files: Map()}
@@ -64,10 +64,11 @@ AddTES3MPLogFolder(watch, folder)
 CheckTES3MPPluginMismatch()
 {
     global Client, TES3MPLastMismatchEvidence
-    if !Client.Enabled || !Client.HasOwnProp("LogWatch") || !IsObject(Client.LogWatch)
+    session := Client
+    if !session.Enabled || !session.HasOwnProp("LogWatch") || !IsObject(session.LogWatch)
         return false
-    watch := Client.LogWatch
-    pending := Client.HasOwnProp("MismatchPending") && Client.MismatchPending
+    watch := session.LogWatch
+    pending := session.HasOwnProp("MismatchPending") && session.MismatchPending
     for folder in watch.Paths
     {
         Loop Files, folder "\tes3mp-client*.log", "F"
@@ -76,7 +77,7 @@ CheckTES3MPPluginMismatch()
             key := StrLower(path)
             ; Once a rejection is found, read only its own log. Never mix
             ; details from another game client or an unrelated old log.
-            if pending && key != Client.MismatchLogKey
+            if pending && key != session.MismatchLogKey
                 continue
             try
             {
@@ -110,19 +111,33 @@ CheckTES3MPPluginMismatch()
                 {
                     ; The comparison can be logged after the first rejection
                     ; sentence. Retain categories and integer slots only.
-                    TES3MPAccumulateMismatchDetailText(TES3MPLastMismatchEvidence, chunk)
+                    previousCritical := Critical("On")
+                    try
+                    {
+                        if Client != session || !session.Enabled
+                            return false
+                        TES3MPAccumulateMismatchDetailText(TES3MPLastMismatchEvidence, chunk)
+                    }
+                    finally Critical(previousCritical)
                     continue
                 }
                 currentText := (start = previous.Size ? previous.Carry : "") chunk
                 if InStr(currentText, "Your plugins or their load order don't match the server's", false)
                 {
-                    TES3MPLastMismatchEvidence := TES3MPAnalyzeMismatchLogText(currentText)
-                    Client.MismatchPending := true
-                    Client.MismatchLogKey := key
-                    ; Two ordinary watchdog ticks allow following detail
-                    ; lines to flush. No new timer or background process.
-                    Client.MismatchCaptureUntil := A_TickCount + 1500
-                    LogLauncherEvent("GAME | PLUGIN MISMATCH | Rejection captured; collecting bounded comparison categories.")
+                    previousCritical := Critical("On")
+                    try
+                    {
+                        if Client != session || !session.Enabled
+                            return false
+                        TES3MPLastMismatchEvidence := TES3MPAnalyzeMismatchLogText(currentText)
+                        session.MismatchPending := true
+                        session.MismatchLogKey := key
+                        ; Two ordinary watchdog ticks allow following detail
+                        ; lines to flush. No new timer or background process.
+                        session.MismatchCaptureUntil := A_TickCount + 1500
+                        LogLauncherEvent("GAME | PLUGIN MISMATCH | Rejection captured; collecting bounded comparison categories.")
+                    }
+                    finally Critical(previousCritical)
                     return true
                 }
                 latest.Carry := StrLen(currentText) > 384 ? SubStr(currentText, -384) : currentText
@@ -133,8 +148,8 @@ CheckTES3MPPluginMismatch()
     }
     if pending
     {
-        if A_TickCount >= Client.MismatchCaptureUntil
-            HandleTES3MPPluginMismatch()
+        if A_TickCount >= session.MismatchCaptureUntil
+            HandleTES3MPPluginMismatch(session)
         ; Do not advance login stages once rejection was detected.
         return true
     }
@@ -142,16 +157,25 @@ CheckTES3MPPluginMismatch()
 }
 
 
-HandleTES3MPPluginMismatch()
+HandleTES3MPPluginMismatch(session)
 {
     global Client, TES3MPLastMismatchEvidence
-    pid := Client.PID
-    packCurrent := Client.HasOwnProp("ExpansionPackCurrent") && Client.ExpansionPackCurrent
-    LogLauncherEvent("GAME | PLUGIN MISMATCH | New TES3MP client log reports a server load-order rejection. Stopping failed launch.")
-    ; Close only this attempted client (never every running TES3MP game).
-    if pid && ProcessExist(pid)
-        try ProcessClose(pid)
-    StopClient()
+    previous := Critical("On")
+    try
+    {
+        if Client != session || !session.Enabled
+            return
+        packCurrent := session.HasOwnProp("ExpansionPackCurrent") && session.ExpansionPackCurrent
+        LogLauncherEvent("GAME | PLUGIN MISMATCH | New TES3MP client log reports a server load-order rejection. Stopping failed launch.")
+        ; Only the exact retained process may be terminated. A denied or
+        ; already-exited process is left alone; never reopen an arbitrary PID.
+        handle := session.ProcessHandle
+        if handle && DllCall("GetProcessId", "Ptr", handle, "UInt") = session.PID
+            && DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 0, "UInt") = 258
+            try DllCall("TerminateProcess", "Ptr", handle, "UInt", 0)
+        StopClient()
+    }
+    finally Critical(previous)
     mode := "Mismatch"
     try
     {
