@@ -2938,12 +2938,22 @@ expect(
     'RestoreTrackedGameJournal()' in bootstrap
     and in_order(bootstrap, 'StopTrackedGameJournal()', 'StopGameRecovery()', 'ReleaseTES3NPGameClients()')
     and 'ProtectPassword(text)' in session
-    and 'ParseGameJournal(ProtectPassword(FileRead(path, "UTF-8"), false))' in session
+    and 'ParseGameJournal(ProtectPassword(encrypted, false))' in session
+    and 'ReadGameSessionJournal(AppDataDirectory "\\game-sessions.v1")' in session
+    and 'TryGameJournalLease(AppDataDirectory)' in session
+    and 'GameSessionJournalEnabled || !GameSessionJournalLease || LauncherDataResetting' in session
+    and in_order(section_between(session, "\nRestoreTrackedGameJournal()", "\nStopTrackedGameJournal()"),
+                 "TryGameJournalLease(AppDataDirectory)", "ReadGameSessionJournal(",
+                 "GameJournalOwnerExited(journal.OwnerPID, journal.OwnerBirth)",
+                 "GameSessionJournalEnabled := true", "SaveTrackedGameJournal()")
+    and 'CollectGameJournalEntries(TES3NPCrashRecovery, GameSessionJournalPending)' in session
+    and 'entries.Length >= 4' in section_between(session, "\nCollectGameJournalEntries(", "\nGameJournalProcessMatches(")
+    and 'CountTES3NPGameClients() >= 4' in section_between(session, "\nRestoreJournalGame(", "\nRefreshRestoredGameSessions(")
     and 'GameJournalOwnerExited(journal.OwnerPID, journal.OwnerBirth)' in session
     and 'GameJournalProcessMatches(entry, DllCall("GetProcessId", "Ptr", handle, "UInt"), stamp, image)' in session
     and 'pid = entry.PID && stamp = entry.Birth && image != ""' in session
     and 'StrLower(image) = StrLower(entry.Executable)' in session
-    and 'SetTimer(RestoreTrackedGameJournal, -1000)' in session
+    and 'SetTimer(RestoreTrackedGameJournal, -GameSessionJournalRetryMs)' in session
     and 'GameJournalProcessMatches(one, one.PID, one.Birth + 1, one.Executable)' in launcher_smoke_tests
     and 'GameJournalProfile(entry.CharacterKey, Profiles)' in session
     and 'record.AllowRecovery := entry.AllowRecovery && profile.AutoReconnect' in session
@@ -2951,7 +2961,8 @@ expect(
     and 'if record.RestoredPending || record.RecoveryCause' in session
     and 'SetTimer(RefreshRestoredGameSessions, pending.Length || waitingWindow || GameSessionJournalDirty ? 1000 : 0)' in session
     and 'if !GameSessionJournalEnabled || LauncherDataResetting' in session
-    and 'CheckTrackedGameJournal()' in launcher_smoke_tests,
+    and 'CheckTrackedGameJournal()' in launcher_smoke_tests
+    and 'CheckGameJournalPreservation()' in launcher_smoke_tests,
 )
 
 expect(

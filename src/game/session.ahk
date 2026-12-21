@@ -12,6 +12,9 @@ global GameLaunchIntent := 0
 global GameSessionJournalEnabled := false
 global GameSessionJournalPending := []
 global GameSessionJournalDirty := false
+global GameSessionJournalLease := 0
+global GameSessionJournalStopRequested := false
+global GameSessionJournalRetryMs := 1000
 
 GameProcessWaitState(handle)
 {
@@ -393,12 +396,13 @@ ResumeProfileLaunch(profile, executable, recoveryGeneration, record, macroClaim,
 
 StopGameRecovery(*)
 {
-    global TES3NPCrashRecovery, GameRecoveryGeneration, TES3NPRecoveryQueue, GameSessionJournalPending, GameLaunchIntent
+    global TES3NPCrashRecovery, GameRecoveryGeneration, TES3NPRecoveryQueue, GameSessionJournalPending, GameLaunchIntent, GameSessionJournalStopRequested
     previous := Critical("On")
     try
     {
         GameRecoveryGeneration += 1
         GameLaunchIntent += 1
+        GameSessionJournalStopRequested := true
         for _, record in TES3NPCrashRecovery
             record.AllowRecovery := false, record.Profile := 0
         for entry in GameSessionJournalPending
@@ -655,15 +659,70 @@ GameJournalProfile(characterKey, profiles)
     return found
 }
 
-; A missing/inaccessible live owner is not evidence that its journal is
-; abandoned. Do not adopt another concurrently running launcher's sessions.
+; A named kernel object is a lifetime lease shared by cooperating launchers
+; with the same normalized local AppData path. No file is locked during reset.
+; Existing object or access denied means wait; release by closing the handle.
+GameJournalLeaseName(root)
+{
+    normalized := StrLower(RTrim(GetFullPath(root), "\/"))
+    return "Global\TES3NP.GameJournal." StrReplace(normalized, "\", "|")
+}
+
+TryGameJournalLease(root)
+{
+    name := GameJournalLeaseName(root)
+    if StrLen(name) >= 260
+        return 0
+    DllCall("SetLastError", "UInt", 0)
+    handle := DllCall("CreateMutexW", "Ptr", 0, "Int", false, "Str", name, "Ptr")
+    existed := A_LastError = 183
+    if handle && existed
+    {
+        DllCall("CloseHandle", "Ptr", handle)
+        return 0
+    }
+    return handle
+}
+
+; Explicitly distinguish an absent file from access or attribute failure.
+ReadGameSessionJournal(path)
+{
+    attributes := DllCall("GetFileAttributesW", "Str", path, "UInt")
+    failure := A_LastError
+    if attributes = 0xFFFFFFFF
+    {
+        if failure = 2
+            return {OwnerPID: 0, OwnerBirth: 0, Entries: []}
+        throw Error("Game session journal attributes unavailable.")
+    }
+    if attributes & 0x410
+        throw Error("Invalid game session journal file.")
+    file := FileOpen(path, "r", "UTF-8")
+    if !IsObject(file)
+        throw Error("Game session journal unavailable.")
+    try
+    {
+        if file.Length > 1048576
+            throw Error("Game session journal too large.")
+        encrypted := file.Read(1048577)
+        if StrLen(encrypted) > 1048576
+            throw Error("Game session journal too large.")
+    }
+    finally file.Close()
+    journal := ParseGameJournal(ProtectPassword(encrypted, false))
+    if !IsObject(journal)
+        throw Error("Invalid game session journal.")
+    return journal
+}
+
+; A query failure is not an exit. OpenProcess invalid-parameter (87) for a
+; validated nonzero PID is the absent-process case, not access denied.
 GameJournalOwnerExited(pid, birth)
 {
-    if !ProcessExist(pid)
-        return true
     handle := DllCall("OpenProcess", "UInt", 0x101000, "Int", 0, "UInt", pid, "Ptr")
+    failure := A_LastError
     if !handle
-        return false
+        return failure = 87
     try
     {
         stamp := ProcessCreationStamp(handle)
@@ -676,47 +735,25 @@ GameJournalOwnerExited(pid, birth)
 SaveTrackedGameJournal()
 {
     global GameSessionJournalEnabled, GameSessionJournalPending, GameSessionJournalDirty
-    global TES3NPCrashRecovery, LauncherDataResetting, AppDataDirectory
-    if !GameSessionJournalEnabled || LauncherDataResetting
+    global TES3NPCrashRecovery, LauncherDataResetting, AppDataDirectory, GameSessionJournalLease
+    if !GameSessionJournalEnabled || !GameSessionJournalLease || LauncherDataResetting
         return
+    static waiting := false
     previous := Critical("On"), temporary := ""
     try
     {
         GameSessionJournalDirty := true
-        entries := [], seen := Map(), retryIdentity := false
-        for handle, record in TES3NPCrashRecovery
-        {
-            if record.State != "Ready" || record.RecoveryCause != "" || !record.Birth
-                || DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 0, "UInt") != 258
-                || ProcessCreationStamp(handle) != record.Birth
-                || DllCall("GetProcessId", "Ptr", handle, "UInt") != record.PID
-                continue
-            if record.Executable = ""
-            {
-                record.Executable := TrackedGameProcessImage(handle)
-                if record.Executable = ""
-                {
-                    retryIdentity := true
-                    continue
-                }
-            }
-            entry := {PID: record.PID, Birth: record.Birth, CharacterKey: record.CharacterKey,
-                Executable: record.Executable, AllowRecovery: !!IsObject(RecoveryProfileForRecord(record))}
-            if GameJournalEntryValid(entry) && !seen.Has(entry.PID)
-                entries.Push(entry), seen[entry.PID] := true
-        }
-        for entry in GameSessionJournalPending
-            if !seen.Has(entry.PID) && entries.Length < 4
-                entries.Push(entry), seen[entry.PID] := true
-        if entries.Length > 4
-            throw Error("Game session journal exceeds its limit.")
+        entries := CollectGameJournalEntries(TES3NPCrashRecovery, GameSessionJournalPending)
         owner := DllCall("GetCurrentProcess", "Ptr")
         text := GameJournalText(DllCall("GetCurrentProcessId", "UInt"), ProcessCreationStamp(owner), entries)
         DirCreate(AppDataDirectory)
         if !IsPlainLauncherFolder(AppDataDirectory)
             throw Error("Invalid game session journal directory.")
         path := AppDataDirectory "\game-sessions.v1"
-        if FileExist(path) && RegExMatch(FileExist(path), "[DL]")
+        attributes := DllCall("GetFileAttributesW", "Str", path, "UInt")
+        failure := A_LastError
+        if (attributes = 0xFFFFFFFF && failure != 2)
+            || (attributes != 0xFFFFFFFF && attributes & 0x410)
             throw Error("Invalid game session journal file.")
         temporary := path "." NewLauncherFileId() ".tmp"
         file := FileOpen(temporary, "w", "UTF-8-RAW")
@@ -724,17 +761,21 @@ SaveTrackedGameJournal()
             throw Error("Cannot write game session journal.")
         try
         {
-            file.Write(ProtectPassword(text))
+            encrypted := ProtectPassword(text)
+            if file.Write(encrypted) != StrLen(encrypted)
+                throw Error("Incomplete game session journal write.")
         }
         finally file.Close()
         FileMove(temporary, path, true)
-        GameSessionJournalDirty := retryIdentity
-        if retryIdentity
-            SetTimer(RefreshRestoredGameSessions, 1000)
+        GameSessionJournalDirty := false
+        waiting := false
     }
     catch
     {
         ; Retry without logging any character identity, path or payload.
+        if !waiting
+            LogLauncherEvent("GAME | Session journal update deferred; previous data retained.")
+        waiting := true
         SetTimer(RefreshRestoredGameSessions, 1000)
     }
     finally
@@ -743,6 +784,50 @@ SaveTrackedGameJournal()
             try FileDelete(temporary)
         Critical(previous)
     }
+}
+
+; An uncertain identity or overflow cannot safely replace a known-good
+; journal. Confirmed exit may be omitted; unresolved entries must survive.
+CollectGameJournalEntries(records, pending)
+{
+    entries := [], seen := Map()
+    for handle, record in records
+    {
+        if record.State != "Ready" || record.RecoveryCause != ""
+            continue
+        state := GameProcessWaitState(handle)
+        if state = "exited"
+            continue
+        if state != "running" || !record.Birth || ProcessCreationStamp(handle) != record.Birth
+            || DllCall("GetProcessId", "Ptr", handle, "UInt") != record.PID
+            throw Error("Game session identity unavailable.")
+        if record.Executable = ""
+            record.Executable := TrackedGameProcessImage(handle)
+        entry := {PID: record.PID, Birth: record.Birth, CharacterKey: record.CharacterKey,
+            Executable: record.Executable, AllowRecovery: !!IsObject(RecoveryProfileForRecord(record))}
+        if !GameJournalEntryValid(entry) || seen.Has(entry.PID)
+            throw Error("Invalid game session identity.")
+        seen[entry.PID] := entry
+        entries.Push(entry)
+    }
+    for entry in pending
+    {
+        if seen.Has(entry.PID)
+        {
+            existing := seen[entry.PID]
+            if existing.Birth != entry.Birth || !(existing.CharacterKey == entry.CharacterKey)
+                || StrLower(existing.Executable) != StrLower(entry.Executable)
+                throw Error("Conflicting game session identity.")
+            ; Revocation is sticky even when an exact pending entry overlaps.
+            existing.AllowRecovery := existing.AllowRecovery && entry.AllowRecovery
+            continue
+        }
+        if !GameJournalEntryValid(entry) || entries.Length >= 4
+            throw Error("Game session journal exceeds its limit.")
+        seen[entry.PID] := entry
+        entries.Push(entry)
+    }
+    return entries
 }
 
 GameJournalProcessMatches(entry, pid, stamp, image)
@@ -757,7 +842,7 @@ RestoreJournalGame(entry)
 {
     global Profiles, TES3NPCrashRecovery, TES3NPActiveGameHandles
     profile := GameJournalProfile(entry.CharacterKey, Profiles)
-    if !IsObject(profile) || !ProcessExist(entry.PID)
+    if !IsObject(profile)
         return "discard"
     for handle, record in TES3NPCrashRecovery
         if record.PID = entry.PID && record.Birth = entry.Birth
@@ -765,8 +850,9 @@ RestoreJournalGame(entry)
     handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", entry.PID, "Ptr")
     if !handle
         handle := DllCall("OpenProcess", "UInt", 0x101000, "Int", 0, "UInt", entry.PID, "Ptr")
+    failure := A_LastError
     if !handle
-        return "retry"
+        return failure = 87 ? "discard" : "retry"
     retained := false
     try
     {
@@ -778,6 +864,14 @@ RestoreJournalGame(entry)
             return "retry"
         if !GameJournalProcessMatches(entry, DllCall("GetProcessId", "Ptr", handle, "UInt"), stamp, image)
             return "discard"
+        ; Restore never adds a fifth retained handle or duplicates an active
+        ; login/anonymous process that is already represented in the registry.
+        for active in TES3NPActiveGameHandles
+            if DllCall("GetProcessId", "Ptr", active, "UInt") = entry.PID
+                && ProcessCreationStamp(active) = stamp
+                return "retry"
+        if CountTES3NPGameClients() >= 4
+            return "retry"
         record := NewTrackedGameSession(profile)
         record.AllowRecovery := entry.AllowRecovery && profile.AutoReconnect
         if !record.AllowRecovery
@@ -851,53 +945,78 @@ RefreshRestoredGameSessions(*)
     finally Critical(previous)
 }
 
+ScheduleGameJournalRestore()
+{
+    global GameSessionJournalRetryMs
+    SetTimer(RestoreTrackedGameJournal, -GameSessionJournalRetryMs)
+    GameSessionJournalRetryMs := Min(30000, GameSessionJournalRetryMs * 2)
+}
+
 RestoreTrackedGameJournal()
 {
     global GameSessionJournalEnabled, GameSessionJournalPending, LauncherDataResetting, AppDataDirectory
-    static waitingForOwner := false
+    global GameSessionJournalLease, GameSessionJournalStopRequested, GameSessionJournalRetryMs, GameSessionJournalDirty
+    static waiting := false
     if LauncherDataResetting || GameSessionJournalEnabled
         return
-    path := AppDataDirectory "\game-sessions.v1"
-    if FileExist(path)
+    previous := Critical("On")
+    try
     {
-        try
-        {
-            if !IsPlainLauncherFolder(AppDataDirectory) || RegExMatch(FileExist(path), "[DL]")
-                || FileGetSize(path) > 1048576
-                throw Error("Invalid game session journal file.")
-            journal := ParseGameJournal(ProtectPassword(FileRead(path, "UTF-8"), false))
-            if !IsObject(journal)
-                throw Error("Invalid game session journal.")
-            if !GameJournalOwnerExited(journal.OwnerPID, journal.OwnerBirth)
-            {
-                if !waitingForOwner
-                    LogLauncherEvent("GAME | Session journal belongs to an active launcher; waiting.")
-                waitingForOwner := true
-                SetTimer(RestoreTrackedGameJournal, -1000)
-                return
-            }
-            GameSessionJournalPending := journal.Entries
-        }
-        catch
-        {
-            LogLauncherEvent("GAME | Session journal could not be read; no existing games adopted.")
-        }
+        if !GameSessionJournalLease
+            GameSessionJournalLease := TryGameJournalLease(AppDataDirectory)
+        if !GameSessionJournalLease
+            throw Error("Game session journal lease unavailable.")
+        DirCreate(AppDataDirectory)
+        if !IsPlainLauncherFolder(AppDataDirectory)
+            throw Error("Invalid game session journal directory.")
+        journal := ReadGameSessionJournal(AppDataDirectory "\game-sessions.v1")
+        if journal.OwnerPID && !GameJournalOwnerExited(journal.OwnerPID, journal.OwnerBirth)
+            throw Error("Game session journal owner is active.")
+        GameSessionJournalPending := journal.Entries
+        if GameSessionJournalStopRequested
+            for entry in GameSessionJournalPending
+                entry.AllowRecovery := false
+        GameSessionJournalEnabled := true
+        GameSessionJournalRetryMs := 1000
+        waiting := false
+        RefreshRestoredGameSessions()
+        SaveTrackedGameJournal()
     }
-    waitingForOwner := false
-    GameSessionJournalEnabled := true
-    RefreshRestoredGameSessions()
-    SaveTrackedGameJournal()
+    catch
+    {
+        if GameSessionJournalEnabled
+        {
+            GameSessionJournalDirty := true
+            SetTimer(RefreshRestoredGameSessions, 1000)
+            return
+        }
+        ; Preserve unreadable/invalid bytes: no ownership transition, adoption
+        ; or replacing the existing file until a successful protected read.
+        if !waiting
+            LogLauncherEvent("GAME | Session journal unavailable; existing session identities preserved; retrying.")
+        waiting := true
+        ScheduleGameJournalRestore()
+    }
+    finally Critical(previous)
 }
 
 StopTrackedGameJournal()
 {
-    global GameSessionJournalEnabled
-    ; Preserve consent and Ready identities before normal shutdown disables
-    ; the in-memory recovery engine. A full reset must not recreate files.
-    SaveTrackedGameJournal()
-    GameSessionJournalEnabled := false
-    SetTimer(RestoreTrackedGameJournal, 0)
-    SetTimer(RefreshRestoredGameSessions, 0)
+    global GameSessionJournalEnabled, GameSessionJournalLease
+    previous := Critical("On")
+    try
+    {
+        ; Preserve consent and Ready identities before normal shutdown disables
+        ; the in-memory recovery engine. A full reset must not recreate files.
+        SaveTrackedGameJournal()
+        GameSessionJournalEnabled := false
+        SetTimer(RestoreTrackedGameJournal, 0)
+        SetTimer(RefreshRestoredGameSessions, 0)
+        if GameSessionJournalLease
+            DllCall("CloseHandle", "Ptr", GameSessionJournalLease)
+        GameSessionJournalLease := 0
+    }
+    finally Critical(previous)
 }
 
 

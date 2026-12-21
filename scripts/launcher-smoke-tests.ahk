@@ -925,6 +925,195 @@ CheckGameLaunchApproval()
 }
 
 
+; Exercise the actual journal lifecycle under a disposable root. The only
+; cross-process check uses a short-lived PowerShell mutex probe, not TES3MP.
+CheckGameJournalPreservation()
+{
+    global AppDataDirectory, LauncherLogFile, GameSessionJournalEnabled, GameSessionJournalLease
+    global GameSessionJournalPending, GameSessionJournalDirty, GameSessionJournalStopRequested, GameSessionJournalRetryMs
+    global TES3NPCrashRecovery, TES3NPActiveGameHandles
+    if GameSessionJournalEnabled || GameSessionJournalLease || TES3NPCrashRecovery.Count || TES3NPActiveGameHandles.Length
+        return false
+    saved := [AppDataDirectory, LauncherLogFile, GameSessionJournalPending, GameSessionJournalDirty,
+        GameSessionJournalStopRequested, GameSessionJournalRetryMs]
+    root := A_Temp "\tes3np-journal-check-" NewLauncherFileId()
+    path := root "\game-sessions.v1"
+    previous := Critical("On"), lock := 0, fileLock := 0
+    try
+    {
+        DirCreate(root)
+        AppDataDirectory := root, LauncherLogFile := root "\launcher.log"
+        GameSessionJournalPending := [], GameSessionJournalDirty := false, GameSessionJournalStopRequested := false
+        GameSessionJournalRetryMs := 1000
+        lock := TryGameJournalLease(root)
+        if !lock
+            return false
+        second := TryGameJournalLease(root)
+        if second
+        {
+            DllCall("CloseHandle", "Ptr", second)
+            return false
+        }
+        ; Verify exclusion with another OS process, not just the current thread.
+        executable := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
+        name := StrReplace(GameJournalLeaseName(root), "'", "''")
+        script := "$created=$false; $m=[System.Threading.Mutex]::new($false,'" name "',[ref]$created); $m.Dispose(); if($created){exit 1}; exit 0"
+        if RunWait('"' executable '" -NoLogo -NoProfile -NonInteractive -Command "' script '"', root, "Hide")
+            return false
+        DllCall("CloseHandle", "Ptr", lock), lock := 0
+        if ReadGameSessionJournal(path).Entries.Length
+            return false
+        ; Invalid encrypted bytes must remain verbatim, including at shutdown.
+        FileAppend("not-a-protected-journal", path, "UTF-8-RAW")
+        RestoreTrackedGameJournal()
+        if GameSessionJournalEnabled || FileRead(path, "UTF-8") != "not-a-protected-journal"
+            return false
+        StopTrackedGameJournal()
+        if GameSessionJournalLease || FileRead(path, "UTF-8") != "not-a-protected-journal"
+            return false
+        FileDelete(path)
+        self := DllCall("GetCurrentProcess", "Ptr"), pid := DllCall("GetCurrentProcessId", "UInt")
+        stamp := ProcessCreationStamp(self)
+        protected := ProtectPassword(GameJournalText(pid, stamp, []))
+        FileAppend(protected, path, "UTF-8-RAW")
+        RestoreTrackedGameJournal()
+        if GameSessionJournalEnabled || FileRead(path, "UTF-8") != protected
+            return false
+        StopTrackedGameJournal()
+        FileDelete(path)
+        ; Same PID with a different creation stamp represents a departed owner.
+        protected := ProtectPassword(GameJournalText(pid, stamp - 1, []))
+        FileAppend(protected, path, "UTF-8-RAW")
+        fileLock := DllCall("CreateFileW", "Str", path, "UInt", 0x80000000, "UInt", 0,
+            "Ptr", 0, "UInt", 3, "UInt", 0x80, "Ptr", 0, "Ptr")
+        if fileLock = -1 || !fileLock
+            return false
+        RestoreTrackedGameJournal()
+        if GameSessionJournalEnabled
+            return false
+        DllCall("CloseHandle", "Ptr", fileLock), fileLock := 0
+        if FileRead(path, "UTF-8") != protected
+            return false
+        RestoreTrackedGameJournal()
+        if !GameSessionJournalEnabled || !GameSessionJournalLease
+            return false
+        parsed := ReadGameSessionJournal(path)
+        if parsed.OwnerPID != pid || parsed.OwnerBirth != stamp || parsed.Entries.Length
+            return false
+        before := FileRead(path, "UTF-8")
+        ; A full pending list must not be silently truncated on a future write.
+        Loop 5
+            GameSessionJournalPending.Push({PID: A_Index + 100, Birth: stamp,
+                CharacterKey: "Synthetic " A_Index, Executable: "C:\Fixture\tes3mp.exe", AllowRecovery: false})
+        SaveTrackedGameJournal()
+        if !GameSessionJournalDirty || FileRead(path, "UTF-8") != before
+            return false
+        GameSessionJournalPending.Pop()
+        SaveTrackedGameJournal()
+        if GameSessionJournalDirty || ReadGameSessionJournal(path).Entries.Length != 4
+            return false
+        ; An unrelated process with a valid PID/birth but wrong path is never
+        ; a launcher-owned game. No input, termination or adoption is attempted.
+        if GameJournalProcessMatches(GameSessionJournalPending[1], pid, stamp, TrackedGameProcessImage(self))
+            return false
+        GameSessionJournalPending := []
+        SaveTrackedGameJournal()
+        StopTrackedGameJournal()
+        lock := TryGameJournalLease(root)
+        if !lock
+            return false
+        try FileAppend("PASS | F055 cross-process journal lease, unreadable preservation, capacity and owner identity" Chr(10), "*")
+        return true
+    }
+    finally
+    {
+        if fileLock && fileLock != -1
+            DllCall("CloseHandle", "Ptr", fileLock)
+        if lock
+            DllCall("CloseHandle", "Ptr", lock)
+        StopTrackedGameJournal()
+        GameSessionJournalPending := saved[3], GameSessionJournalDirty := saved[4]
+        GameSessionJournalStopRequested := saved[5], GameSessionJournalRetryMs := saved[6]
+        AppDataDirectory := saved[1], LauncherLogFile := saved[2]
+        try DirDelete(root, true)
+        Critical(previous)
+    }
+}
+
+
+CheckGameJournalExactRestore()
+{
+    global Client, Profiles, TES3NPCrashRecovery, TES3NPActiveGameHandles
+    if Client.Enabled || TES3NPCrashRecovery.Count || TES3NPActiveGameHandles.Length
+        return false
+    savedClient := Client, savedProfiles := Profiles
+    root := A_Temp "\tes3np-journal-identity-" NewLauncherFileId()
+    original := 0, retained := 0, previous := Critical("On")
+    try
+    {
+        DirCreate(root)
+        ; Copy a harmless Windows command utility under the required basename.
+        ; It has no game files and only runs a bounded localhost delay.
+        executable := root "\tes3mp.exe"
+        FileCopy(A_WinDir "\System32\cmd.exe", executable)
+        profile := NewCharacterProfile(), profile.Name := "Synthetic identity", profile.AutoReconnect := true
+        Profiles := [profile]
+        Client := {Enabled: true, Phase: "launch", Executable: executable, PID: 0, ProcessHandle: 0, Profile: 0}
+        if DispatchTrackedGameProcess(Client, '/d /c "ping -n 25 127.0.0.1 >nul"', root) != "started"
+            return false
+        original := Client.ProcessHandle
+        stamp := ProcessCreationStamp(original), image := TrackedGameProcessImage(original)
+        entry := {PID: Client.PID, Birth: stamp, CharacterKey: profile.Name, Executable: image, AllowRecovery: false}
+        if !stamp || !GameJournalEntryValid(entry) || RestoreJournalGame(entry) != "retry"
+            return false
+        ; Keep the fixture's original handle privately for exact cleanup, but
+        ; simulate a fresh launcher registry for the restoration operation.
+        TES3NPActiveGameHandles.Pop()
+        Client.Enabled := false, Client.ProcessHandle := 0
+        wrong := entry.Clone(), wrong.Birth := stamp - 1
+        if RestoreJournalGame(wrong) != "discard"
+            return false
+        wrong := entry.Clone(), wrong.Executable := "C:\Other\tes3mp.exe"
+        if RestoreJournalGame(wrong) != "discard"
+            return false
+        if RestoreJournalGame(entry) != "restored" || TES3NPCrashRecovery.Count != 1
+            || TES3NPActiveGameHandles.Length != 1
+            return false
+        retained := TES3NPActiveGameHandles[1], record := TES3NPCrashRecovery[retained]
+        if retained = original || record.PID != entry.PID || record.Birth != stamp
+            || !record.RestoredPending || record.AllowRecovery || IsObject(record.Profile)
+            || RestoreJournalGame(entry) != "discard"
+            return false
+        try FileAppend("PASS | F055 exact retained-process restoration and duplicate/foreign rejection" Chr(10), "*")
+        return true
+    }
+    finally
+    {
+        if original
+        {
+            if GameProcessWaitState(original) = "running"
+            {
+                DllCall("TerminateProcess", "Ptr", original, "UInt", 0)
+                DllCall("WaitForSingleObject", "Ptr", original, "UInt", 5000, "UInt")
+            }
+            ; If an early failure left the original in the registry, let the
+            ; registry release it once rather than closing the same handle twice.
+            found := false
+            for handle in TES3NPActiveGameHandles
+                if handle = original
+                    found := true
+            if !found
+                DllCall("CloseHandle", "Ptr", original)
+        }
+        TES3NPCrashRecovery.Clear()
+        ReleaseTES3NPGameClients()
+        Client := savedClient, Profiles := savedProfiles
+        try DirDelete(root, true)
+        Critical(previous)
+    }
+}
+
+
 CheckTrackedGameJournal()
 {
     ownerBirth := 134092800000000000
@@ -997,7 +1186,7 @@ CheckCrashRecoveryProfiles()
         || MacroSessionPayload({Record: 0, State: "Waiting", Serial: 1}) != "1|1|Waiting|0|0|0"
         ExitApp(250)
     CheckMacroRegressionFixtures()
-    if !CheckGameLaunchApproval() || !CheckTrackedGameJournal()
+    if !CheckGameLaunchApproval() || !CheckTrackedGameJournal() || !CheckGameJournalPreservation() || !CheckGameJournalExactRestore()
         ExitApp(251)
     disabled := NewCharacterProfile()
     record := NewTrackedGameSession(disabled)

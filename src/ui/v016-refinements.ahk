@@ -1033,8 +1033,10 @@ ShowResetAppDataActions(*)
 
 CanResetLauncherAppData(showMessage := true)
 {
-    global ExpansionRecoveryPending, MacroImport, OfficialExtensionCatalog
-    if PatchInProgress()
+    global ExpansionRecoveryPending, MacroImport, OfficialExtensionCatalog, GameSessionJournalLease
+    if !GameSessionJournalLease
+        message := "Another launcher may own session data. Close other launcher instances and restart TES3NP before resetting."
+    else if PatchInProgress()
         message := "Finish the current Expansion Pack operation before resetting launcher data."
     else if ExpansionRecoveryPending
         message := "An interrupted Expansion Pack import still needs its backups. Close any TES3MP/OpenMW clients and restart TES3NP to retry recovery before resetting launcher data."
