@@ -50,7 +50,7 @@ expect('StrReplace(text, profile.Name' not in diag,
 expect('RegExReplace(item' in diag and 'StrSplit(line, "|")' in diag
        and 'Password|Token|Secret' in diag and 'item := Trim(item' in diag,
        "AHK diagnostics must remove private fields and compact pipe separators")
-expect('PrivacyScrubVersion", "") = "4"' in diag and 'IniWrite("4"' in diag,
+expect('PrivacyScrubVersion", "") = "4"' in diag and 'WriteLauncherSetting("4", "Diagnostics", "PrivacyScrubVersion")' in diag,
        "historical diagnostic logs must be rescrubbed under version 4")
 expect('static firstWriteChecked := false' in diag and 'previous.Pos := previous.Length - 1' in diag,
        "first new event must detect and separate unterminated historical logs")

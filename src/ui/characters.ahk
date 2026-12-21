@@ -909,7 +909,12 @@ ChooseProfile(position, control, *)
         prompt := "Clicking this checkbox will mark this as your main / favorite character. Doing so will set you up for auto launching on the launchers main page. You can change this anytime by simply clicking the checkbox on another character instead. Are you sure you want to favorite this character? (Yes/No)"
         result := MsgBox(prompt, "Favorite character", 0x124)
         DirCreate(AppDataDirectory)
-        IniWrite("1", DataFile, "Launcher", "HideFavoriteSwitchExplanation")
+        try WriteLauncherSetting("1", "Launcher", "HideFavoriteSwitchExplanation")
+        catch
+        {
+            MsgBox("Could not save your favorite preference. Please try again.", "tes3np", "Icon!")
+            return
+        }
         if result != "Yes"
             return
     }
@@ -975,7 +980,7 @@ EditProfile(index, *)
         HideMacroBookPanel()
         SetAccessibleTextFont(CharacterPage, "s10 c382314", LauncherThemeFont())
         global EditorFields
-        entries := [["Name", "Username", profile.Name], ["Password", "Password", profile.Password],
+        entries := [["Name", "Username", profile.Name], ["Password", ProfileHasUnreadablePassword(profile) ? "Password (re-enter)" : "Password", profile.Password],
             ["UsernameDelay", "Username screen delay (sec)", profile.UsernameDelay],
             ["PasswordDelay", "Password screen delay (sec)", profile.PasswordDelay],
             ["LoadDelay", "Character loading delay (sec)", profile.LoadDelay]]
@@ -1597,7 +1602,8 @@ SaveProfileEditor(index, fields, *)
         return
     }
     name := Trim(fields["Name"].Value)
-    if name = "" || fields["Password"].Value = "" || InStr(name, "`n") || InStr(name, "`r")
+    unreadable := index && ProfileHasUnreadablePassword(Profiles[index]) ? Profiles[index].UnreadablePassword : ""
+    if name = "" || (fields["Password"].Value = "" && unreadable = "") || InStr(name, "`n") || InStr(name, "`r")
     {
         MsgBox("Enter a player name and password.", "tes3np")
         return
@@ -1651,7 +1657,8 @@ SaveProfileEditor(index, fields, *)
             }
         }
     }
-    profile := {Name: name, Password: fields["Password"].Value, Species: species, PortraitFile: portraitFile,
+    profile := {Name: name, Password: fields["Password"].Value,
+        UnreadablePassword: fields["Password"].Value = "" ? unreadable : "", Species: species, PortraitFile: portraitFile,
         UsernameDelay: Integer(fields["UsernameDelay"].Value), PasswordDelay: Integer(fields["PasswordDelay"].Value), LoadDelay: Integer(fields["LoadDelay"].Value),
         AutoReconnect: fields["AutoReconnect"]}
     previousProfiles := Profiles.Clone()

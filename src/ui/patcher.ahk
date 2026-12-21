@@ -234,8 +234,8 @@ CheckPatchWorker()
         if state = "success"
         {
             ; Record the validated import location, without claiming server compatibility.
-            IniWrite(job.MorrowindFolder, DataFile, "Patch", "MorrowindFolder")
-            IniWrite(job.ConfigFile, DataFile, "Patch", "ConfigFile")
+            WriteLauncherSettings([[job.MorrowindFolder, "Patch", "MorrowindFolder"],
+                [job.ConfigFile, "Patch", "ConfigFile"]])
             ; Record the installed file after the transactional import succeeded.
             installedEsp := RTrim(job.MorrowindFolder, "\/") "\Data Files\NP Expansion Pack.esp"
             installedHash := FileExist(installedEsp) ? SHA256File(installedEsp) : ""
@@ -244,8 +244,8 @@ CheckPatchWorker()
             checksum := ExpansionPackEspChecksum(installedEsp)
             if job.AutoDownloadedZip != "" && (!job.HasOwnProp("OfficialPack") || checksum != job.OfficialPack.Checksum)
                 throw Error("Installed Expansion Pack identity changed after import.")
-            IniWrite(installedEsp, DataFile, "ExpansionPack", "VerifiedEspPath")
-            IniWrite(installedHash, DataFile, "ExpansionPack", "VerifiedEspSHA256")
+            WriteLauncherSettings([[installedEsp, "ExpansionPack", "VerifiedEspPath"],
+                [installedHash, "ExpansionPack", "VerifiedEspSHA256"]])
             if job.HasOwnProp("OfficialPack") && checksum = job.OfficialPack.Checksum
             {
                 try RememberExpansionPackVersion(checksum, job.OfficialPack.Version, job.OfficialPack.Attachment)
@@ -452,7 +452,7 @@ RestoreExistingExpansionPackVerification(config, officialChecksum, officialVersi
     {
         ; Write both fields together. This section owns only the installed ESP
         ; trust record; release history is saved separately.
-        IniWrite("VerifiedEspPath=" verifiedPath "`nVerifiedEspSHA256=" verifiedHash, DataFile, "ExpansionPack")
+        WriteLauncherSetting("VerifiedEspPath=" verifiedPath "`nVerifiedEspSHA256=" verifiedHash, "ExpansionPack")
         if !ExpansionPackInstalled(morrowind, config)
             return false
         ; Optional release-history/UI failures must not turn a successfully
@@ -591,9 +591,10 @@ RememberExpansionPackVersion(checksum, version, attachment := "")
     global DataFile
     if !RegExMatch(checksum, "i)^[0-9a-f]{8}$") || !RegExMatch(version, "i)^v\d{1,3}(?:\.\d{1,3}){1,3}[a-z]{0,3}$")
         return
-    IniWrite(version, DataFile, "ExpansionPackVersions", checksum)
+    entries := [[version, "ExpansionPackVersions", checksum]]
     if RegExMatch(attachment, "^/attachments/\d+/(\d+)/", &match)
-        IniWrite(checksum, DataFile, "ExpansionPackChecksums", match[1])
+        entries.Push([checksum, "ExpansionPackChecksums", match[1]])
+    WriteLauncherSettings(entries)
 }
 
 KnownExpansionAttachmentChecksum(attachment)
@@ -780,7 +781,7 @@ ApplyExpansionPackToggle(checked := false, disableUnverified := false)
         return
     if cfg != originalConfig
     {
-        IniWrite(cfg, DataFile, "Patch", "ConfigFile")
+        WriteLauncherSetting(cfg, "Patch", "ConfigFile")
         RefreshExpansionPackToggle()
         if !ExpansionPackInLoadOrder(cfg)
             ApplyExpansionPackToggle()
@@ -1128,7 +1129,7 @@ CheckFirstRunMorrowind(resumeExpansion := false, pending := 0, *)
     found := FindMorrowindFolder(PatchConfigurationPath())
     if found != ""
     {
-        IniWrite(found, DataFile, "Patch", "MorrowindFolder")
+        WriteLauncherSetting(found, "Patch", "MorrowindFolder")
         LogLauncherEvent("SETUP | Morrowind GOTY installation located.")
         return 0
     }
@@ -1177,7 +1178,7 @@ EnsureMorrowindForGameLaunch()
     found := FindMorrowindFolder(PatchConfigurationPath())
     if found != ""
     {
-        IniWrite(found, DataFile, "Patch", "MorrowindFolder")
+        WriteLauncherSetting(found, "Patch", "MorrowindFolder")
         if IniRead(DataFile, "Launch", "ClientMode", "Bundled") = "Bundled"
             return EnsureOpenMWConfiguration(DefaultOpenMWConfigurationPath(), found)
         return true
@@ -1212,7 +1213,7 @@ SelectFirstRunMorrowind(prompt, *)
     {
         if !IsObject(MorrowindPromptGui) || MorrowindPromptGui != prompt
             return
-        IniWrite(folder, DataFile, "Patch", "MorrowindFolder")
+        WriteLauncherSetting(folder, "Patch", "MorrowindFolder")
         LogLauncherEvent("SETUP | User selected a valid Morrowind GOTY installation.")
         resumeExpansion := prompt.HasOwnProp("ResumeExpansionPack") && prompt.ResumeExpansionPack
         pendingPackage := prompt.HasOwnProp("PendingExpansionPackage") ? prompt.PendingExpansionPackage : ""

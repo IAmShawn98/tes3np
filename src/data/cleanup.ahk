@@ -28,13 +28,27 @@ CleanupStaleLauncherData()
             && IsOldLauncherFile(A_LoopFileFullPath, 1)
             try FileDelete(A_LoopFileFullPath)
     }
-    for suffix in [".import.tmp", ".save.tmp"]
-        if IsOldLauncherFile(DataFile suffix, 1)
-            try FileDelete(DataFile suffix)
-    Loop Files DataFile ".display-*.tmp", "F"
-        if RegExMatch(A_LoopFileFullPath, "i)\.display-[0-9a-f]{32}\.tmp$")
-            && IsOldLauncherFile(A_LoopFileFullPath, 1)
-            try FileDelete(A_LoopFileFullPath)
+    ; Skip all settings staging cleanup while any cooperating launcher owns
+    ; the transaction, including an earlier process that is still finishing.
+    settingsLease := TryLauncherSettingsLease(DataFile)
+    if settingsLease
+    {
+        try
+        {
+            for suffix in [".import.tmp", ".save.tmp"]
+                if IsOldLauncherFile(DataFile suffix, 1)
+                    try FileDelete(DataFile suffix)
+            Loop Files DataFile ".write-*.tmp", "F"
+                if RegExMatch(A_LoopFileFullPath, "i)\.write-[0-9a-f]{32}\.tmp$")
+                    && IsOldLauncherFile(A_LoopFileFullPath, 1)
+                    try FileDelete(A_LoopFileFullPath)
+            Loop Files DataFile ".display-*.tmp", "F"
+                if RegExMatch(A_LoopFileFullPath, "i)\.display-[0-9a-f]{32}\.tmp$")
+                    && IsOldLauncherFile(A_LoopFileFullPath, 1)
+                    try FileDelete(A_LoopFileFullPath)
+        }
+        finally DllCall("CloseHandle", "Ptr", settingsLease)
+    }
     Loop Files root "\game-sessions.v1.*.tmp", "F"
         if RegExMatch(A_LoopFileName, "i)^game-sessions\.v1\.[0-9a-f]{32}\.tmp$")
             && IsOldLauncherFile(A_LoopFileFullPath, 1)

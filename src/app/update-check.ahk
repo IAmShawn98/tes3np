@@ -579,9 +579,10 @@ MarkPublishedVersionRead(version, offered := false, fixturePath := "")
     if fixturePath = ""
         DirCreate(AppDataDirectory)
     path := fixturePath != "" ? fixturePath : DataFile
-    IniWrite("1", path, "ReadPublishedVersions", version)
+    entries := [["1", "ReadPublishedVersions", version]]
     if offered
-        IniWrite(version, path, "Updates", "LastAutoPreviewVersion")
+        entries.Push([version, "Updates", "LastAutoPreviewVersion"])
+    WriteLauncherSettings(entries, path)
 }
 
 ; A Map of read versions may be supplied by native offline regression tests.

@@ -2041,8 +2041,8 @@ expect(
     and 'if !A_IsCompiled || !FileExist(A_ScriptDir "\\client\\tes3mp.exe")' in shortcut_offer
     and 'IniRead(DataFile, "Launcher", "DesktopShortcutChoice", "") != ""' in shortcut_offer
     and 'answer := MsgBox("Would you like a desktop shortcut for Nerevarine Prophecies?"' in shortcut_offer
-    and 'IniWrite(answer = "Yes" ? "Yes" : "No", DataFile, "Launcher", "DesktopShortcutChoice")' in shortcut_offer
-    and in_order(shortcut_offer, 'IniWrite(answer = "Yes"', 'FileCreateShortcut(')
+    and 'WriteLauncherSetting(answer = "Yes" ? "Yes" : "No", "Launcher", "DesktopShortcutChoice")' in shortcut_offer
+    and in_order(shortcut_offer, 'WriteLauncherSetting(answer = "Yes"', 'FileCreateShortcut(')
     and 'FileCreateShortcut(A_ScriptFullPath, A_Desktop "\\Nerevarine Prophecies.lnk"' in shortcut_offer
     and "forceAfterInstall" not in bootstrap,
 )
@@ -4111,7 +4111,8 @@ expect(
     and 'CheckUnreadBadgeTextAdjacency()' in launcher_smoke_tests
     and 'RedrawLauncherUpdateBadge()' in update_check
     and 'LauncherUpdateBadge.OnEvent("Click", CheckForUpdates)' in update_check
-    and 'IniWrite("1", path, "ReadPublishedVersions", version)' in update_check
+    and 'entries := [["1", "ReadPublishedVersions", version]]' in update_check
+    and 'WriteLauncherSettings(entries, path)' in update_check
     and 'SetLauncherUnreadBadgeNumber(unreadCount)' in update_check
     and 'LauncherUnreadBadgeDiameter(count, scale)' in update_check
     and 'GetDpiForWindow' in update_check
@@ -4287,17 +4288,39 @@ expect(
 display_save = section_between(display_settings, "\nSaveLauncherDisplaySettings(", "\nAccessibilityFontSize(")
 expect(
     "Settings stage all six values before replacing the live INI",
-    'FileCopy(DataFile, temporary)' in display_save
-    and 'FileMove(temporary, DataFile, true)' in display_save
-    and display_save.count('IniWrite(') == 6
-    and 'IniWrite(autoMaximize ? "1" : "0", temporary, "Launch", "AutoMaximizeGame")' in display_save
-    and display_save.rfind('IniWrite(') < display_save.find('FileMove(temporary, DataFile, true)')
+    'WriteLauncherSettings([[scale, "Launcher", "Scale"],' in display_save
+    and all(value in display_save for value in (
+        '[textSize, "Accessibility", "TextSize"]',
+        '[readability ? "1" : "0", "Accessibility", "EnhancedReadability"]',
+        '[reduceMotion ? "1" : "0", "Accessibility", "ReduceMotion"]',
+        '[followWindows ? "1" : "0", "Accessibility", "FollowWindows"]',
+        '[autoMaximize ? "1" : "0", "Launch", "AutoMaximizeGame"]',
+    ))
     and "PlanV016SettingsChange(settings.SavedPreferences, draft)" in display_settings
     and "if !plan.Visual" in display_settings
     and in_order(display_settings, "if !plan.Visual", "Settings saved.", "RefreshLauncherDisplay(message, settings)")
     and '"Reset Default Settings", ResetLauncherSettingsV016.Bind' in settings_ui
     and "CheckV016SettingsActionState(panel)" in launcher_smoke_tests
     and 'IniWrite(value, DataFile' not in display_settings,
+)
+settings_persistence = (ROOT / "src/data/settings.ahk").read_text(encoding="utf-8-sig")
+backup_persistence = (ROOT / "src/data/backup.ahk").read_text(encoding="utf-8-sig")
+settings_transaction = section_between(settings_persistence, "\nMutateLauncherSettings(", "\nWriteLauncherSetting(")
+expect(
+    "Credential and settings transactions preserve approved identity and reject stale writers",
+    'unreadable := encrypted' in settings_persistence
+    and 'return profile.UnreadablePassword' in settings_persistence
+    and 'ProfilePasswordForSave(profile)' in settings_persistence
+    and 'PortableBackupCredentialsAvailable(exportProfiles)' in backup_persistence
+    and 'AssertProfileSettingsRevision(temporary, maximum)' in settings_persistence
+    and in_order(settings_transaction, 'Critical("On")', 'TryLauncherSettingsLease(path)',
+                 'FileCopy(path, temporary, false)', 'action.Call(temporary)',
+                 'LauncherSettingsIdentity(path) != before', 'MoveFileExW')
+    and 'Critical(previous)' in settings_transaction
+    and not any(re.search(r'IniWrite\([^\n]*, DataFile,|IniDelete\(DataFile,', p.read_text(encoding="utf-8-sig"))
+                for p in (ROOT / "src").rglob("*.ahk"))
+    and 'CheckLauncherSettingsIntegrity()' in launcher_smoke_tests
+    and 'SettingsFixtureExternalMutation' in launcher_smoke_tests,
 )
 expect(
     "Settings match launcher scale, fit owner monitor and keep accessibility controls",

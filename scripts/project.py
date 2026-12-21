@@ -340,8 +340,8 @@ def check(allow_missing_payload: bool = False) -> None:
         and 'restoreY := (saved ? 286 : 238) + textOffset' in refinements
         and 'initialHeight := saved ? 460 : 412' in refinements
         and 'RefreshGameClientSettingsLayoutV016(menu)' in refinements
-        and 'IniWrite("CustomOverrides", DataFile, "Launch", "ClientMode")' in refinements
-        and 'IniWrite("Bundled", DataFile, "Launch", "ClientMode")' in refinements
+        and 'WriteLauncherSetting("CustomOverrides", "Launch", "ClientMode")' in refinements
+        and 'WriteLauncherSetting("Bundled", "Launch", "ClientMode")' in refinements
         and "InstallCustomClientOverrides(source, folder)" in refinements
         and 'OpenClientSelectionSettings(*)' in refinements
         and 'mode := IniRead(DataFile, "Launch", "ClientMode", "Bundled")' in client_settings
@@ -358,8 +358,10 @@ def check(allow_missing_payload: bool = False) -> None:
         and 'IniWrite(executable, temporary, "Launch", "Executable")' in portable_backup
         and 'IniRead(path, "Launch", "Executable"' not in portable_backup
         and 'restored.Push({Name: name, Password: password, Species: species, PortraitFile: "",' in portable_backup
-        and 'FileCopy(DataFile, temporary)' in portable_backup
-        and 'FileMove(temporary, DataFile, true)' in portable_backup
+        and 'MutateLauncherSettings(StageImportedProfiles.Bind(' in portable_backup
+        and 'StageImportedProfiles(restored, selected, favoriteNotice, maximum, temporary)' in portable_backup
+        and 'FileCopy(path, temporary, false)' in client_settings
+        and 'MoveFileExW' in client_settings
     )
     if not client_contract:
         errors.append("Live TES3MP Setup, client executable resolution, or backup persistence was lost.")
@@ -400,7 +402,7 @@ def check(allow_missing_payload: bool = False) -> None:
     # and legacy loads/imports cannot strand a nonempty list without a favorite.
     character_ui = (ROOT / "src/ui/characters.ahk").read_text(encoding="utf-8-sig")
     favorite_notice = character_ui.find('result := MsgBox(prompt, "Favorite character", 0x124)')
-    save_notice = character_ui.find('IniWrite("1", DataFile, "Launcher", "HideFavoriteSwitchExplanation")')
+    save_notice = character_ui.find('WriteLauncherSetting("1", "Launcher", "HideFavoriteSwitchExplanation")')
     save_favorite = character_ui.find("    try SaveDefaultProfile(index)")
     favorite_checks = {
         "first character auto-favorite": (
@@ -438,7 +440,7 @@ def check(allow_missing_payload: bool = False) -> None:
         "favorite notice included in portable backup": (
             'IniWrite(IniRead(DataFile, "Launcher", "HideFavoriteSwitchExplanation", "0"), temporary, "Launcher", "HideFavoriteSwitchExplanation")' in portable_backup
             and 'IniWrite(favoriteNotice, temporary, "Launcher", "HideFavoriteSwitchExplanation")' in portable_backup
-            and 'if IniRead(DataFile, "Launcher", "HideFavoriteSwitchExplanation", "0") = "1"' in portable_backup
+            and 'if IniRead(temporary, "Launcher", "HideFavoriteSwitchExplanation", "0") = "1"' in portable_backup
         ),
         "clicking selected favorite preserves it": (
             "index > Profiles.Length || SelectedProfile = index" in character_ui
@@ -448,7 +450,7 @@ def check(allow_missing_payload: bool = False) -> None:
         ),
         "legacy saved profiles get first favorite": (
             "if Profiles.Length && !SelectedProfile" in client_settings
-            and 'IniWrite(SelectedProfile, DataFile, "Profiles", "Selected")' in client_settings
+            and 'CommitProfileSelection(SelectedProfile)' in client_settings
         ),
         "legacy backup receives first favorite": (
             "if selected = 0\n            selected := 1" in portable_backup

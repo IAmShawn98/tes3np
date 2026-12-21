@@ -178,7 +178,7 @@ OfferDesktopShortcutOnFirstLaunch(*)
     ; Record the choice before attempting filesystem operations. Otherwise an
     ; unwritable desktop re-prompts at every startup despite the user's answer.
     DirCreate(AppDataDirectory)
-    IniWrite(answer = "Yes" ? "Yes" : "No", DataFile, "Launcher", "DesktopShortcutChoice")
+    WriteLauncherSetting(answer = "Yes" ? "Yes" : "No", "Launcher", "DesktopShortcutChoice")
     if answer = "Yes"
     {
         try

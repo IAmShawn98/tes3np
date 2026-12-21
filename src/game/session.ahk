@@ -141,7 +141,7 @@ ValidateLaunch(profile, executable)
     }
     if !ValidateSelectedClientRuntime(executable)
         return false
-    if profile.Password = ""
+    if ProfileHasUnreadablePassword(profile) || profile.Password = ""
     {
         LogLauncherEvent("GAME | BLOCKED | Character credentials require attention.")
         MsgBox("Edit " profile.Name " and re-enter their password.", "tes3np")
@@ -183,7 +183,7 @@ GameLaunchClientChoice()
 
 ApprovedGameLaunchProfile(snapshot, profiles)
 {
-    if !IsObject(snapshot)
+    if !IsObject(snapshot) || ProfileHasUnreadablePassword(snapshot)
         return 0
     found := 0
     for saved in profiles
@@ -192,7 +192,7 @@ ApprovedGameLaunchProfile(snapshot, profiles)
             continue
         ; A second matching name makes the selection ambiguous, even when
         ; its password differs. Never substitute another saved character.
-        if IsObject(found) || !(saved.Name == snapshot.Name)
+        if IsObject(found) || ProfileHasUnreadablePassword(saved) || !(saved.Name == snapshot.Name)
             || !(saved.Password == snapshot.Password)
             || saved.UsernameDelay != snapshot.UsernameDelay || saved.PasswordDelay != snapshot.PasswordDelay
             || saved.LoadDelay != snapshot.LoadDelay || saved.AutoReconnect != snapshot.AutoReconnect
@@ -489,13 +489,15 @@ EndClientMonitoring(reason)
 FindCrashRecoveryProfile(profile)
 {
     global Profiles
-    if !IsObject(profile)
+    if !IsObject(profile) || ProfileHasUnreadablePassword(profile)
         return 0
     ; Reopening the Character Book reloads profiles from disk. Match the
     ; login rather than the object, and fail closed if it is ambiguous.
     found := 0
     for saved in Profiles
     {
+        if ProfileHasUnreadablePassword(saved)
+            continue
         if saved == profile
             return saved.AutoReconnect ? saved : 0
         if saved.Name == profile.Name && saved.Password == profile.Password
@@ -1978,12 +1980,12 @@ PrepareGameWindowMode()
             ; Record the previous values before publishing changes, so an
             ; interrupted launch can still be undone on a later opt-out.
             if enabled
-                IniWrite(previous["fullscreen"] "|" previous["window border"], DataFile, "Launch", "PreviousGameVideoMode")
+                WriteLauncherSetting(previous["fullscreen"] "|" previous["window border"], "Launch", "PreviousGameVideoMode")
             updated := PlanGameVideoSettings(original.Text, targets)
             WriteGameVideoSettings(path, original, updated.Text)
         }
         if !enabled && savedMode != "" && !GameVideoSettingsBusy()
-            IniDelete(DataFile, "Launch", "PreviousGameVideoMode")
+            DeleteLauncherSetting("Launch", "PreviousGameVideoMode")
         return enabled
     }
     catch

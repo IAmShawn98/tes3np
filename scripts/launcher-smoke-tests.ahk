@@ -46,6 +46,8 @@ RunLauncherChecks(args)
                 ExitApp(234)
             if !CheckTrackedGameDispatch()
                 ExitApp(236)
+            if !CheckLauncherSettingsIntegrity()
+                ExitApp(227)
             CheckCrashRecoveryProfiles()
         case "--check-expansion-ui":
             CheckExpansionProgressBindings()
@@ -1206,6 +1208,150 @@ CheckTrackedGameJournal()
     return ProtectPassword(ProtectPassword(payload), false) == payload
 }
 
+
+; F004/F006 use only a unique synthetic profile/settings directory.
+CheckLauncherSettingsIntegrity()
+{
+    global Profiles, SelectedProfile, AppDataDirectory, DataFile
+    global LoadedProfilePath, LoadedProfileRevision, MaxCharacters
+    saved := [Profiles, SelectedProfile, AppDataDirectory, DataFile, LoadedProfilePath, LoadedProfileRevision]
+    root := A_Temp "\tes3np-settings-integrity-" NewLauncherFileId()
+    lease := 0
+    try
+    {
+        DirCreate(root)
+        AppDataDirectory := root, DataFile := root "\settings.ini"
+        LoadedProfilePath := "", LoadedProfileRevision := ""
+        first := NewCharacterProfile(), first.Name := "Synthetic unreadable", first.Password := "fixture-one"
+        first.AutoReconnect := true
+        second := NewCharacterProfile(), second.Name := "Synthetic valid", second.Password := "fixture-two"
+        Profiles := [first, second], SelectedProfile := 2
+        SaveProfiles()
+        opaque := "not-valid-dpapi-hex"
+        IniWrite(opaque, DataFile, "Character1", "Password")
+        LoadProfiles()
+        if !ProfileHasUnreadablePassword(Profiles[1]) || Profiles[1].Password != ""
+            || PortableBackupCredentialsAvailable(Profiles)
+            || IsObject(FindCrashRecoveryProfile(Profiles[1]))
+            || IsObject(ApprovedGameLaunchProfile(Profiles[1], Profiles))
+            throw Error("Unreadable credential was not guarded.")
+        ; Unrelated setting and profile edit must preserve original opaque bytes.
+        WriteLauncherSettings([["preserved", "Patch", "Fixture"], ["1", "Updates", "Fixture"]])
+        Profiles[2].Name := "Synthetic edited"
+        SaveProfiles()
+        if !(IniRead(DataFile, "Character1", "Password") == opaque)
+            || IniRead(DataFile, "Patch", "Fixture") != "preserved"
+            || IniRead(DataFile, "Updates", "Fixture") != "1"
+            throw Error("Unrelated save did not preserve data.")
+        ; A changed external profile generation must not be overwritten.
+        IniWrite("Synthetic outside edit", DataFile, "Character2", "Name")
+        refused := false
+        try SaveProfiles()
+        catch
+            refused := true
+        if !refused || IniRead(DataFile, "Character2", "Name") != "Synthetic outside edit"
+            throw Error("Stale profile save was not refused.")
+        LoadProfiles()
+        Profiles := [Profiles[2], Profiles[1]], SelectedProfile := 2
+        SaveProfiles()
+        if !(IniRead(DataFile, "Character2", "Password") == opaque)
+            throw Error("Reordering profiles lost opaque credential.")
+        Profiles.RemoveAt(1), SelectedProfile := 1
+        SaveProfiles()
+        if !(IniRead(DataFile, "Character1", "Password") == opaque)
+            throw Error("Removing another profile lost opaque credential.")
+        Profiles[1].Password := "fixture-replacement", Profiles[1].UnreadablePassword := ""
+        SaveProfiles()
+        LoadProfiles()
+        if ProfileHasUnreadablePassword(Profiles[1]) || !PortableBackupCredentialsAvailable(Profiles)
+            || Profiles[1].Password != "fixture-replacement"
+            throw Error("Explicit credential replacement failed.")
+        ; A separate Windows process sees the same exclusive lease.
+        lease := TryLauncherSettingsLease(DataFile)
+        if !lease
+            throw Error("Settings lease not acquired.")
+        name := LauncherSettingsLeaseName(DataFile)
+        executable := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
+        script := "$created=$false; $m=[System.Threading.Mutex]::new($false,'" name "',[ref]$created); $m.Dispose(); if($created){exit 1}; exit 0"
+        if RunWait('"' executable '" -NoLogo -NoProfile -NonInteractive -Command "' script '"', root, "Hide")
+            throw Error("Settings lease was not visible to an independent process.")
+        baseline := SHA256File(DataFile)
+        refused := false
+        try WriteLauncherSetting("bad", "Other", "Busy")
+        catch
+            refused := true
+        if !refused || SHA256File(DataFile) != baseline
+            throw Error("Busy settings write was not refused.")
+        DllCall("CloseHandle", "Ptr", lease), lease := 0
+        refused := false
+        try MutateLauncherSettings(SettingsFixtureStageFailure)
+        catch
+            refused := true
+        if !refused || SHA256File(DataFile) != baseline
+            throw Error("Failed staging changed the original.")
+        refused := false
+        try MutateLauncherSettings(SettingsFixtureExternalMutation)
+        catch
+            refused := true
+        if !refused || IniRead(DataFile, "Other", "External", "") != "kept"
+            || IniRead(DataFile, "Other", "Candidate", "") != ""
+            throw Error("Stale settings staging overwrote another writer.")
+        MutateLauncherSettings(SettingsFixtureNestedWrite)
+        if IniRead(DataFile, "Other", "Nested", "") != "" || IniRead(DataFile, "Other", "Committed", "") != "yes"
+            throw Error("Nested settings write escaped transaction ownership.")
+        refused := false
+        try MutateLauncherSettings(StageImportedProfiles.Bind([second], 1, "0", MaxCharacters))
+        catch
+            refused := true
+        if !refused || IniRead(DataFile, "Profiles", "Count") != "1"
+            throw Error("Portable import overwrote an existing profile.")
+        Loop Files DataFile ".write-*.tmp", "F"
+            throw Error("Settings staging was not removed.")
+        try FileAppend("PASS: F004/F006 opaque credential, stale profiles, lease, rollback, competing writer and import guards." Chr(10), "*")
+        return true
+    }
+    catch
+    {
+        ; Never include fixture credentials or raw exceptions in diagnostics.
+        try FileAppend("FAIL: F004/F006 settings integrity fixture." Chr(10), "**")
+        return false
+    }
+    finally
+    {
+        if lease
+            DllCall("CloseHandle", "Ptr", lease)
+        Profiles := saved[1], SelectedProfile := saved[2], AppDataDirectory := saved[3], DataFile := saved[4]
+        LoadedProfilePath := saved[5], LoadedProfileRevision := saved[6]
+        try DirDelete(root, true)
+    }
+}
+
+SettingsFixtureStageFailure(path)
+{
+    IniWrite("not-published", path, "Other", "Candidate")
+    throw Error("Synthetic staged failure.")
+}
+
+SettingsFixtureExternalMutation(path)
+{
+    global DataFile
+    IniWrite("not-published", path, "Other", "Candidate")
+    ; Simulate an uncooperative external writer between snapshot and publish.
+    IniWrite("kept", DataFile, "Other", "External")
+    return true
+}
+
+SettingsFixtureNestedWrite(path)
+{
+    refused := false
+    try WriteLauncherSetting("bad", "Other", "Nested")
+    catch
+        refused := true
+    if !refused
+        throw Error("Nested write was not refused.")
+    IniWrite("yes", path, "Other", "Committed")
+    return true
+}
 
 CheckCrashRecoveryProfiles()
 {

@@ -237,7 +237,7 @@ SanitizeExistingDiagnosticLogs()
     }
     if complete
     {
-        try IniWrite("4", DataFile, "Diagnostics", "PrivacyScrubVersion")
+        try WriteLauncherSetting("4", "Diagnostics", "PrivacyScrubVersion")
     }
 }
 

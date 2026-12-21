@@ -265,27 +265,12 @@ RefreshLauncherDisplay(message, settings)
 
 SaveLauncherDisplaySettings(scale, textSize, readability, reduceMotion, followWindows, autoMaximize)
 {
-    global DataFile
-    temporary := DataFile ".display-" NewLauncherFileId() ".tmp"
-    previousCritical := Critical("On")
-    try
-    {
-        DirCreate(AppDataDirectory)
-        if FileExist(DataFile)
-            FileCopy(DataFile, temporary)
-        IniWrite(scale, temporary, "Launcher", "Scale")
-        IniWrite(textSize, temporary, "Accessibility", "TextSize")
-        IniWrite(readability ? "1" : "0", temporary, "Accessibility", "EnhancedReadability")
-        IniWrite(reduceMotion ? "1" : "0", temporary, "Accessibility", "ReduceMotion")
-        IniWrite(followWindows ? "1" : "0", temporary, "Accessibility", "FollowWindows")
-        IniWrite(autoMaximize ? "1" : "0", temporary, "Launch", "AutoMaximizeGame")
-        FileMove(temporary, DataFile, true)
-    }
-    finally
-    {
-        try FileDelete(temporary)
-        Critical(previousCritical)
-    }
+    WriteLauncherSettings([[scale, "Launcher", "Scale"],
+        [textSize, "Accessibility", "TextSize"],
+        [readability ? "1" : "0", "Accessibility", "EnhancedReadability"],
+        [reduceMotion ? "1" : "0", "Accessibility", "ReduceMotion"],
+        [followWindows ? "1" : "0", "Accessibility", "FollowWindows"],
+        [autoMaximize ? "1" : "0", "Launch", "AutoMaximizeGame"]])
 }
 AccessibilityFontMultiplier(preference := unset)
 {
