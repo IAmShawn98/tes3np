@@ -458,18 +458,40 @@ CheckGameLoginCardMoveTracking(game, card, layout)
 
 CheckExpansionRecoveryLaunchGate()
 {
-    global ExpansionRecoveryRunning, ExpansionRecoveryPending, ExpansionToggleRunning
-    ExpansionRecoveryRunning := true
-    activeBlocksUse := PatchInProgress() && !CanUseNPLauncher(false) && !CanResetLauncherAppData(false)
-    ExpansionRecoveryRunning := false
-    ExpansionRecoveryPending := true
-    pendingBlocksUse := !PatchInProgress() && !CanUseNPLauncher(false) && !CanResetLauncherAppData(false)
-    ExpansionRecoveryPending := false
-    ExpansionToggleRunning := true
-    toggleBlocksUse := PatchInProgress() && !CanUseNPLauncher(false) && !CanResetLauncherAppData(false)
-    ExpansionToggleRunning := false
-    return activeBlocksUse && pendingBlocksUse && toggleBlocksUse
-        && CanUseNPLauncher(false) && CanResetLauncherAppData(false)
+    global ExpansionRecoveryRunning, ExpansionRecoveryPending, ExpansionToggleRunning, GameSessionJournalLease
+    saved := [ExpansionRecoveryRunning, ExpansionRecoveryPending, ExpansionToggleRunning, GameSessionJournalLease]
+    lease := 0
+    try
+    {
+        ExpansionRecoveryRunning := false, ExpansionRecoveryPending := false, ExpansionToggleRunning := false
+        GameSessionJournalLease := 0
+        if !CanUseNPLauncher(false) || CanResetLauncherAppData(false)
+            return false
+        ; --check runs before startup. Exercise the real lease under a unique
+        ; disposable identity, without opening or touching normal AppData.
+        lease := TryGameJournalLease(A_Temp "\tes3np-expansion-gate-" NewLauncherFileId())
+        if !lease
+            return false
+        GameSessionJournalLease := lease
+        ExpansionRecoveryRunning := true
+        activeBlocksUse := PatchInProgress() && !CanUseNPLauncher(false) && !CanResetLauncherAppData(false)
+        ExpansionRecoveryRunning := false
+        ExpansionRecoveryPending := true
+        pendingBlocksUse := !PatchInProgress() && !CanUseNPLauncher(false) && !CanResetLauncherAppData(false)
+        ExpansionRecoveryPending := false
+        ExpansionToggleRunning := true
+        toggleBlocksUse := PatchInProgress() && !CanUseNPLauncher(false) && !CanResetLauncherAppData(false)
+        ExpansionToggleRunning := false
+        return activeBlocksUse && pendingBlocksUse && toggleBlocksUse
+            && CanUseNPLauncher(false) && CanResetLauncherAppData(false)
+    }
+    finally
+    {
+        ExpansionRecoveryRunning := saved[1], ExpansionRecoveryPending := saved[2], ExpansionToggleRunning := saved[3]
+        GameSessionJournalLease := saved[4]
+        if lease
+            DllCall("CloseHandle", "Ptr", lease)
+    }
 }
 
 CheckBackupExecutablePaths()
@@ -1186,7 +1208,17 @@ CheckCrashRecoveryProfiles()
         || MacroSessionPayload({Record: 0, State: "Waiting", Serial: 1}) != "1|1|Waiting|0|0|0"
         ExitApp(250)
     CheckMacroRegressionFixtures()
-    if !CheckGameLaunchApproval() || !CheckTrackedGameJournal() || !CheckGameJournalPreservation() || !CheckGameJournalExactRestore()
+    try FileAppend("CHECK | F054 launch approval" Chr(10), "*")
+    if !CheckGameLaunchApproval()
+        ExitApp(251)
+    try FileAppend("CHECK | F055 journal format" Chr(10), "*")
+    if !CheckTrackedGameJournal()
+        ExitApp(251)
+    try FileAppend("CHECK | F055 journal preservation" Chr(10), "*")
+    if !CheckGameJournalPreservation()
+        ExitApp(251)
+    try FileAppend("CHECK | F055 exact process restoration" Chr(10), "*")
+    if !CheckGameJournalExactRestore()
         ExitApp(251)
     disabled := NewCharacterProfile()
     record := NewTrackedGameSession(disabled)
