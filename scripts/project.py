@@ -616,11 +616,17 @@ def check(allow_missing_payload: bool = False) -> None:
             and '"runtime/AutoHotkey64.exe"' in (
                 ROOT / "scripts/check-windows-package.py"
             ).read_text(encoding="utf-8-sig")
-            and 'xcopy /e /i /h /y "%PACKAGE%\\runtime\\*" "%~dp0runtime\\" >nul' in (
+            and 'scripts\\install-local-build.ps1' in (
                 ROOT / "Build tes3np.bat"
             ).read_text(encoding="utf-8-sig")
-            and 'if not exist "%~dp0runtime\\AutoHotkey64.exe" goto :failed' in (
-                ROOT / "Build tes3np.bat"
+            and "-LocalBuild" in (
+                ROOT / "scripts/install-local-build.ps1"
+            ).read_text(encoding="utf-8-sig")
+            and "runtime\\AutoHotkey64.exe" in (
+                ROOT / "scripts/tes3np-updater.ps1"
+            ).read_text(encoding="utf-8-sig")
+            and "New-InstallPlan" in (
+                ROOT / "scripts/tes3np-updater.ps1"
             ).read_text(encoding="utf-8-sig"),
         "macro imports and execution remain independent of launcher hotkey configuration":
             'ImportMacroScript(archive)' in macro

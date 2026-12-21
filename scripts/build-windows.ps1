@@ -172,6 +172,13 @@ $dist = Join-Path $projectRoot 'dist'
 $package = Join-Path $buildRoot 'tes3np-windows'
 $zip = Join-Path $buildRoot 'tes3np-windows.zip'
 try {
+    . (Join-Path $PSScriptRoot 'distribution-transaction.ps1')
+    if (Test-Path -LiteralPath (Join-Path $dist '.tes3np-publish-pending.json')) {
+        Step 'Recovering interrupted distribution publication'
+        $distributionLock = Enter-DistributionLock $dist
+        try { Complete-DistributionPublication $dist }
+        finally { $distributionLock.ReleaseMutex(); $distributionLock.Dispose() }
+    }
     # Validate before removing dist or downloading build tools. A broken
     # PowerShell helper must never replace the last good local build.
     Step 'Validating PowerShell helper syntax before packaging'
@@ -212,6 +219,12 @@ try {
     $powershell51 = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
     & $powershell51 -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'select-expansion-package.ps1') -SmokeTest
     if ($LASTEXITCODE -ne 0) { throw 'Native Expansion Pack picker COM smoke test failed. Previous build artifacts were not removed.' }
+    Step 'Testing updater and local installation transaction recovery'
+    & (Join-Path $PSScriptRoot 'test-updater-transaction.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'Updater transaction fixture failed. Previous build artifacts were not removed.' }
+    Step 'Testing durable distribution pair promotion at each interruption boundary'
+    & (Join-Path $PSScriptRoot 'test-distribution-transaction.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'Distribution publication fixture failed. Previous build artifacts were not removed.' }
     Step 'Preflight compiling Chat Host before downloading tools'
     $dotnet = Get-Command dotnet -ErrorAction SilentlyContinue
     if (!$dotnet) { throw 'Building embedded chat requires .NET 8 SDK. Install the .NET 8 SDK and rerun the build.' }
@@ -951,36 +964,7 @@ Bethesda Morrowind game data is not bundled and must be supplied by users.
     & python (Join-Path $PSScriptRoot 'check-windows-package.py') @packageCheck
     if ($LASTEXITCODE -ne 0) { throw 'Final Windows ZIP integrity validation failed.' }
     Step 'Installing the verified distribution into dist'
-    [IO.Directory]::CreateDirectory($dist) | Out-Null
-    $publishRoot = Join-Path $dist ('.publish-' + [Guid]::NewGuid().ToString('N'))
-    $nextPackage = Join-Path $publishRoot 'tes3np-windows'
-    $nextZip = Join-Path $publishRoot 'tes3np-windows.zip'
-    $targetPackage = Join-Path $dist 'tes3np-windows'
-    $targetZip = Join-Path $dist 'tes3np-windows.zip'
-    $previousPackage = Join-Path $publishRoot 'previous'
-    [IO.Directory]::CreateDirectory($publishRoot) | Out-Null
-    $oldMoved = $false
-    $newMoved = $false
-    try {
-        Copy-Item -LiteralPath $package -Destination $nextPackage -Recurse
-        Copy-Item -LiteralPath $zip -Destination $nextZip
-        if (Test-Path -LiteralPath $targetPackage) {
-            [IO.Directory]::Move($targetPackage, $previousPackage)
-            $oldMoved = $true
-        }
-        [IO.Directory]::Move($nextPackage, $targetPackage)
-        $newMoved = $true
-        if ([IO.File]::Exists($targetZip)) {
-            [IO.File]::Replace($nextZip, $targetZip, [NullString]::Value)
-        } else {
-            [IO.File]::Move($nextZip, $targetZip)
-        }
-    } catch {
-        if ($newMoved) { [IO.Directory]::Move($targetPackage, $nextPackage) }
-        if ($oldMoved) { [IO.Directory]::Move($previousPackage, $targetPackage) }
-        throw
-    }
-    Remove-Item -LiteralPath $publishRoot -Recurse -Force -ErrorAction SilentlyContinue
+    Publish-VerifiedDistribution $dist $zip
     Step 'Windows launcher build completed successfully'
     $buildCompleted = $true
 }
