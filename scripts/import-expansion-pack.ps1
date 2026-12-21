@@ -7,6 +7,8 @@ param(
     [Parameter(Mandatory=$true, ParameterSetName='Import')][string]$MorrowindFolder,
     [Parameter(Mandatory=$true, ParameterSetName='Import')][string]$ConfigFile,
     [Parameter(Mandatory=$true, ParameterSetName='Import')][string]$JobFolder,
+    [Parameter(ParameterSetName='Import')][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedZipSHA256,
+    [Parameter(ParameterSetName='Import')][ValidatePattern('^[a-fA-F0-9]{8}$')][string]$ExpectedEspCRC32,
     [Parameter(Mandatory=$true, ParameterSetName='Recover')][string]$RecoverHistory,
     [Parameter(Mandatory=$true, ParameterSetName='Identify')][string]$ImportHistory,
     [Parameter(Mandatory=$true, ParameterSetName='Identify')]
@@ -45,7 +47,24 @@ function InvokeFileOperation([string]$Kind, [string]$Source, [string]$Destinatio
                 # filename; [NullString]::Value passes actual CLR null.
                 'replace' { [IO.File]::Replace($Source, $Destination, [NullString]::Value); return }
                 'move' { [IO.File]::Move($Source, $Destination); return }
-                'zipopen' { return [IO.Compression.ZipFile]::OpenRead($Source) }
+                'zipopen' {
+                    if (!$ExpectedZipSHA256) { return [IO.Compression.ZipFile]::OpenRead($Source) }
+                    # The same write/delete-excluding handle is hashed and then
+                    # transferred to the ZIP reader. Retain the existing lock retry.
+                    $archiveStream = [IO.File]::Open($Source, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                    try {
+                        $hasher = [Security.Cryptography.SHA256]::Create()
+                        try { $actualZipHash = [BitConverter]::ToString($hasher.ComputeHash($archiveStream)).Replace('-','') }
+                        finally { $hasher.Dispose() }
+                        if ($actualZipHash -ine $ExpectedZipSHA256) { throw 'Approved Expansion Pack ZIP identity changed.' }
+                        $archiveStream.Position = 0
+                        $archive = [IO.Compression.ZipArchive]::new($archiveStream, [IO.Compression.ZipArchiveMode]::Read, $false)
+                        $archiveStream = $null
+                        return $archive
+                    } finally {
+                        if ($archiveStream) { $archiveStream.Dispose() }
+                    }
+                }
                 default { throw 'Unknown Expansion Pack file operation.' }
             }
         }
@@ -441,6 +460,10 @@ try {
         throw 'Select an existing Expansion Pack ZIP, ESP or extracted folder.'
     }
     AssertPlain $Package
+    if ([bool]$ExpectedZipSHA256 -ne [bool]$ExpectedEspCRC32 -or
+        ($ExpectedZipSHA256 -and (![IO.File]::Exists($Package) -or [IO.Path]::GetExtension($Package) -ine '.zip'))) {
+        throw 'Approved download identity requires both ZIP SHA-256 and ESP CRC32.'
+    }
     if ([IO.Path]::GetFileName($ConfigFile) -ine 'openmw.cfg' -or ![IO.File]::Exists($ConfigFile)) {
         throw 'Select your active OpenMW openmw.cfg before importing.'
     }
@@ -513,6 +536,7 @@ try {
         $assets = @([pscustomobject]@{Relative='NP Expansion Pack.esp'; Source=$target})
     }
     elseif ($extension -eq '.zip') {
+        Add-Type -AssemblyName System.IO.Compression
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $archive = InvokeFileOperation 'zipopen' $Package '' 'opening downloaded ZIP'
         try {
@@ -573,19 +597,66 @@ try {
     if ((Get-Item -LiteralPath $expansion.Source).Length -eq 0) {
         throw 'NP Expansion Pack.esp is empty. Select a complete Expansion Pack package.'
     }
+    $approvedEspHash = ''
+    if ($ExpectedEspCRC32) {
+        # Compute the CRC of the actual extracted bytes, not ZIP metadata.
+        # Bind the CRC to the SHA used by the transaction through the same
+        # read-only handle, excluding writes/deletes until both are measured.
+        Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+public static class ExpansionImportCrc32 {
+    public static string Compute(Stream stream) {
+        uint[] table = new uint[256];
+        for (uint i = 0; i < 256; i++) {
+            uint value = i;
+            for (int bit = 0; bit < 8; bit++)
+                value = (value & 1) != 0 ? (value >> 1) ^ 0xEDB88320u : value >> 1;
+            table[i] = value;
+        }
+        uint crc = 0xFFFFFFFFu;
+        byte[] buffer = new byte[65536];
+        int count;
+        while ((count = stream.Read(buffer, 0, buffer.Length)) != 0)
+            for (int i = 0; i < count; i++)
+                crc = (crc >> 8) ^ table[(crc ^ buffer[i]) & 255u];
+        return (crc ^ 0xFFFFFFFFu).ToString("X8");
+    }
+}
+'@
+        $espStream = [IO.File]::Open($expansion.Source, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        try {
+            if ([ExpansionImportCrc32]::Compute($espStream) -ine $ExpectedEspCRC32) {
+                throw 'Staged Expansion Pack ESP differs from approved plugin checksum.'
+            }
+            $espStream.Position = 0
+            $hasher = [Security.Cryptography.SHA256]::Create()
+            try { $approvedEspHash = [BitConverter]::ToString($hasher.ComputeHash($espStream)).Replace('-','').ToLowerInvariant() }
+            finally { $hasher.Dispose() }
+        } finally { $espStream.Dispose() }
+    }
     Progress 'Preparing verified game file replacements' 35
     $plan = @()
     $script:ImportActivity = 'preparing install plan'
     foreach ($asset in $assets) {
         $target = Join-Path $data ($asset.Relative.Replace('/', '\'))
         AssertPlain $target
-        $plan += [pscustomobject]@{Source=$asset.Source; Target=$target; Hash=(Sha256 $asset.Source)}
+        $hash = Sha256 $asset.Source
+        if ($approvedEspHash -and $asset.Relative -ieq 'NP Expansion Pack.esp' -and $hash -ne $approvedEspHash) {
+            throw 'Approved staged Expansion Pack ESP changed before installation.'
+        }
+        $plan += [pscustomobject]@{Source=$asset.Source; Target=$target; Hash=$hash}
     }
     $configHash = Sha256 $ConfigFile
     $original = [IO.File]::ReadAllText($ConfigFile)
     AssertExpectedTarget $ConfigFile $configHash
     if ($original -match '(?m)^\s*config\s*=') { throw 'Nested OpenMW configs are not supported. Select your active user openmw.cfg.' }
     $lines = @($original -split '\r?\n' | Where-Object { $_ -notmatch '^\s*content\s*=\s*"?NP Expansion Pack\.esp"?\s*$' })
+    # Remove only trailing empty lines left by splitting the previous final
+    # newline or removed content entry, so an already-correct config is stable.
+    while ($lines.Count -gt 0 -and [string]::IsNullOrWhiteSpace($lines[-1])) {
+        if ($lines.Count -eq 1) { $lines = @() } else { $lines = @($lines[0..($lines.Count - 2)]) }
+    }
     $hasData = $false
     foreach ($line in $lines) {
         if ($line -match '^\s*data\s*=\s*(.+?)\s*$') {
@@ -600,15 +671,19 @@ try {
     if (!$hasData) { $lines += ('data="' + $data.Replace('\','/') + '"') }
     $lines += 'content=NP Expansion Pack.esp'
     $updated = ($lines -join [Environment]::NewLine).TrimEnd() + [Environment]::NewLine
+    $expectedConfigHash = $configHash
     if ($updated -cne $original) {
         $preparedConfig = Join-Path $JobFolder 'prepared-openmw.cfg'
         [IO.File]::WriteAllText($preparedConfig, $updated, ([Text.UTF8Encoding]::new($false)))
-        $plan += [pscustomobject]@{Source=$preparedConfig; Target=$ConfigFile; Hash=(Sha256 $preparedConfig)}
+        $expectedConfigHash = Sha256 $preparedConfig
+        $plan += [pscustomobject]@{Source=$preparedConfig; Target=$ConfigFile; Hash=$expectedConfigHash}
     }
     $script:ImportActivity = 'checking existing files'
     $needed = @($plan | Where-Object { ![IO.File]::Exists($_.Target) -or (Sha256 $_.Target) -ne $_.Hash })
     if (!$needed.Count) {
-        AssertExpectedTarget $ConfigFile $configHash
+        AssertGameClosed
+        foreach ($item in $plan) { AssertExpectedTarget $item.Target $item.Hash }
+        AssertExpectedTarget $ConfigFile $expectedConfigHash
         try { Result 'success' 'Selected Expansion Pack files are already installed. Try connecting again.' $JobFolder -ExpansionVersion $packageVersion } catch {}
         try { Progress 'Expansion files already match the download' 100 } catch {}
         exit 0
@@ -657,6 +732,8 @@ try {
             throw 'Installed Expansion Pack verification failed.'
         }
     }
+    AssertGameClosed
+    AssertExpectedTarget $ConfigFile $expectedConfigHash
     $record.Completed = $true
     WriteJobFile 'journal.json' ($record | ConvertTo-Json -Depth 5) ([Text.UTF8Encoding]::new($false))
     # Once the verified install is committed, a status file write cannot undo it.
@@ -676,6 +753,7 @@ catch {
             $script:ImportActivity = "rolling back file $($i + 1) of $($changed.Count)"
             $item = $changed[$i]
             try {
+                AssertGameClosed
                 if ($item.Existed) {
                     ReplaceVerified $item.Backup $item.Target $item.OriginalHash $item.InstalledHash
                 } elseif ([IO.File]::Exists($item.Target)) {

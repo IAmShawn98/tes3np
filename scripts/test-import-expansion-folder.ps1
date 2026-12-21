@@ -14,7 +14,7 @@ function WriteFixture([string]$Path, [string]$Value) {
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path)) | Out-Null
     [IO.File]::WriteAllText($Path, $Value, [Text.Encoding]::ASCII)
 }
-function CheckWorker([string]$Package, [string]$Name, [bool]$ShouldPass, [string]$ExpectedError = '', [bool]$LockProgress = $false) {
+function CheckWorker([string]$Package, [string]$Name, [bool]$ShouldPass, [string]$ExpectedError = '', [bool]$LockProgress = $false, [string]$ZipSHA = '', [string]$EspCRC = '') {
     $job = Join-Path $root ('jobs\' + $Name)
     [IO.Directory]::CreateDirectory($job) | Out-Null
     $output = @()
@@ -55,7 +55,10 @@ function CheckWorker([string]$Package, [string]$Name, [bool]$ShouldPass, [string
         AssertFixture ($observedAttempt) "$Name did not exercise the locked progress.ini publisher"
     }
     else {
-        $output = @(& $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $worker -Package $Package -MorrowindFolder $game -ConfigFile $config -JobFolder $job 2>&1)
+        $approvalArgs = @()
+        if ($ZipSHA) { $approvalArgs += @('-ExpectedZipSHA256', $ZipSHA) }
+        if ($EspCRC) { $approvalArgs += @('-ExpectedEspCRC32', $EspCRC) }
+        $output = @(& $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $worker -Package $Package -MorrowindFolder $game -ConfigFile $config -JobFolder $job @approvalArgs 2>&1)
         $exitCode = $LASTEXITCODE
     }
     $result = Join-Path $job 'result.ini'
@@ -231,6 +234,21 @@ function AssertGameClosed {
     AssertFixture ([IO.File]::ReadAllText($replaceOld) -ceq 'new-clr-null') 'CLR null File.Replace cannot update an existing config'
     AssertFixture (![IO.File]::Exists($replaceNew)) 'File.Replace left a staging file after replacing configuration'
     CheckWorker $zip 'zip' $true
+    $approvedZipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+    $approvedCrc = 'C1CE45BB'
+    $installedEsp = Join-Path $data 'NP Expansion Pack.esp'
+    WriteFixture $installedEsp 'prior approved identity fixture'
+    $priorConfig = [IO.File]::ReadAllText($config)
+    CheckWorker $zip 'reject-substituted-zip' $false 'Approved Expansion Pack ZIP identity changed' $false ('0' * 64) $approvedCrc
+    CheckWorker $zip 'reject-staged-esp-crc' $false 'Staged Expansion Pack ESP differs' $false $approvedZipHash '00000000'
+    AssertFixture ([IO.File]::ReadAllText($installedEsp) -ceq 'prior approved identity fixture') 'Rejected approved ZIP changed installed ESP'
+    AssertFixture ([IO.File]::ReadAllText($config) -ceq $priorConfig) 'Rejected approved ZIP changed config'
+    CheckWorker $zip 'approved-zip' $true '' $false $approvedZipHash $approvedCrc
+    $noOpJob = Join-Path $root 'jobs\approved-no-op'
+    $noOp = @(& $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $worker -Package $zip -MorrowindFolder $game -ConfigFile $config -JobFolder $noOpJob -ExpectedZipSHA256 $approvedZipHash -ExpectedEspCRC32 $approvedCrc 2>&1)
+    AssertFixture ($LASTEXITCODE -eq 0) "Approved no-op failed: $noOp"
+    AssertFixture (![IO.File]::Exists((Join-Path $noOpJob 'journal.json'))) 'Approved no-op unexpectedly required replacements'
+    AssertFixture ([IO.File]::ReadAllText($config) -ceq $priorConfig) 'Approved no-op altered config'
     # Ensure a real game-file replacement is needed on the second import.
     WriteFixture (Join-Path $data 'NP Expansion Pack.esp') 'previous before progress lock'
     # Retest while the launcher-like progress reader holds the INI open.
@@ -350,6 +368,51 @@ function AssertGameClosed {
         AssertFixture ([IO.File]::ReadAllText($config) -ceq 'external fixture edit') 'Import overwrote an external config edit'
         AssertFixture ([IO.File]::ReadAllText($lockedAsset) -ceq 'previous ESP before config edit') 'Import did not restore its earlier ESP replacement'
     } finally {
+        [IO.File]::WriteAllText($worker, $existingWorker)
+    }
+
+    # Verify an initially correct config remains part of the commit gate even
+    # when it does not require a replacement in the install plan.
+    $stableConfig = (@('content=Morrowind.esm','content=Tribunal.esm','content=Bloodmoon.esm', ('data="' + $data.Replace('\','/') + '"'), 'content=NP Expansion Pack.esp','') -join [Environment]::NewLine)
+    WriteFixture $config $stableConfig
+    WriteFixture $lockedAsset 'prior before unchanged-config mutation'
+    $finalGate = '    $script:ImportActivity = ''verifying installed files'''
+    AssertFixture ($existingWorker.IndexOf($finalGate) -ge 0 -and $existingWorker.IndexOf($finalGate) -eq $existingWorker.LastIndexOf($finalGate)) 'Cannot locate final import gate'
+    $externalEdit = '    [IO.File]::WriteAllText($ConfigFile, "external initially-correct edit")'
+    [IO.File]::WriteAllText($worker, $existingWorker.Replace($finalGate, "$externalEdit`n$finalGate"))
+    try {
+        CheckWorker $zip 'reject-unchanged-config-edit' $false 'A game file changed during the Expansion Pack import'
+        AssertFixture ([IO.File]::ReadAllText($config) -ceq 'external initially-correct edit') 'Import overwrote unrelated external config edit'
+        AssertFixture ([IO.File]::ReadAllText($lockedAsset) -ceq 'prior before unchanged-config mutation') 'Import failed to roll back ESP after unchanged config edit'
+    } finally { [IO.File]::WriteAllText($worker, $existingWorker) }
+
+    # Simulate a game appearing only after forward replacements. This is
+    # isolated to the disposable guard; never start or stop a real game.
+    $blockedHistory = Join-Path $root 'blocked-rollback-history'
+    $blockedJob = Join-Path $blockedHistory ('d' * 32)
+    $blockedMarker = Join-Path $root 'fixture-game-running'
+    $guardLine = '    if (!$safeRoot) { throw ''Synthetic import root was not provided.'' }'
+    $blockedGuard = '    if ([IO.File]::Exists((Join-Path $safeRoot ''fixture-game-running''))) { throw ''Fixture game is running.'' }'
+    $activateGame = '    [IO.File]::WriteAllText((Join-Path $env:TES3NP_IMPORT_FIXTURE_ROOT ''fixture-game-running''), ''active'')'
+    AssertFixture ($existingWorker.IndexOf($guardLine) -ge 0 -and $existingWorker.IndexOf($guardLine) -eq $existingWorker.LastIndexOf($guardLine)) 'Cannot locate disposable game guard'
+    [IO.File]::WriteAllText($worker, $existingWorker.Replace($guardLine, "$guardLine`n$blockedGuard").Replace($finalGate, "$activateGame`n$finalGate"))
+    try {
+        WriteFixture $config $stableConfig
+        WriteFixture $lockedAsset 'prior before blocked rollback'
+        $blockedOutput = @(& $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $worker -Package $zip -MorrowindFolder $game -ConfigFile $config -JobFolder $blockedJob 2>&1)
+        AssertFixture ($LASTEXITCODE -ne 0) "Blocked rollback unexpectedly committed: $blockedOutput"
+        $blockedResult = [IO.File]::ReadAllText((Join-Path $blockedJob 'result.ini'), [Text.Encoding]::Unicode)
+        AssertFixture ($blockedResult.Contains('Rollback was incomplete') -and !$blockedResult.Contains('Rollback=complete')) 'Blocked rollback did not retain pending recovery'
+        AssertFixture ([IO.File]::ReadAllText($lockedAsset) -ceq 'new official sample ESP') 'Rollback modified a game file while simulated game open'
+        $blockedRecord = [IO.File]::ReadAllText((Join-Path $blockedJob 'journal.json')) | ConvertFrom-Json
+        AssertFixture (!$blockedRecord.Completed) 'Blocked rollback journal falsely marked complete'
+        & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $worker -RecoverHistory $blockedHistory
+        AssertFixture ($LASTEXITCODE -eq 3) 'Recovery did not refuse the simulated running game'
+        [IO.File]::Delete($blockedMarker)
+        & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $worker -RecoverHistory $blockedHistory
+        AssertFixture ($LASTEXITCODE -eq 2 -and [IO.File]::ReadAllText($lockedAsset) -ceq 'prior before blocked rollback') 'Deferred rollback failed after simulated game closed'
+    } finally {
+        [IO.File]::Delete($blockedMarker)
         [IO.File]::WriteAllText($worker, $existingWorker)
     }
 
