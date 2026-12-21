@@ -1138,6 +1138,7 @@ RefreshGameClientSettingsLayoutV016(menu)
 RestoreBundledClientV016(menu, *)
 {
     global DataFile
+    InvalidateGameLaunchApproval()
     IniWrite("Bundled", DataFile, "Launch", "ClientMode")
     LogLauncherEvent("GAME | Original bundled runtime restored as active client.")
     UpdateGameClientFeedbackV016(menu, "Using the included TES3MP setup", "The included setup is ready to play.")
@@ -1148,6 +1149,7 @@ ActivateSavedCustomClientV016(menu, *)
     global DataFile
     if !FileExist(GetCustomOverrideFolder() "\tes3mp.exe")
         return
+    InvalidateGameLaunchApproval()
     IniWrite("CustomOverrides", DataFile, "Launch", "ClientMode")
     LogLauncherEvent("GAME | Saved custom runtime overrides reactivated.")
     UpdateGameClientFeedbackV016(menu, "Using your custom TES3MP setup", "Your custom setup is ready to play.")
@@ -1200,6 +1202,7 @@ ChooseCustomDependencyFolderV016(menu, options, source, *)
 SaveCustomClientV016(menu, options, source, folder, *)
 {
     global DataFile, AppDataDirectory
+    InvalidateGameLaunchApproval()
     if !PrepareMarkerlessClientRuntime() || !InstallCustomClientOverrides(source, folder)
         return
     DirCreate(AppDataDirectory)

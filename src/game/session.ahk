@@ -7,6 +7,7 @@ global TES3NPActiveGameHandles := []
 global TES3NPCrashRecovery := Map()
 global TES3NPRecoveryQueue := Map()
 global GameRecoveryGeneration := 0
+global GameLaunchIntent := 0
 ; Local, account-protected identities of completed launcher-owned sessions.
 global GameSessionJournalEnabled := false
 global GameSessionJournalPending := []
@@ -146,6 +147,84 @@ ValidateLaunch(profile, executable)
     return true
 }
 
+; Snapshot only launch-relevant values in memory. A reloaded identical
+; profile is valid, but a removed, edited or ambiguous profile is not.
+NewGameLaunchApproval(profile, manual := false)
+{
+    global GameLaunchIntent
+    previous := Critical("On")
+    try
+    {
+        if manual
+            GameLaunchIntent += 1
+        return {Intent: GameLaunchIntent, Profile: IsObject(profile) ? profile.Clone() : 0,
+            ClientChoice: GameLaunchClientChoice()}
+    }
+    finally Critical(previous)
+}
+
+InvalidateGameLaunchApproval()
+{
+    global GameLaunchIntent
+    GameLaunchIntent += 1
+}
+
+GameLaunchClientChoice()
+{
+    global DataFile
+    mode := IniRead(DataFile, "Launch", "ClientMode", "Bundled")
+    source := (mode = "CustomExe" || mode = "CustomRuntime" || mode = "Custom")
+        ? Trim(IniRead(DataFile, "Launch", "CustomExecutable", "")) : ""
+    return mode "|" source
+}
+
+ApprovedGameLaunchProfile(snapshot, profiles)
+{
+    if !IsObject(snapshot)
+        return 0
+    found := 0
+    for saved in profiles
+    {
+        if saved.Name != snapshot.Name
+            continue
+        ; A second matching name makes the selection ambiguous, even when
+        ; its password differs. Never substitute another saved character.
+        if IsObject(found) || !(saved.Name == snapshot.Name)
+            || !(saved.Password == snapshot.Password)
+            || saved.UsernameDelay != snapshot.UsernameDelay || saved.PasswordDelay != snapshot.PasswordDelay
+            || saved.LoadDelay != snapshot.LoadDelay || saved.AutoReconnect != snapshot.AutoReconnect
+            return 0
+        found := saved
+    }
+    return found
+}
+
+GameLaunchApprovalCurrent(approval)
+{
+    global GameLaunchIntent, Profiles, LauncherDataResetting, ClientCacheBusy
+    return IsObject(approval) && !LauncherDataResetting && !ClientCacheBusy && approval.Intent = GameLaunchIntent
+        && approval.ClientChoice == GameLaunchClientChoice()
+        && (!IsObject(approval.Profile) || IsObject(ApprovedGameLaunchProfile(approval.Profile, Profiles)))
+}
+
+; Recovery status must be evaluated after all preparation, not merely
+; when a retry was queued. Manual Play remains independent of Online.
+GameLaunchDispatchApproval(session)
+{
+    global GameRecoveryGeneration, Profiles
+    if !GameLaunchApprovalCurrent(session.Approval) || !CanUseNPLauncher(false)
+        return "cancel"
+    if !session.Recovering
+        return "allow"
+    record := session.SessionRecord
+    if session.RecoveryGeneration != GameRecoveryGeneration || !IsObject(record)
+        || !GameObserverRecoveryAllowed(record)
+        || RecoveryProfileForRecord(record) != ApprovedGameLaunchProfile(session.Approval.Profile, Profiles)
+        || !IsObject(RecoveryProfileForRecord(record))
+        return "cancel"
+    return GameRecoveryServerOnline() ? "allow" : "park"
+}
+
 LaunchProfileIndex(index)
 {
     LogLauncherEvent("GAME | SOURCE | Manual character launch requested | Index: " index ".")
@@ -161,6 +240,7 @@ LaunchProfileIndex(index)
     if index < 1 || index > Profiles.Length || !CanUseNPLauncher() || !CanStartAnotherTES3NPGame()
         return
     profile := Profiles[index]
+    approval := NewGameLaunchApproval(profile, true)
     executable := GetSharedExecutable(&cacheExpectation)
     claim := GetWaitingMacroSession(profile.Name)
     if IsObject(claim) && !profile.AutoReconnect
@@ -174,22 +254,23 @@ LaunchProfileIndex(index)
     if ValidateLaunch(profile, executable)
     {
         if IsObject(claim)
-            StartProfileSession(profile, executable, false, false, -1, 0, claim, cacheExpectation)
+            StartProfileSession(profile, executable, false, false, -1, 0, claim, cacheExpectation, approval)
         else
-            StartProfileSession(profile, executable, false, false, -1, 0, 0, cacheExpectation)
+            StartProfileSession(profile, executable, false, false, -1, 0, 0, cacheExpectation, approval)
     }
 }
 
 StartProfileSession(profile, executable, packChecked := false, packCurrent := false, recoveryGeneration := -1,
-    record := 0, macroClaim := 0, cacheExpectation := 0)
+    record := 0, macroClaim := 0, cacheExpectation := 0, approval := 0)
 {
-    global Client, TES3MPLastMismatchEvidence, DataFile, GameRecoveryGeneration, TES3NPRecoveryQueue
+    global Client, TES3MPLastMismatchEvidence, DataFile, GameRecoveryGeneration, TES3NPRecoveryQueue, Profiles
     recovering := recoveryGeneration >= 0
     if recovering
     {
         if !IsObject(record) || !TES3NPRecoveryQueue.Has(record) || recoveryGeneration != GameRecoveryGeneration
             return
         record.PreflightUntil := 0
+        record.RecoveryNoticeHandedOff := false
         profile := RecoveryProfileForRecord(record)
         if !GameObserverRecoveryAllowed(record) || !IsObject(profile)
         {
@@ -198,6 +279,12 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
         }
         if !GameRecoveryServerOnline()
             return
+    }
+    if !GameLaunchApprovalCurrent(approval)
+    {
+        if recovering && TES3NPRecoveryQueue.Has(record)
+            CancelQueuedGameRecovery(record)
+        return
     }
     ; A file picker or prompt can yield to another launch request.
     if Client.Enabled || !CanUseNPLauncher(!recovering) || !CanStartAnotherTES3NPGame()
@@ -213,7 +300,7 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
             DisposeGameRecoveryNotice()
         }
         if TES3MPCheckExpansionBeforeAction(config,
-            ResumeProfileLaunch.Bind(profile, executable, recoveryGeneration, record, macroClaim, cacheExpectation))
+            ResumeProfileLaunch.Bind(profile, executable, recoveryGeneration, record, macroClaim, cacheExpectation, approval))
         {
             if recovering
                 record.PreflightUntil := A_TickCount + 120000
@@ -223,13 +310,21 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
     previousCritical := Critical("On")
     try
     {
+        if !GameLaunchApprovalCurrent(approval)
+        {
+            if recovering && TES3NPRecoveryQueue.Has(record)
+                CancelQueuedGameRecovery(record)
+            return
+        }
         if Client.Enabled || !CanUseNPLauncher(false)
             || (recovering && (recoveryGeneration != GameRecoveryGeneration
                 || !TES3NPRecoveryQueue.Has(record) || !GameRecoveryServerOnline()))
             return
+        if IsObject(approval.Profile)
+            profile := ApprovedGameLaunchProfile(approval.Profile, Profiles)
         if recovering
         {
-            if !GameObserverRecoveryAllowed(record)
+            if !GameObserverRecoveryAllowed(record) || RecoveryProfileForRecord(record) != profile
             {
                 CancelQueuedGameRecovery(record)
                 return
@@ -264,7 +359,7 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
             LoadDelay: IsObject(profile) ? profile.LoadDelay : 0, ProcessHandle: 0,
             ExpansionPackCurrent: packCurrent, AutoMaximize: false,
             SavedProfile: IsObject(profile) && profile.AutoReconnect ? profile : 0, Recovering: recovering,
-            SessionRecord: record}
+            SessionRecord: record, Approval: approval, RecoveryGeneration: recoveryGeneration}
         Client := session
     }
     finally Critical(previousCritical)
@@ -291,29 +386,35 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
     ClientTick()
 }
 
-ResumeProfileLaunch(profile, executable, recoveryGeneration, record, macroClaim, cacheExpectation, packCurrent := false)
+ResumeProfileLaunch(profile, executable, recoveryGeneration, record, macroClaim, cacheExpectation, approval, packCurrent := false)
 {
-    StartProfileSession(profile, executable, true, packCurrent, recoveryGeneration, record, macroClaim, cacheExpectation)
+    StartProfileSession(profile, executable, true, packCurrent, recoveryGeneration, record, macroClaim, cacheExpectation, approval)
 }
 
 StopGameRecovery(*)
 {
-    global TES3NPCrashRecovery, GameRecoveryGeneration, TES3NPRecoveryQueue, GameSessionJournalPending
-    GameRecoveryGeneration += 1
-    for _, record in TES3NPCrashRecovery
-        record.AllowRecovery := false, record.Profile := 0
-    for entry in GameSessionJournalPending
-        entry.AllowRecovery := false
-    for _, record in TES3NPRecoveryQueue
+    global TES3NPCrashRecovery, GameRecoveryGeneration, TES3NPRecoveryQueue, GameSessionJournalPending, GameLaunchIntent
+    previous := Critical("On")
+    try
     {
-        record.AllowRecovery := false
-        SetTrackedGameState(record, "Ended")
+        GameRecoveryGeneration += 1
+        GameLaunchIntent += 1
+        for _, record in TES3NPCrashRecovery
+            record.AllowRecovery := false, record.Profile := 0
+        for entry in GameSessionJournalPending
+            entry.AllowRecovery := false
+        for _, record in TES3NPRecoveryQueue
+        {
+            record.AllowRecovery := false
+            SetTrackedGameState(record, "Ended")
+        }
+        TES3NPRecoveryQueue.Clear()
+        StopClient()
+        SetTimer(RefreshGameRecoveryNotice, 0)
+        DisposeGameRecoveryNotice()
+        SaveTrackedGameJournal()
     }
-    TES3NPRecoveryQueue.Clear()
-    StopClient()
-    SetTimer(RefreshGameRecoveryNotice, 0)
-    DisposeGameRecoveryNotice()
-    SaveTrackedGameJournal()
+    finally Critical(previous)
 }
 
 StopClient(*)
@@ -347,6 +448,8 @@ StopClient(*)
             DisposeGameLoginProgress()
         }
         Client.Profile := 0
+        if Client.HasOwnProp("Approval")
+            Client.Approval := 0
         if Client.HasOwnProp("SavedProfile")
             Client.SavedProfile := 0
         Client.ProcessHandle := 0
@@ -1166,12 +1269,13 @@ CheckTES3MPCrashRecovery()
             if A_TickCount < record.Due
                 continue
             generation := GameRecoveryGeneration
+            approval := NewGameLaunchApproval(profile)
             record.Due := A_TickCount + 5000
             executable := GetSharedExecutable(&cacheExpectation)
             if !ValidateLaunch(profile, executable)
                 CancelQueuedGameRecovery(record)
             else if generation = GameRecoveryGeneration && TES3NPRecoveryQueue.Has(record)
-                StartProfileSession(profile, executable, false, false, generation, record, 0, cacheExpectation)
+                StartProfileSession(profile, executable, false, false, generation, record, 0, cacheExpectation, approval)
             break
         }
     }
@@ -1181,6 +1285,18 @@ CheckTES3MPCrashRecovery()
         if !Client.Enabled && !TES3NPCrashRecovery.Count && !TES3NPRecoveryQueue.Count
             SetTimer(ClientTick, 0)
     }
+}
+
+; Caller holds Critical and has confirmed the current controller.
+CheckGameLaunchDispatchApproval(session)
+{
+    decision := GameLaunchDispatchApproval(session)
+    if decision = "allow"
+        return true
+    if decision = "park"
+        QueueTrackedGameRecovery(session.SessionRecord, false)
+    StopClient()
+    return false
 }
 
 ClientTick()
@@ -1220,18 +1336,15 @@ ClientTick()
                 return
             SplitPath(Client.Executable, , &workingDirectory)
             Client.LogWatch := CaptureTES3MPLogBaseline()
-            if Client.Recovering && !GameRecoveryServerOnline()
+            previous := Critical("On")
+            try
             {
-                QueueTrackedGameRecovery(Client.SessionRecord, false)
-                StopClient()
-                return
+                if Client != session || !session.Enabled
+                    return
+                if !CheckGameLaunchDispatchApproval(session)
+                    return
             }
-            if Client.Recovering && (!GameObserverRecoveryAllowed(Client.SessionRecord)
-                || !IsObject(RecoveryProfileForRecord(Client.SessionRecord)))
-            {
-                StopClient()
-                return
-            }
+            finally Critical(previous)
             if IsObject(Client.Profile)
                 Client.AutoMaximize := PrepareGameWindowMode()
             if !ValidateManagedClientDispatch(session.Executable, session.CacheExpectation)
@@ -1244,12 +1357,8 @@ ClientTick()
             {
                 if Client != session || !Client.Enabled
                     return
-                if Client.Recovering && (!GameObserverRecoveryAllowed(Client.SessionRecord)
-                    || !IsObject(RecoveryProfileForRecord(Client.SessionRecord)))
-                {
-                    StopClient()
+                if !CheckGameLaunchDispatchApproval(session)
                     return
-                }
                 result := DispatchTrackedGameProcess(session, "--connect=" AppConfig.Server, workingDirectory)
                 if result = "stale"
                     return
@@ -1261,6 +1370,7 @@ ClientTick()
                 }
                 else
                 {
+                    session.Approval := 0
                     if IsObject(session.SessionRecord)
                     {
                         record := session.SessionRecord
@@ -1559,6 +1669,7 @@ StartNewAdventure(*)
     }
     if !CanStartAnotherTES3NPGame()
         return
+    approval := NewGameLaunchApproval(0, true)
     if !EnsureMorrowindForGameLaunch()
         return
     executable := GetSharedExecutable(&cacheExpectation)
@@ -1567,7 +1678,7 @@ StartNewAdventure(*)
     ; Use the same tracked launch watchdog so a new-adventure connection
     ; receives exactly the same fresh-log mismatch handling as saved profiles.
     LogLauncherEvent("GAME | New Adventure launch requested.")
-    StartProfileSession(0, executable, false, false, -1, 0, 0, cacheExpectation)
+    StartProfileSession(0, executable, false, false, -1, 0, 0, cacheExpectation, approval)
 }
 
 

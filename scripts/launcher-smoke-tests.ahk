@@ -845,6 +845,86 @@ CheckTrackedGameDispatch()
     }
 }
 
+CheckGameLaunchApproval()
+{
+    global Profiles, DataFile, GameLaunchIntent, GameRecoveryGeneration
+    global LauncherServerStatus, LauncherServerStatusSeen, EmbeddedChatPid
+    saved := [Profiles, DataFile, GameLaunchIntent, GameRecoveryGeneration,
+        LauncherServerStatus, LauncherServerStatusSeen, EmbeddedChatPid]
+    root := A_Temp "\tes3np-approval-check-" NewLauncherFileId()
+    previous := Critical("On")
+    try
+    {
+        DirCreate(root)
+        DataFile := root "\settings.ini"
+        profile := NewCharacterProfile(), profile.Name := "Synthetic approval", profile.Password := "fixture"
+        profile.AutoReconnect := true
+        Profiles := [profile]
+        approval := NewGameLaunchApproval(profile, true)
+        Profiles := [profile.Clone()]
+        if !GameLaunchApprovalCurrent(approval)
+            return false
+        session := {Approval: approval, Recovering: false, SessionRecord: 0, RecoveryGeneration: GameRecoveryGeneration}
+        LauncherServerStatus := 0
+        if GameLaunchDispatchApproval(session) != "allow"
+            return false
+        for prop in ["Password", "Name", "UsernameDelay", "PasswordDelay", "LoadDelay", "AutoReconnect"]
+        {
+            changed := profile.Clone()
+            changed.%prop% := prop = "AutoReconnect" ? false : "changed"
+            Profiles := [changed]
+            if GameLaunchApprovalCurrent(approval)
+                return false
+        }
+        Profiles := []
+        if GameLaunchApprovalCurrent(approval)
+            return false
+        Profiles := [profile.Clone(), profile.Clone()]
+        if GameLaunchApprovalCurrent(approval)
+            return false
+        Profiles := [profile.Clone()]
+        IniWrite("CustomRuntime", DataFile, "Launch", "ClientMode")
+        if GameLaunchApprovalCurrent(approval)
+            return false
+        IniWrite("Bundled", DataFile, "Launch", "ClientMode")
+        session.Approval := NewGameLaunchApproval(profile, true)
+        if GameLaunchApprovalCurrent(approval)
+            return false
+        session.Recovering := true, session.SessionRecord := NewTrackedGameSession(profile)
+        EmbeddedChatPid := DllCall("GetCurrentProcessId", "UInt")
+        LauncherServerStatus := 1, LauncherServerStatusSeen := A_TickCount
+        if GameLaunchDispatchApproval(session) != "allow"
+            return false
+        LauncherServerStatus := 2
+        if GameLaunchDispatchApproval(session) != "park"
+            return false
+        LauncherServerStatus := 1, LauncherServerStatusSeen := A_TickCount - 45001
+        if GameLaunchDispatchApproval(session) != "park"
+            return false
+        LauncherServerStatusSeen := A_TickCount
+        session.SessionRecord.AllowRecovery := false
+        if GameLaunchDispatchApproval(session) != "cancel"
+            return false
+        session.SessionRecord.AllowRecovery := true
+        GameRecoveryGeneration += 1
+        if GameLaunchDispatchApproval(session) != "cancel"
+            return false
+        noCharacter := NewGameLaunchApproval(0, true)
+        if !GameLaunchApprovalCurrent(noCharacter) || GameLaunchApprovalCurrent(session.Approval)
+            return false
+        try FileAppend("PASS | F054 profile, client, intent, fresh status and recovery approval" Chr(10), "*")
+        return true
+    }
+    finally
+    {
+        Profiles := saved[1], DataFile := saved[2], GameLaunchIntent := saved[3], GameRecoveryGeneration := saved[4]
+        LauncherServerStatus := saved[5], LauncherServerStatusSeen := saved[6], EmbeddedChatPid := saved[7]
+        try DirDelete(root, true)
+        Critical(previous)
+    }
+}
+
+
 CheckTrackedGameJournal()
 {
     ownerBirth := 134092800000000000
@@ -917,7 +997,7 @@ CheckCrashRecoveryProfiles()
         || MacroSessionPayload({Record: 0, State: "Waiting", Serial: 1}) != "1|1|Waiting|0|0|0"
         ExitApp(250)
     CheckMacroRegressionFixtures()
-    if !CheckTrackedGameJournal()
+    if !CheckGameLaunchApproval() || !CheckTrackedGameJournal()
         ExitApp(251)
     disabled := NewCharacterProfile()
     record := NewTrackedGameSession(disabled)

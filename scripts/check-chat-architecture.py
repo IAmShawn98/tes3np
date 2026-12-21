@@ -2661,7 +2661,7 @@ expect(
     and in_order(
         session,
         "if !EnsureMorrowindForGameLaunch()",
-        "StartProfileSession(profile, executable, false, false, -1, 0, 0, cacheExpectation)",
+        "StartProfileSession(profile, executable, false, false, -1, 0, 0, cacheExpectation, approval)",
     )
     and "FindMorrowindFolder(PatchConfigurationPath())" in patcher
     and "EnsureOpenMWConfiguration(DefaultOpenMWConfigurationPath(), found)" in patcher
@@ -2712,7 +2712,15 @@ expect(
     and 'Profile: profile.AutoReconnect ? profile : 0' in session
     and 'TES3NPRecoveryQueue[record] := record' in session
     and 'if Client.Enabled || !GameRecoveryServerOnline() || CountTES3NPGameClients() >= 4' in session
-    and 'if Client.Recovering && !GameRecoveryServerOnline()' in session
+    and in_order(section_between(session, "if !ValidateManagedClientDispatch(session.Executable, session.CacheExpectation)",
+                             'if result = "stale"'),
+                 "ValidateManagedClientDispatch(session.Executable, session.CacheExpectation)",
+                 'previous := Critical("On")', "CheckGameLaunchDispatchApproval(session)",
+                 "DispatchTrackedGameProcess(session,")
+    and 'return GameRecoveryServerOnline() ? "allow" : "park"' in session
+    and 'GameLaunchApprovalCurrent(session.Approval)' in session
+    and 'ApprovedGameLaunchProfile(session.Approval.Profile, Profiles)' in session
+    and 'CheckGameLaunchApproval()' in launcher_smoke_tests
     and 'GameRecoveryStatusAllowsLaunch(1, 100, 45101)' in launcher_smoke_tests
     and 'ParseMacroSessionRequest("2|stop")' in launcher_smoke_tests
     and 'StopTrackedMacroProcess(macro.ProcessHandle)' in macro_menu_ui,
@@ -2990,7 +2998,8 @@ expect(
     and 'record.RecoveryObserver := record.Link' in session
     and 'record.Link == record.RecoveryObserver && record.Link.Record == record' in session
     and 'if !GameObserverRecoveryAllowed(record) || !IsObject(RecoveryProfileForRecord(record))' in session
-    and 'Client.Recovering && (!GameObserverRecoveryAllowed(Client.SessionRecord)' in session
+    and '!GameObserverRecoveryAllowed(record)' in section_between(session, '\nGameLaunchDispatchApproval(', '\nLaunchProfileIndex(')
+    and 'CheckGameLaunchDispatchApproval(session)' in section_between(session, 'if !ValidateManagedClientDispatch(session.Executable, session.CacheExpectation)', 'if result = "stale"')
     and 'CheckActiveRunRecoveryProtocol()' in launcher_smoke_tests,
 )
 expect(
