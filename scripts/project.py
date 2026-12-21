@@ -305,7 +305,7 @@ def check(allow_missing_payload: bool = False) -> None:
     refinements = (ROOT / "src/ui/v016-refinements.ahk").read_text(encoding="utf-8-sig")
     main_menu = (ROOT / "src/ui/front-page.ahk").read_text(encoding="utf-8-sig")
     if not (
-        "StartProfileSession(profile, executable, false, false, -1, 0, 0, cacheExpectation)" in session
+        "StartProfileSession(profile, executable, false, false, -1, 0, 0, cacheExpectation, approval)" in session
         and "CanStartAnotherTES3NPGame()" in session
         and 'MenuEntries.Push(["Launch " Profiles[SelectedProfile].Name, LaunchProfile])' in main_menu
         and "SetBookControlVisible(control, visible)" in refinements
@@ -366,7 +366,7 @@ def check(allow_missing_payload: bool = False) -> None:
     if not (
         session.count("GetSharedExecutable(&cacheExpectation)") == 3
         and "CacheExpectation: cacheExpectation" in session
-        and "ResumeProfileLaunch.Bind(profile, executable, recoveryGeneration, record, macroClaim, cacheExpectation)" in session
+        and "ResumeProfileLaunch.Bind(profile, executable, recoveryGeneration, record, macroClaim, cacheExpectation, approval)" in session
         and "ValidateManagedClientDispatch(session.Executable, session.CacheExpectation)" in session
         and "ResourceSelectGeneration(root, manifest, version," in client_detection
         and "ClientExtractSnapshot.Bind(manifest, version, bundled, overrides, source), true)" in client_detection
