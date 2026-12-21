@@ -292,7 +292,8 @@ CheckPatchWorker()
 
 GuardPatchExit(*)
 {
-    if PatchInProgress()
+    global ExpansionAutoDownloadActive, ExpansionAutoInstallLocked, ExpansionAutoImportStarting
+    if PatchInProgress() || ExpansionAutoDownloadActive || ExpansionAutoInstallLocked || ExpansionAutoImportStarting
     {
         MsgBox("Please wait for the current Expansion Pack operation to finish before closing tes3np.", "Patch Tes3mp")
         return 1

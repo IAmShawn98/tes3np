@@ -19,9 +19,10 @@ internal static class ExpansionZipChecksum
     private const int MaxDirectory = 4 * 1024 * 1024;
     private const string Plugin = "NP Expansion Pack.esp";
 
-    internal static async Task<string> ReadAsync(Uri url)
+    internal static async Task<string> ReadAsync(Uri url, CancellationToken token = default)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(6));
         using var client = new HttpClient(new HttpClientHandler {
             AllowAutoRedirect = false, UseCookies = false
         });

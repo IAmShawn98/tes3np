@@ -16,7 +16,13 @@ internal sealed partial class GameChatWindow
     {
         if (m.Msg == 0x8331)
         {
-            switch (m.WParam.ToInt64())
+            long command = m.WParam.ToInt64();
+            if (ExpansionTransferProtocol.TryDecodeStart(command, out int attempt))
+            {
+                StartExpansionAutoDownload(m.LParam, attempt);
+                return;
+            }
+            switch (command)
             {
                 case 1:
                     // An early manual click before WebView2 completes startup
@@ -48,7 +54,6 @@ internal sealed partial class GameChatWindow
                 case 10: RequestAuthenticatedExpansionPrompt((int)m.LParam.ToInt64()); break;
                 case 11: CancelPendingExpansionPrompt(false); break;
                 case 12: RetryAuthenticatedExpansionPrompt((int)m.LParam.ToInt64()); break;
-                case 13: StartExpansionAutoDownload(m.LParam); break;
                 case 14: Close(); break;
                 case 15: CheckExpansionDownloadSilently(m.LParam); break;
                 case 16: RequestDiscordSignIn(fromHeader: true); break;

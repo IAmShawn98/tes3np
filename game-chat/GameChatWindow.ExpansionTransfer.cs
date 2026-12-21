@@ -6,9 +6,23 @@ internal sealed partial class GameChatWindow
 {
     // A single cancellable background transfer per Chat Host. The signed
     // CDN query remains in memory, never in a command line or log file.
-    int expansionAutoDownloading;
+    Task? expansionTransferTask;
+    int expansionRequestedAttempt;
 
     CancellationTokenSource? expansionAutoDownloadCancellation;
+    readonly object expansionTransferLock = new();
+
+    // 23-bit launcher attempt ID and seven-bit progress code fit even
+    // a 32-bit WPARAM. Code 127 is failure; 0..99 are progress.
+    void PostExpansionProgress(IntPtr sender, int attempt, int code)
+        => PostMessage(owner, 0x8338, new IntPtr(ExpansionTransferProtocol.EncodeProgress(attempt, code)), sender);
+
+    void CancelExpansionTransfer()
+    {
+        expansionRequestedAttempt=0;
+        lock (expansionTransferLock)
+            expansionAutoDownloadCancellation?.Cancel();
+    }
 
     readonly string expansionAutoDownloadFolder=Path.Combine(ChatDataRoot,"expansion-downloads");
 
@@ -63,8 +77,9 @@ internal sealed partial class GameChatWindow
     // Command 13 is accepted only for the CURRENT authenticated Discord
     // preview slot. No generic external URL or arbitrary file path is
     // accepted from the launcher.
-    void StartExpansionAutoDownload(IntPtr slot)
+    async void StartExpansionAutoDownload(IntPtr slot, int attempt)
     {
+        if (attempt <= 0 || attempt > ExpansionTransferProtocol.MaxAttempt) return;
         if (slot == IntPtr.Zero || slot != expansionDownloadsParent ||
             !IsWindow(slot) || !IsWindow(owner) || closingChat ||
             !discordChannelReady || discordLoginVisible ||
@@ -72,31 +87,52 @@ internal sealed partial class GameChatWindow
             || expansionLatestZipUrl != expansionPublishedZipUrl)
         {
             Log("EXPANSION | Automatic download denied: no authenticated current ZIP.");
-            if (slot==expansionDownloadsParent && IsWindow(owner))
-                PostMessage(owner,0x8338,new IntPtr(-1),Handle);
+            if (IsWindow(owner))
+                PostExpansionProgress(Handle, attempt, 127);
             return;
         }
-        if (System.Threading.Interlocked.CompareExchange(ref expansionAutoDownloading,1,0)!=0)
+        if (expansionTransferTask is { IsCompleted: false } previous)
         {
-            PostMessage(owner,0x8338,new IntPtr(-1),Handle);
-            return;
+            bool draining;
+            lock (expansionTransferLock)
+                draining = expansionAutoDownloadCancellation == null || expansionAutoDownloadCancellation.IsCancellationRequested;
+            if (!draining)
+            {
+                PostExpansionProgress(Handle, attempt, 127);
+                return;
+            }
+            expansionRequestedAttempt=attempt;
+            try { await previous; }
+            catch { /* The prior transfer has already terminated. */ }
+            if (expansionRequestedAttempt!=attempt || closingChat) return;
+            if (slot!=expansionDownloadsParent || !IsWindow(slot) || !IsWindow(owner)
+                || !discordChannelReady || discordLoginVisible || expansionLatestZipUrl!=expansionPublishedZipUrl
+                || !IsOfficialExpansionDownloadUrl(expansionPublishedZipUrl))
+            {
+                PostExpansionProgress(Handle, attempt, 127);
+                return;
+            }
         }
+        expansionRequestedAttempt=attempt;
         var cancellation=new CancellationTokenSource(TimeSpan.FromHours(4));
-        expansionAutoDownloadCancellation=cancellation;
-        string url=expansionPublishedZipUrl!;
+        lock (expansionTransferLock) expansionAutoDownloadCancellation=cancellation;
+        string url;
         string expectedChecksum;
         lock (expansionLinkPublishLock)
+        {
+            url=expansionPublishedZipUrl!;
             expectedChecksum = expansionZipChecksums.GetValueOrDefault(new Uri(url).AbsolutePath, "");
+        }
         IntPtr sender=Handle; // Capture HWND on the WinForms thread.
-        PostMessage(owner,0x8338,IntPtr.Zero,sender);
-        _=Task.Run(()=>DownloadExpansionZipAsync(url,slot,sender,cancellation,expectedChecksum));
+        PostExpansionProgress(sender, attempt, 0);
+        expansionTransferTask=Task.Run(()=>DownloadExpansionZipAsync(url,slot,sender,attempt,cancellation,expectedChecksum));
     }
 
-    async Task DownloadExpansionZipAsync(string url,IntPtr slot,IntPtr sender,
+    async Task DownloadExpansionZipAsync(string url,IntPtr slot,IntPtr sender,int attempt,
         CancellationTokenSource cancellation, string expectedChecksum)
     {
         string? partial=null,completed=null;
-        bool accepted=false;
+        bool accepted=false, handoffUncertain=false;
         try
         {
             Directory.CreateDirectory(expansionAutoDownloadFolder);
@@ -138,7 +174,7 @@ internal sealed partial class GameChatWindow
                     long now=Environment.TickCount64;
                     if (percent!=previousPercent && now-lastReport>=250)
                     {
-                        PostMessage(owner,0x8338,new IntPtr(percent),sender);
+                        PostExpansionProgress(sender, attempt, percent);
                         previousPercent=percent;
                         lastReport=now;
                     }
@@ -161,8 +197,9 @@ internal sealed partial class GameChatWindow
             cancellation.Token.ThrowIfCancellationRequested();
             File.Move(partial,completed);
             partial=null;
+            cancellation.Token.ThrowIfCancellationRequested();
             string payload=slot.ToInt64().ToString(
-                System.Globalization.CultureInfo.InvariantCulture)+"|"+completed+"|"+checksum;
+                System.Globalization.CultureInfo.InvariantCulture)+"|"+attempt.ToString(System.Globalization.CultureInfo.InvariantCulture)+"|"+completed+"|"+checksum;
             IntPtr utf16=IntPtr.Zero;
             try
             {
@@ -173,9 +210,11 @@ internal sealed partial class GameChatWindow
                     lpData=utf16
                 };
                 // Bounded IPC; AHK queues the importer after returning.
+                handoffUncertain=true;
                 IntPtr delivered=SendCopyDataTimeout(owner,0x004A,sender,
                     ref data,0x0002,1500,out var acknowledged);
                 accepted=delivered!=IntPtr.Zero && acknowledged!=IntPtr.Zero;
+                handoffUncertain=delivered==IntPtr.Zero;
             }
             finally { if (utf16!=IntPtr.Zero) Marshal.FreeHGlobal(utf16); }
             if (accepted) Log("EXPANSION | Verified ZIP transferred to installer.");
@@ -193,17 +232,34 @@ internal sealed partial class GameChatWindow
         finally
         {
             if (partial!=null) try { File.Delete(partial); } catch { }
-            if (!accepted && completed!=null) try { File.Delete(completed); } catch { }
+            // A timeout does not prove rejection: the receiver may have
+            // committed ownership. Leave uncertain ZIPs to the existing
+            // age-based cleanup, never delete under an accepted importer.
+            if (ExpansionTransferProtocol.MayDeleteCompleted(accepted, handoffUncertain) && completed!=null) try { File.Delete(completed); } catch { }
             // Closing the embedded download view clears its slot and
             // is an intentional cancellation. A timeout cancels the same
             // token but leaves the slot alive: report that as a failure
             // so the launcher presents Try Again / Choose ZIP / Cancel.
-            if (!accepted && expansionDownloadsParent==slot)
-                PostMessage(owner,0x8338,new IntPtr(-1),sender);
-            if (ReferenceEquals(expansionAutoDownloadCancellation,cancellation))
-                expansionAutoDownloadCancellation=null;
-            System.Threading.Interlocked.Exchange(ref expansionAutoDownloading,0);
-            cancellation.Dispose();
+            lock (expansionTransferLock)
+            {
+                if (ReferenceEquals(expansionAutoDownloadCancellation,cancellation))
+                    expansionAutoDownloadCancellation=null;
+                cancellation.Dispose();
+            }
+            if (!accepted) PostExpansionProgress(sender, attempt, 127);
+        }
+    }
+
+    readonly SemaphoreSlim expansionMetadataSerial = new(1, 1);
+    CancellationTokenSource? expansionMetadataCancellation;
+
+    void CancelExpansionMetadata()
+    {
+        // Both publication scheduling and cancellation run on the UI thread.
+        lock (expansionLinkPublishLock)
+        {
+            expansionMetadataCancellation?.Cancel();
+            expansionMetadataCancellation=null;
         }
     }
 
@@ -220,39 +276,74 @@ internal sealed partial class GameChatWindow
         // access Control.Handle from the background IPC worker.
         IntPtr sender=Handle;
         int revision = Interlocked.Increment(ref expansionLinkRevision);
+        CancelExpansionMetadata();
+        var cancellation = new CancellationTokenSource();
+        lock (expansionLinkPublishLock) expansionMetadataCancellation=cancellation;
         _ = Task.Run(async () => {
-            var current = ReadExpansionChecksumAsync(url);
-            var previous = Task.WhenAll(history.Select(async prior => {
-                string priorChecksum = await ReadExpansionChecksumAsync(prior).ConfigureAwait(false);
-                string filename = Uri.UnescapeDataString(new Uri(prior).Segments[^1]);
-                var version = System.Text.RegularExpressions.Regex.Match(filename,
-                    @"^NP[ _.-]+Expansion[ _.-]+Pack[ _.-]+(v\d{1,3}(?:\.\d{1,3}){1,3}[a-z]{0,3})\.zip$",
-                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                return priorChecksum.Length != 0 && version.Success
-                    ? priorChecksum + "=" + version.Groups[1].Value.ToLowerInvariant() : "";
-            }));
-            string checksum = await current.ConfigureAwait(false);
-            string[] older = await previous.ConfigureAwait(false);
-            lock (expansionLinkPublishLock)
+            bool entered=false;
+            try
             {
-                // A previously queued signed URL must never replace a
-                // newer ZIP or a link from a freshly recreated dialog.
-                if (expansionLatestZipUrl!=url || expansionDownloadsParent!=slot
-                    || revision != Volatile.Read(ref expansionLinkRevision))
-                    return;
-                expansionPublishedZipUrl = url;
-                PublishExpansionLink(slot, sender, url, checksum, string.Join(",", older.Where(x => x.Length != 0)));
+                await expansionMetadataSerial.WaitAsync(cancellation.Token).ConfigureAwait(false);
+                entered=true;
+                var reads = new Dictionary<string, Task<string>>(StringComparer.Ordinal);
+                Task<string> ReadOnce(string link)
+                {
+                    var path = new Uri(link).AbsolutePath;
+                    if (!reads.TryGetValue(path, out var task))
+                        reads[path] = task = ReadExpansionChecksumAsync(link, cancellation.Token);
+                    return task;
+                }
+                var current = ReadOnce(url);
+                var previous = Task.WhenAll(history.Select(async prior => {
+                    string priorChecksum = await ReadOnce(prior).ConfigureAwait(false);
+                    string filename = Uri.UnescapeDataString(new Uri(prior).Segments[^1]);
+                    var version = System.Text.RegularExpressions.Regex.Match(filename,
+                        @"^NP[ _.-]+Expansion[ _.-]+Pack[ _.-]+(v\d{1,3}(?:\.\d{1,3}){1,3}[a-z]{0,3})\.zip$",
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    return priorChecksum.Length != 0 && version.Success
+                        ? priorChecksum + "=" + version.Groups[1].Value.ToLowerInvariant() : "";
+                }));
+                await Task.WhenAll(current, previous).ConfigureAwait(false);
+                string checksum = await current.ConfigureAwait(false);
+                string[] older = await previous.ConfigureAwait(false);
+                lock (expansionLinkPublishLock)
+                {
+                    // A previously queued signed URL must never replace a
+                    // newer ZIP or a link from a freshly recreated dialog.
+                    if (expansionLatestZipUrl!=url || expansionDownloadsParent!=slot
+                        || revision != Volatile.Read(ref expansionLinkRevision))
+                        return;
+                    if (cancellation.IsCancellationRequested) return;
+                    expansionPublishedZipUrl = url;
+                }
+                // Serial publication preserves ordering without holding the
+                // cache lock across a synchronous cross-process message.
+                if (!cancellation.IsCancellationRequested)
+                    PublishExpansionLink(slot, sender, url, checksum, string.Join(",", older.Where(x => x.Length != 0)));
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { Log("EXPANSION | Metadata discovery failed: "+ex.GetType().Name); }
+            finally
+            {
+                if (entered) expansionMetadataSerial.Release();
+                lock (expansionLinkPublishLock)
+                {
+                    if (ReferenceEquals(expansionMetadataCancellation,cancellation))
+                        expansionMetadataCancellation=null;
+                    cancellation.Dispose();
+                }
             }
         });
     }
 
-    async Task<string> ReadExpansionChecksumAsync(string url)
+    async Task<string> ReadExpansionChecksumAsync(string url, CancellationToken token)
     {
         var uri = new Uri(url);
         lock (expansionLinkPublishLock)
             if (expansionZipChecksums.TryGetValue(uri.AbsolutePath, out string? cached))
                 return cached;
-        string checksum = await ExpansionZipChecksum.ReadAsync(uri).ConfigureAwait(false);
+        string checksum = await ExpansionZipChecksum.ReadAsync(uri, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
         if (checksum.Length != 0)
         {
             lock (expansionLinkPublishLock)

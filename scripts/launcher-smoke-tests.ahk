@@ -459,11 +459,14 @@ CheckGameLoginCardMoveTracking(game, card, layout)
 CheckExpansionRecoveryLaunchGate()
 {
     global ExpansionRecoveryRunning, ExpansionRecoveryPending, ExpansionToggleRunning, GameSessionJournalLease
-    saved := [ExpansionRecoveryRunning, ExpansionRecoveryPending, ExpansionToggleRunning, GameSessionJournalLease]
+    global ExpansionAutoDownloadActive, ExpansionAutoInstallLocked, ExpansionAutoImportStarting
+    saved := [ExpansionRecoveryRunning, ExpansionRecoveryPending, ExpansionToggleRunning, GameSessionJournalLease,
+        ExpansionAutoDownloadActive, ExpansionAutoInstallLocked, ExpansionAutoImportStarting]
     lease := 0
     try
     {
         ExpansionRecoveryRunning := false, ExpansionRecoveryPending := false, ExpansionToggleRunning := false
+        ExpansionAutoDownloadActive := false, ExpansionAutoInstallLocked := false, ExpansionAutoImportStarting := false
         GameSessionJournalLease := 0
         if !CanUseNPLauncher(false) || CanResetLauncherAppData(false)
             return false
@@ -482,13 +485,24 @@ CheckExpansionRecoveryLaunchGate()
         ExpansionToggleRunning := true
         toggleBlocksUse := PatchInProgress() && !CanUseNPLauncher(false) && !CanResetLauncherAppData(false)
         ExpansionToggleRunning := false
-        return activeBlocksUse && pendingBlocksUse && toggleBlocksUse
+        ExpansionAutoDownloadActive := true
+        transferBlocksReset := !CanResetLauncherAppData(false)
+        ExpansionAutoDownloadActive := false
+        ExpansionAutoInstallLocked := true
+        handoffBlocksReset := !CanResetLauncherAppData(false)
+        ExpansionAutoInstallLocked := false
+        ExpansionAutoImportStarting := true
+        importStartBlocksReset := !CanResetLauncherAppData(false)
+        ExpansionAutoImportStarting := false
+        return transferBlocksReset && handoffBlocksReset && importStartBlocksReset
+            && activeBlocksUse && pendingBlocksUse && toggleBlocksUse
             && CanUseNPLauncher(false) && CanResetLauncherAppData(false)
     }
     finally
     {
         ExpansionRecoveryRunning := saved[1], ExpansionRecoveryPending := saved[2], ExpansionToggleRunning := saved[3]
         GameSessionJournalLease := saved[4]
+        ExpansionAutoDownloadActive := saved[5], ExpansionAutoInstallLocked := saved[6], ExpansionAutoImportStarting := saved[7]
         if lease
             DllCall("CloseHandle", "Ptr", lease)
     }

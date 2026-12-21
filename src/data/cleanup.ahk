@@ -4,7 +4,7 @@ CleanupStaleLauncherData()
 {
     global AppDataDirectory, BundledResourceRoot, MacroRoot, MacroImport, PatchJob, OfficialExtensionCatalog
     global LauncherDataResetting, Client, DataFile
-    global ExpansionAutoDownloadActive, ExpansionAutoInstallLocked, MorrowindPromptGui
+    global ExpansionAutoDownloadActive, ExpansionAutoInstallLocked, ExpansionAutoImportStarting, MorrowindPromptGui
     global ExpansionRecoveryRunning, ExpansionRecoveryPending
     root := AppDataDirectory
     if LauncherDataResetting || !IsPlainLauncherFolder(root)
@@ -93,7 +93,7 @@ CleanupStaleLauncherData()
     downloads := root "\expansion-downloads"
     pendingZip := IsObject(MorrowindPromptGui) && MorrowindPromptGui.HasOwnProp("PendingExpansionPackage")
         ? MorrowindPromptGui.PendingExpansionPackage : ""
-    if !IsObject(PatchJob) && !ExpansionAutoDownloadActive && !ExpansionAutoInstallLocked
+    if !IsObject(PatchJob) && !ExpansionAutoDownloadActive && !ExpansionAutoInstallLocked && !ExpansionAutoImportStarting
         && IsPlainLauncherFolder(downloads)
         Loop Files downloads "\tes3np-*", "F"
         {

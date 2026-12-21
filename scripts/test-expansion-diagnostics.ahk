@@ -386,6 +386,21 @@ try
         "exception fallback is explicit")
     MismatchFixtureAssert(!InStr(minimal, "SAFE") && !InStr(minimal, "Privacy:"),
         "fallback heading concise")
+    ; Pure production decoder and parser, no HWND, network or player files.
+    MismatchFixtureAssert(TES3MPExpansionDecodeProgress((7 << 7) | 99, 7) = 99, "current transfer progress")
+    MismatchFixtureAssert(TES3MPExpansionDecodeProgress((7 << 7) | 127, 7) = 127, "current transfer failure")
+    MismatchFixtureAssert(TES3MPExpansionDecodeProgress((7 << 7) | 127, 8) = -1, "stale transfer progress")
+    MismatchFixtureAssert(TES3MPExpansionDecodeProgress((7 << 7) | 100, 7) = -1, "invalid transfer status")
+    MismatchFixtureAssert(TES3MPExpansionDecodeProgress(0x3FFFFFFF, 0x7FFFFF) = 127, "maximum transfer identity")
+    MismatchFixtureAssert(TES3MPExpansionDecodeProgress(-1, 7) = -1, "invalid negative progress")
+    completion := TES3MPExpansionParseCompletion("123|7|fixture.zip|ABCDEF01", 123, 7, "ABCDEF01")
+    MismatchFixtureAssert(IsObject(completion) && completion.Package = "fixture.zip"
+        && completion.Checksum = "ABCDEF01", "current transfer completion")
+    MismatchFixtureAssert(!IsObject(TES3MPExpansionParseCompletion("123|7|fixture.zip|ABCDEF01", 123, 8, "")), "stale transfer completion")
+    MismatchFixtureAssert(!IsObject(TES3MPExpansionParseCompletion("123|7|fixture.zip|ABCDEF01", 124, 7, "")), "wrong slot completion")
+    MismatchFixtureAssert(!IsObject(TES3MPExpansionParseCompletion("123|7|fixture.zip|ABCDEF01", 123, 7, "12345678")), "selected checksum retained")
+    MismatchFixtureAssert(!IsObject(TES3MPExpansionParseCompletion("123|7|fixture.zip|", 123, 7, "")), "missing checksum denied")
+    MismatchFixtureAssert(IsObject(TES3MPExpansionParseCompletion("123|7|fixture.zip|ABCDEF01", 123, 7, "")), "range unavailable fallback")
     FileAppend("Plugin mismatch diagnostic fixtures passed.`n", "*", "UTF-8")
     ExitApp(0)
 }

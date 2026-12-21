@@ -8,6 +8,11 @@ internal static class Program
             Environment.ExitCode = ServerMapHost.Run(args);
             return;
         }
+        if (args.Length == 1 && args[0] == "--check-expansion-transfer")
+        {
+            Environment.ExitCode = ExpansionTransferProtocol.Check() ? 0 : 1;
+            return;
+        }
         if (args.Length == 1 && args[0] == "--check-chat-placement")
         {
             Environment.ExitCode = GameChatWindow.CheckChatPlacement();

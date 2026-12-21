@@ -8,7 +8,7 @@ global BundledResourceRoot := "", MacroRoot := AppDataDirectory "\macros"
 global MacroImport := 0, PatchJob := 0, LauncherDataResetting := false
 global OfficialExtensionCatalog := {Job: 0}
 global Client := {Enabled: false}, ExpansionAutoDownloadActive := false
-global ExpansionAutoInstallLocked := false, MorrowindPromptGui := 0
+global ExpansionAutoInstallLocked := false, ExpansionAutoImportStarting := false, MorrowindPromptGui := 0
 global ExpansionRecoveryRunning := false, ExpansionRecoveryPending := false
 #Include ..\src\app\diagnostics.ahk
 #Include ..\src\data\cleanup.ahk

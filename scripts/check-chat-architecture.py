@@ -1113,7 +1113,7 @@ expect(
     and 'ExpansionZipChecksum.ReadDownloaded(partial)' in source
     and 'if !packCurrent && TES3MPAllowsExpansionAutoUpdate(' in mismatch
     and 'case 15: CheckExpansionDownloadSilently(m.LParam); break;' in source
-    and 'ExpansionZipChecksum.ReadAsync(uri)' in source
+    and 'ExpansionZipChecksum.ReadAsync(uri, token)' in source
     and '"Installed: " installedVersion' in patcher
     and '"Available: " updateVersion' in patcher,
 )
@@ -1178,8 +1178,8 @@ expect(
     and 'SetTimer((*) => TES3MPExpansionStartDiscoveredZip(slot, status), -100)' in mismatch
     and 'ExpansionAutoDownloadAttempted := true\n    TES3MPExpansionRequestAutoInstall(slot, status)' in mismatch
     and 'IsObject(ExpansionAutoProgressFrame) && !ExpansionAutoDownloadAttempted' in mismatch
-    and 'SendLauncherChatCommand(13, slotHwnd)' in mismatch
-    and 'case 13: StartExpansionAutoDownload(m.LParam); break;' in source
+    and 'SendLauncherChatCommand((ExpansionTransferAttempt << 8) | 13, slotHwnd)' in mismatch
+    and 'StartExpansionAutoDownload(m.LParam, attempt);' in source
     and 'slot != expansionDownloadsParent' in source
     and '!discordChannelReady || discordLoginVisible' in source
     and 'IsOfficialExpansionDownloadUrl(expansionPublishedZipUrl)' in source,
@@ -1220,7 +1220,7 @@ expect(
 )
 expect(
     "Auto ZIP never exposes signed CDN URLs on command lines or downloads before approval",
-    'string url=expansionPublishedZipUrl!;' in source
+    'url=expansionPublishedZipUrl!;' in source
     and 'AllowAutoRedirect=false,UseCookies=false' in source
     and 'ResponseHeadersRead,cancellation.Token' in source
     and 'string stem="tes3np-"+Guid.NewGuid().ToString("N");' in source
@@ -1229,14 +1229,14 @@ expect(
     and 'OnMessage(0x8338, TES3MPExpansionDownloadProgress)' in embedded_chat
     and 'TES3MPExpansionAutoDownloadReady(lParam)' in mismatch
     and 'WinGetPID("ahk_id " wParam) = EmbeddedChatPid' in mismatch
-    and 'SetTimer((*) => TES3MPExpansionBeginAutoImport(dialog, slot, package), -80)' in mismatch
+    and 'SetTimer((*) => TES3MPExpansionBeginAutoImport(dialog, slot, package, attempt, officialPack), -80)' in mismatch
     and 'UploadExpansionFromFile(package, true)' in mismatch,
 )
 expect(
     "Failed or cancelled auto ZIP never installs and preserves manual rollback repair",
     'expansionAutoDownloadCancellation?.Cancel();' in source
     and 'File.Delete(partial)' in source
-    and 'if (!accepted && completed!=null) try { File.Delete(completed); }' in source
+    and 'if (ExpansionTransferProtocol.MayDeleteCompleted(accepted, handoffUncertain) && completed!=null) try { File.Delete(completed); }' in source
     and 'TES3MPExpansionDownloadProgress(wParam, lParam, msg, hwnd)' in mismatch
     and 'TES3MPExpansionRevealRepair("Automatic download unavailable. Choose Browse for Pack.")' in mismatch
     and 'Browse for Pack' in mismatch
@@ -1264,14 +1264,15 @@ expect(
 )
 auto_import_callback = section_between(
     mismatch,
-    "TES3MPExpansionBeginAutoImport(dialog, slot, package)\n{",
+    "TES3MPExpansionBeginAutoImport(dialog, slot, package, attempt, officialPack)\n{",
     "\nTES3MPExpansionRequestDownload(",
 )
 expect(
     "Deferred auto-import uses canonical initialized PatchJob rather than an unresolved helper",
     'global ExpansionMismatchDialog, ExpansionMismatchSlot, PatchJob' in auto_import_callback
-    and '(IsSet(PatchJob) && IsObject(PatchJob))' in auto_import_callback
-    and 'if !(IsSet(PatchJob) && IsObject(PatchJob))' in auto_import_callback
+    and 'IsSet(PatchJob) && IsObject(PatchJob)' in auto_import_callback
+    and 'if !(IsSet(PatchJob) && IsObject(PatchJob) && PatchJob.HasOwnProp("AutoDownloadedZip")' in auto_import_callback
+    and 'PatchJob.AutoDownloadedZip = package' in auto_import_callback
     and '|| PatchInProgress()' not in auto_import_callback
     and 'if !PatchInProgress()' not in auto_import_callback
     and 'UploadExpansionFromFile(package, true)' in auto_import_callback
@@ -1346,8 +1347,8 @@ expect(
     and 'TES3MPExpansionCallNativeUi("ReleaseCapturedInterfaceFrame", frame)' in auto_progress_helpers
     and 'SetTimer((*) => TES3MPExpansionDiscoveryDeadline(dialog), -60000)' in auto_install_view
     and 'TES3MPExpansionRevealRepair("Automatic download failed.' in mismatch
-    and 'TES3MPExpansionUpdateNativeProgress(label, wParam)' in mismatch
-    and 'TES3MPExpansionEndNativeProgress()\n    ExpansionAutoInstallLocked := false\n    ExpansionMismatchFileButton := 0' in mismatch
+    and 'TES3MPExpansionUpdateNativeProgress(label, code)' in mismatch
+    and 'TES3MPExpansionEndNativeProgress()\n        ExpansionAutoInstallLocked := false\n        ExpansionMismatchFileButton := 0' in mismatch
     and 'UploadExpansionFromFile(package, true)' in mismatch,
 )
 auto_download_ready = section_between(
@@ -1357,12 +1358,12 @@ auto_download_ready = section_between(
 )
 auto_download_cancel = section_between(
     mismatch,
-    'TES3MPExpansionCancelNativeDownload()\n{',
+    'TES3MPExpansionCancelNativeDownload(frame)\n{',
     '\nTES3MPExpansionDiscoveryDeadline(',
 )
 auto_download_close = section_between(
     mismatch,
-    'CloseTES3MPExpansionMismatchDialog(dialog, slotHwnd, import := false)\n{',
+    'CloseTES3MPExpansionMismatchDialog(dialog, slotHwnd, import := false, acceptedAttempt := 0)\n{',
     '\nTES3MPExpansionZipAvailable(',
 )
 expect(
@@ -1375,18 +1376,39 @@ expect(
     and 'TES3MPExpansionRemoveDownloadCancel()' in auto_progress_helpers
     and 'try ExpansionAutoCancelButton.Visible := false' in auto_progress_helpers
     and 'TES3MPExpansionCallNativeUi("DestroyBookControl", ExpansionAutoCancelButton)' in auto_progress_helpers
-    and 'if ExpansionAutoInstallLocked\n        return' in auto_download_cancel
+    and 'if ExpansionAutoInstallLocked || !IsObject(ExpansionAutoProgressFrame) || frame != ExpansionAutoProgressFrame' in auto_download_cancel
     and 'ExpansionAutoInstallLocked := true' in auto_download_ready
     and 'ExpansionAutoDownloadActive := false' in auto_download_ready
     and 'TES3MPExpansionRemoveDownloadCancel()' in auto_download_ready
     and in_order(
         auto_download_ready,
         'ExpansionAutoInstallLocked := true',
-        'TES3MPExpansionRemoveDownloadCancel()',
         'SetTimer((*) => TES3MPExpansionBeginAutoImport(',
+        'TES3MPExpansionRemoveDownloadCancel()',
     )
-    and 'TES3MPExpansionEndNativeProgress()\n    ExpansionAutoInstallLocked := false' in auto_download_close
+    and 'TES3MPExpansionEndNativeProgress()\n        ExpansionAutoInstallLocked := false' in auto_download_close
     and 'UploadExpansionFromFile(package, true)' in mismatch,
+)
+expect(
+    "Expansion transfer binds progress and completion to one attempt and retains uncertain ownership",
+    'ExpansionTransferProtocol.EncodeProgress(attempt, code)' in source
+    and 'ExpansionTransferProtocol.TryDecodeStart(command, out int attempt)' in source
+    and 'handoffUncertain=delivered==IntPtr.Zero;' in source
+    and '=> !accepted && !uncertain;' in source
+    and 'await previous;' in source
+    and 'expansionRequestedAttempt!=attempt || closingChat' in source
+    and 'TES3MPExpansionDecodeProgress(wParam, ExpansionTransferAttempt)' in mismatch
+    and 'TES3MPExpansionParseCompletion(payload, slot, attempt, approval.Checksum)' in auto_download_ready
+    and 'ExpansionTransferAttempt != attempt' in auto_import_callback
+    and 'ExpansionAutoInstallLocked && (!acceptedAttempt || acceptedAttempt != ExpansionTransferAttempt)' in auto_download_close
+    and 'ExpansionAutoDownloadActive || ExpansionAutoInstallLocked || ExpansionAutoImportStarting' in settings_ui
+    and 'ExpansionAutoDownloadActive || ExpansionAutoInstallLocked || ExpansionAutoImportStarting' in patcher
+    and 'await expansionMetadataSerial.WaitAsync(cancellation.Token)' in source
+    and 'ReadOnce(prior)' in source
+    and 'CancelExpansionMetadata();' in chat_expansion
+    and 'Expansion transfer protocol smoke test' in windows_build
+    and 'stale transfer progress' in diagnostic_fixture
+    and 'stale transfer completion' in diagnostic_fixture,
 )
 expect(
     "All new native progress UI dependencies use explicit AHK function-object resolution",

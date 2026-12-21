@@ -47,8 +47,8 @@ internal sealed partial class GameChatWindow
     {
         if (requestedParent != IntPtr.Zero && requestedParent != expansionDownloadsParent)
             return;
-        try { expansionAutoDownloadCancellation?.Cancel(); }
-        catch (ObjectDisposedException) { }
+        CancelExpansionTransfer();
+        CancelExpansionMetadata();
         expansionDownloadsParent=IntPtr.Zero;
         expansionLatestZipUrl=null;
         expansionPublishedZipUrl=null;

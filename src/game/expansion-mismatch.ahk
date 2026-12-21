@@ -14,6 +14,9 @@ global ExpansionMismatchStatus := 0
 global ExpansionMismatchAuthenticated := false
 global ExpansionMismatchMode := "Mismatch"
 global ExpansionAutoDownloadActive := false
+global ExpansionTransferSequence := 0
+global ExpansionTransferAttempt := 0
+global ExpansionAutoImportStarting := false
 global ExpansionAutoDownloadAttempted := false
 global ExpansionLastAutomaticUpdateAttachment := ""
 ; Automatic installs use the native launcher progress card while the
@@ -274,7 +277,7 @@ TES3MPExpansionBeginNativeProgress()
         buttonWidth := Round(cw * 0.55)
         ExpansionAutoCancelButton := TES3MPExpansionCallNativeUi("AddStyledButton", frame.Card, (cw - buttonWidth) // 2,
             ch + Max(2, (extra - 31) // 2), buttonWidth, 31, "Cancel Download",
-            (*) => TES3MPExpansionCancelNativeDownload())
+            (*) => TES3MPExpansionCancelNativeDownload(frame))
         stage := "register native button"
         if !TES3MPExpansionCallNativeUi("ProtectExpansionLoadingCancel", frame, ExpansionAutoCancelButton)
             throw Error("Could not protect native download Cancel button from loading-panel redraws.")
@@ -337,9 +340,17 @@ TES3MPExpansionRevealRepair(reason)
 {
     global ExpansionMismatchDialog, ExpansionMismatchSlot, ExpansionMismatchStatus
     global ExpansionMismatchMode, ExpansionAutoCloaked, ExpansionAutoDownloadActive, ExpansionAutoDownloadAttempted
-    global ExpansionPackPreflight
-    ExpansionAutoDownloadActive := false
-    ExpansionAutoDownloadAttempted := true
+    global ExpansionPackPreflight, ExpansionAutoInstallLocked
+    priorCritical := A_IsCritical
+    Critical("On")
+    try
+    {
+        if ExpansionAutoInstallLocked
+            return
+        ExpansionAutoDownloadActive := false
+        ExpansionAutoDownloadAttempted := true
+    }
+    finally Critical(priorCritical)
     TES3MPExpansionEndNativeProgress()
     if IsObject(ExpansionMismatchDialog)
     {
@@ -372,12 +383,12 @@ TES3MPExpansionRevealRepair(reason)
     }
 }
 
-TES3MPExpansionCancelNativeDownload()
+TES3MPExpansionCancelNativeDownload(frame)
 {
-    global ExpansionMismatchDialog, ExpansionMismatchSlot, ExpansionAutoInstallLocked
+    global ExpansionMismatchDialog, ExpansionMismatchSlot, ExpansionAutoInstallLocked, ExpansionAutoProgressFrame
     ; A click already queued before the native control disappears must not
     ; be able to close or cancel an import once the ZIP has completed.
-    if ExpansionAutoInstallLocked
+    if ExpansionAutoInstallLocked || !IsObject(ExpansionAutoProgressFrame) || frame != ExpansionAutoProgressFrame
         return
     if IsObject(ExpansionMismatchDialog)
         CloseTES3MPExpansionMismatchDialog(ExpansionMismatchDialog, ExpansionMismatchSlot)
@@ -827,6 +838,9 @@ ShowTES3MPExpansionMismatchDialog(mode := "Mismatch", authConfirmed := false)
     global ExpansionMismatchFileButton, ExpansionMismatchDownloadSlot, ExpansionMismatchStatus
     global ExpansionMismatchAuthenticated, ExpansionMismatchMode, ExpansionAutoDownloadActive, ExpansionAutoDownloadAttempted
     global ExpansionAutoCloaked, ExpansionAutoProgressFrame, ExpansionMismatchZipChecksum
+    global ExpansionAutoInstallLocked, ExpansionAutoImportStarting
+    if ExpansionAutoInstallLocked || ExpansionAutoImportStarting
+        return
     ; Manual diagnostics are immediately available for failures unrelated to
     ; the pack. An update candidate reveals them only if its offer cannot finish.
     if IsObject(ExpansionMismatchDialog)
@@ -1012,30 +1026,39 @@ ShowTES3MPExpansionMismatchDialog(mode := "Mismatch", authConfirmed := false)
         TES3MPExpansionRevealRepair(nativeStatus.Text)
 }
 
-CloseTES3MPExpansionMismatchDialog(dialog, slotHwnd, import := false)
+CloseTES3MPExpansionMismatchDialog(dialog, slotHwnd, import := false, acceptedAttempt := 0)
 {
     global ExpansionMismatchDialog, ExpansionMismatchSlot, ExpansionMismatchZipUrl, ExpansionMismatchFileButton
     global ExpansionMismatchDownloadSlot, ExpansionMismatchStatus, ExpansionMismatchAuthenticated, ExpansionDiscordPromptPending, ExpansionAutoDownloadActive, ExpansionAutoDownloadAttempted, ExpansionAutoCloaked, ExpansionAutoInstallLocked
-    global ExpansionMismatchZipChecksum, ExpansionPackPreflight, ExpansionApprovedPack
-    if !IsObject(ExpansionMismatchDialog) || ExpansionMismatchDialog != dialog
-        return
-    ExpansionMismatchDialog := 0
-    ExpansionMismatchSlot := 0
-    ExpansionMismatchZipUrl := ""
-    ExpansionMismatchZipChecksum := ""
-    if IsObject(ExpansionPackPreflight) && ExpansionPackPreflight.HasOwnProp("Deadline")
-        SetTimer(ExpansionPackPreflight.Deadline, 0)
-    ExpansionPackPreflight := 0
-    ExpansionApprovedPack := 0
-    ExpansionAutoDownloadActive := false
-    ExpansionAutoDownloadAttempted := false
-    ExpansionAutoCloaked := false
-    TES3MPExpansionEndNativeProgress()
-    ExpansionAutoInstallLocked := false
-    ExpansionMismatchFileButton := 0
-    ExpansionMismatchDownloadSlot := 0
-    ExpansionMismatchStatus := 0
-    ExpansionMismatchAuthenticated := false
+    global ExpansionMismatchZipChecksum, ExpansionPackPreflight, ExpansionApprovedPack, ExpansionTransferAttempt
+    priorCritical := A_IsCritical
+    Critical("On")
+    try
+    {
+        if ExpansionAutoInstallLocked && (!acceptedAttempt || acceptedAttempt != ExpansionTransferAttempt)
+            return
+        if !IsObject(ExpansionMismatchDialog) || ExpansionMismatchDialog != dialog
+            return
+        ExpansionMismatchDialog := 0
+        ExpansionMismatchSlot := 0
+        ExpansionMismatchZipUrl := ""
+        ExpansionMismatchZipChecksum := ""
+        if IsObject(ExpansionPackPreflight) && ExpansionPackPreflight.HasOwnProp("Deadline")
+            SetTimer(ExpansionPackPreflight.Deadline, 0)
+        ExpansionPackPreflight := 0
+        ExpansionApprovedPack := 0
+        ExpansionTransferAttempt := 0
+        ExpansionAutoDownloadActive := false
+        ExpansionAutoDownloadAttempted := false
+        ExpansionAutoCloaked := false
+        TES3MPExpansionEndNativeProgress()
+        ExpansionAutoInstallLocked := false
+        ExpansionMismatchFileButton := 0
+        ExpansionMismatchDownloadSlot := 0
+        ExpansionMismatchStatus := 0
+        ExpansionMismatchAuthenticated := false
+    }
+    finally Critical(priorCritical)
     ; Cancel pending authentication before destroying the native window,
     ; so a late Game Chat acknowledgement cannot resurrect a closed menu.
     if ExpansionDiscordPromptPending
@@ -1199,6 +1222,7 @@ TES3MPExpansionRequestAutoInstall(slotHwnd, statusControl)
 {
     global ExpansionMismatchDialog, ExpansionMismatchSlot, ExpansionMismatchZipUrl
     global ExpansionMismatchZipChecksum, ExpansionApprovedPack, ExpansionAutoDownloadActive, ExpansionMismatchMode, ExpansionAutoInstallLocked
+    global ExpansionTransferSequence, ExpansionTransferAttempt
     if ExpansionAutoInstallLocked
         return
     if (ExpansionMismatchMode != "Install" && ExpansionMismatchMode != "Update" && ExpansionMismatchMode != "Preflight") || !IsObject(ExpansionMismatchDialog)
@@ -1220,21 +1244,37 @@ TES3MPExpansionRequestAutoInstall(slotHwnd, statusControl)
     attachment := TES3MPExpansionAttachmentPath(ExpansionMismatchZipUrl)
     ExpansionApprovedPack := {Checksum: ExpansionMismatchZipChecksum,
         Version: TES3MPExpansionVersionFromAttachment(attachment), Attachment: attachment}
-    if !SendLauncherChatCommand(13, slotHwnd)
+    ; Never recycle a transfer ID during this launcher lifetime.
+    if ExpansionTransferSequence >= 0x7FFFFF
+    {
+        TES3MPExpansionRevealRepair("Automatic download unavailable. Restart tes3np or choose Browse for Pack.")
+        return
+    }
+    ExpansionTransferAttempt := ++ExpansionTransferSequence
+    ExpansionAutoDownloadActive := true
+    if !SendLauncherChatCommand((ExpansionTransferAttempt << 8) | 13, slotHwnd)
     {
         TES3MPExpansionRevealRepair("Automatic download unavailable. Choose Browse for Pack.")
         return
     }
-    ExpansionAutoDownloadActive := true
     TES3MPExpansionUpdateNativeProgress("Starting official Expansion Pack download...", 0)
     statusControl.Text := "Starting official Expansion Pack download..."
     LogLauncherEvent("EXPANSION | Automatic ZIP transfer requested.")
 }
 
+; Match a queued progress or failure only to the active immutable attempt.
+TES3MPExpansionDecodeProgress(encoded, attempt)
+{
+    if encoded < 0 || encoded > 0x3FFFFFFF || !attempt || (encoded >> 7) != attempt
+        return -1
+    code := encoded & 127
+    return (code <= 99 || code = 127) ? code : -1
+}
+
 TES3MPExpansionDownloadProgress(wParam, lParam, msg, hwnd)
 {
     global LauncherGui, EmbeddedChatPid, ExpansionMismatchDialog, ExpansionMismatchStatus
-    global ExpansionAutoDownloadActive
+    global ExpansionAutoDownloadActive, ExpansionTransferAttempt
     if !IsObject(LauncherGui) || hwnd != LauncherGui.Hwnd
         || !IsObject(ExpansionMismatchDialog) || !ExpansionAutoDownloadActive
         || !lParam || !EmbeddedChatPid
@@ -1253,16 +1293,41 @@ TES3MPExpansionDownloadProgress(wParam, lParam, msg, hwnd)
     }
     catch
         return 0
-    if wParam < 0 || wParam > 99
+    priorCritical := A_IsCritical
+    Critical("On")
+    try
     {
-        TES3MPExpansionRevealRepair("Automatic download failed. Retry or choose Browse for Pack.")
+        if !ExpansionAutoDownloadActive || !IsObject(ExpansionMismatchDialog)
+            return 0
+        code := TES3MPExpansionDecodeProgress(wParam, ExpansionTransferAttempt)
+        if code = -1
+            return 0
+        if code = 127
+        {
+            TES3MPExpansionRevealRepair("Automatic download failed. Retry or choose Browse for Pack.")
+            return 0
+        }
+        label := code = 0 ? "Connecting to official download..." : "Downloading Expansion Pack... " code "%"
+        TES3MPExpansionUpdateNativeProgress(label, code)
+        if IsObject(ExpansionMismatchStatus)
+            ExpansionMismatchStatus.Text := label
         return 0
     }
-    label := wParam = 0 ? "Connecting to official download..." : "Downloading Expansion Pack... " wParam "%"
-    TES3MPExpansionUpdateNativeProgress(label, wParam)
-    if IsObject(ExpansionMismatchStatus)
-        ExpansionMismatchStatus.Text := label
-    return 0
+    finally Critical(priorCritical)
+}
+
+TES3MPExpansionParseCompletion(payload, slot, attempt, expectedChecksum)
+{
+    details := StrSplit(payload, "|")
+    if details.Length != 4 || !slot || !attempt
+        || !RegExMatch(details[1], "^\d+$") || (details[1] + 0) != slot
+        || !RegExMatch(details[2], "^\d{1,7}$") || (details[2] + 0) != attempt
+        || !RegExMatch(details[4], "i)^[0-9a-f]{8}$")
+        return 0
+    checksum := StrUpper(details[4])
+    if expectedChecksum != "" && expectedChecksum != checksum
+        return 0
+    return {Package: details[3], Checksum: checksum}
 }
 
 ; Called only AFTER the outer WM_COPYDATA handler validates the current
@@ -1270,7 +1335,7 @@ TES3MPExpansionDownloadProgress(wParam, lParam, msg, hwnd)
 TES3MPExpansionAutoDownloadReady(lParam)
 {
     global ExpansionMismatchDialog, ExpansionMismatchSlot, ExpansionMismatchMode
-    global ExpansionMismatchStatus, ExpansionAutoDownloadActive, ExpansionAutoInstallLocked, ExpansionApprovedPack
+    global ExpansionMismatchStatus, ExpansionAutoDownloadActive, ExpansionAutoInstallLocked, ExpansionApprovedPack, ExpansionTransferAttempt
     if !IsObject(ExpansionMismatchDialog) || !ExpansionAutoDownloadActive
         || (ExpansionMismatchMode != "Install" && ExpansionMismatchMode != "Update" && ExpansionMismatchMode != "Preflight")
         return 0
@@ -1281,20 +1346,16 @@ TES3MPExpansionAutoDownloadReady(lParam)
     if !textPtr
         return 0
     payload := StrGet(textPtr, cbData // 2 - 1, "UTF-16")
-    separator := InStr(payload, "|")
-    if !separator
+    if !IsObject(ExpansionApprovedPack)
         return 0
-    slotText := SubStr(payload, 1, separator - 1)
-    if !RegExMatch(slotText, "^\d+$") || (slotText + 0) != ExpansionMismatchSlot
+    slot := ExpansionMismatchSlot
+    attempt := ExpansionTransferAttempt
+    approval := ExpansionApprovedPack
+    completion := TES3MPExpansionParseCompletion(payload, slot, attempt, approval.Checksum)
+    if !IsObject(completion)
         return 0
-    package := SubStr(payload, separator + 1)
-    ; The full ZIP provides a checksum even if Discord did not support HTTP ranges.
-    checksumSeparator := InStr(package, "|")
-    transferChecksum := checksumSeparator ? SubStr(package, checksumSeparator + 1) : ""
-    if checksumSeparator
-        package := SubStr(package, 1, checksumSeparator - 1)
-    if transferChecksum != "" && !RegExMatch(transferChecksum, "i)^[0-9a-f]{8}$")
-        return 0
+    package := completion.Package
+    transferChecksum := completion.Checksum
     SplitPath(package, &name, &folder)
     ; Match ChatHost's canonical Roaming AppData root directly. The native
     ; callback must not depend on a shared global being assigned at runtime.
@@ -1307,53 +1368,71 @@ TES3MPExpansionAutoDownloadReady(lParam)
             return 0
     catch
         return 0
-    if transferChecksum != "" && IsObject(ExpansionApprovedPack)
+    ; Revalidate after filesystem checks and commit before any UI work.
+    priorCritical := A_IsCritical
+    Critical("On")
+    try
+    {
+        if !ExpansionAutoDownloadActive || ExpansionTransferAttempt != attempt
+            || ExpansionMismatchSlot != slot || ExpansionAutoInstallLocked || ExpansionApprovedPack != approval
+            return 0
         ExpansionApprovedPack.Checksum := transferChecksum
-    ; Commit the one-way Download -> Install handoff as soon as the
-    ; complete, path-checked ZIP is accepted. Do this before posting the
-    ; deferred importer, so no cancel click survives the 80 ms gap.
-    ExpansionAutoInstallLocked := true
-    ExpansionAutoDownloadActive := false
-    TES3MPExpansionRemoveDownloadCancel()
-    TES3MPExpansionUpdateNativeProgress("Download complete. Preparing installation...", 100)
-    if IsObject(ExpansionMismatchStatus)
-        ExpansionMismatchStatus.Text := "Download complete. Starting verified backup and installation..."
-    dialog := ExpansionMismatchDialog
-    slot := ExpansionMismatchSlot
-    SetTimer((*) => TES3MPExpansionBeginAutoImport(dialog, slot, package), -80)
-    return 1
+        ; Commit the one-way Download -> Install handoff before posting
+        ; the deferred importer, so queued Cancel cannot survive the gap.
+        ExpansionAutoInstallLocked := true
+        ExpansionAutoDownloadActive := false
+        dialog := ExpansionMismatchDialog
+        slot := ExpansionMismatchSlot
+        officialPack := ExpansionApprovedPack
+        SetTimer((*) => TES3MPExpansionBeginAutoImport(dialog, slot, package, attempt, officialPack), -80)
+        try TES3MPExpansionRemoveDownloadCancel()
+        try TES3MPExpansionUpdateNativeProgress("Download complete. Preparing installation...", 100)
+        if IsObject(ExpansionMismatchStatus)
+            try ExpansionMismatchStatus.Text := "Download complete. Starting verified backup and installation..."
+        return 1
+    }
+    finally Critical(priorCritical)
 }
 
-TES3MPExpansionBeginAutoImport(dialog, slot, package)
+TES3MPExpansionBeginAutoImport(dialog, slot, package, attempt, officialPack)
 {
-    global ExpansionMismatchDialog, ExpansionMismatchSlot, PatchJob, MorrowindPromptGui, ExpansionApprovedPack
+    global ExpansionMismatchDialog, ExpansionMismatchSlot, PatchJob, MorrowindPromptGui, ExpansionTransferAttempt, ExpansionAutoInstallLocked, ExpansionAutoImportStarting
     ; Read the same canonical worker state as PatchInProgress(), without
     ; introducing a cross-module function lookup in this callback.
     if !IsObject(ExpansionMismatchDialog) || ExpansionMismatchDialog != dialog
-        || ExpansionMismatchSlot != slot || (IsSet(PatchJob) && IsObject(PatchJob))
+        || ExpansionMismatchSlot != slot || ExpansionTransferAttempt != attempt || !ExpansionAutoInstallLocked
+        return
+    if IsSet(PatchJob) && IsObject(PatchJob)
     {
+        CloseTES3MPExpansionMismatchDialog(dialog, slot, false, attempt)
         try FileDelete(package)
         return
     }
-    officialPack := ExpansionApprovedPack
-    CloseTES3MPExpansionMismatchDialog(dialog, slot)
-    ; The existing upload entrypoint forwards an approved ZIP to its own
-    ; installer, avoiding a direct cross-module function binding.
-    UploadExpansionFromFile(package, true)
-    if IsObject(PatchJob) && IsObject(officialPack) && officialPack.Checksum != "" && officialPack.Version != ""
-        PatchJob.OfficialPack := officialPack
-    ; Preflight may be cancelled before PatchJob is created. No process then
-    ; owns this temporary ZIP, so clean it up here.
-    if !(IsSet(PatchJob) && IsObject(PatchJob))
+    ExpansionAutoImportStarting := true
+    try
     {
-        ; The missing-installation prompt must retain the current approved
-        ; ZIP until the user chooses Morrowind or cancels.
-        deferred := IsObject(MorrowindPromptGui)
-            && MorrowindPromptGui.HasOwnProp("PendingExpansionPackage")
-            && MorrowindPromptGui.PendingExpansionPackage = package
-        if !deferred
-            try FileDelete(package)
+        CloseTES3MPExpansionMismatchDialog(dialog, slot, false, attempt)
+        ; The existing upload entrypoint forwards an approved ZIP to its own
+        ; installer, avoiding a direct cross-module function binding.
+        UploadExpansionFromFile(package, true)
+        if IsObject(PatchJob) && PatchJob.HasOwnProp("AutoDownloadedZip") && PatchJob.AutoDownloadedZip = package
+            && IsObject(officialPack) && officialPack.Checksum != "" && officialPack.Version != ""
+            PatchJob.OfficialPack := officialPack
+        ; Preflight may be cancelled before PatchJob is created. No process then
+        ; owns this temporary ZIP, so clean it up here.
+        if !(IsSet(PatchJob) && IsObject(PatchJob) && PatchJob.HasOwnProp("AutoDownloadedZip")
+            && PatchJob.AutoDownloadedZip = package)
+        {
+            ; The missing-installation prompt must retain the current approved
+            ; ZIP until the user chooses Morrowind or cancels.
+            deferred := IsObject(MorrowindPromptGui)
+                && MorrowindPromptGui.HasOwnProp("PendingExpansionPackage")
+                && MorrowindPromptGui.PendingExpansionPackage = package
+            if !deferred
+                try FileDelete(package)
+        }
     }
+    finally ExpansionAutoImportStarting := false
 }
 
 TES3MPExpansionRequestDownload(slotHwnd, statusControl, origin := "download")
