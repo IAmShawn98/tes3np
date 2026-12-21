@@ -393,14 +393,19 @@ try
     MismatchFixtureAssert(TES3MPExpansionDecodeProgress((7 << 7) | 100, 7) = -1, "invalid transfer status")
     MismatchFixtureAssert(TES3MPExpansionDecodeProgress(0x3FFFFFFF, 0x7FFFFF) = 127, "maximum transfer identity")
     MismatchFixtureAssert(TES3MPExpansionDecodeProgress(-1, 7) = -1, "invalid negative progress")
-    completion := TES3MPExpansionParseCompletion("123|7|fixture.zip|ABCDEF01", 123, 7, "ABCDEF01")
+    attachment := "/attachments/123/456/NP%20Expansion%20Pack%20v1.2.zip"
+    zipHash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    payload := "123|7|fixture.zip|ABCDEF01|" zipHash "|" attachment
+    completion := TES3MPExpansionParseCompletion(payload, 123, 7, "ABCDEF01", attachment)
     MismatchFixtureAssert(IsObject(completion) && completion.Package = "fixture.zip"
-        && completion.Checksum = "ABCDEF01", "current transfer completion")
-    MismatchFixtureAssert(!IsObject(TES3MPExpansionParseCompletion("123|7|fixture.zip|ABCDEF01", 123, 8, "")), "stale transfer completion")
-    MismatchFixtureAssert(!IsObject(TES3MPExpansionParseCompletion("123|7|fixture.zip|ABCDEF01", 124, 7, "")), "wrong slot completion")
-    MismatchFixtureAssert(!IsObject(TES3MPExpansionParseCompletion("123|7|fixture.zip|ABCDEF01", 123, 7, "12345678")), "selected checksum retained")
-    MismatchFixtureAssert(!IsObject(TES3MPExpansionParseCompletion("123|7|fixture.zip|", 123, 7, "")), "missing checksum denied")
-    MismatchFixtureAssert(IsObject(TES3MPExpansionParseCompletion("123|7|fixture.zip|ABCDEF01", 123, 7, "")), "range unavailable fallback")
+        && completion.Checksum = "ABCDEF01" && completion.ZipSHA256 = zipHash, "current transfer completion")
+    MismatchFixtureAssert(!IsObject(TES3MPExpansionParseCompletion(payload, 123, 8, "", attachment)), "stale transfer completion")
+    MismatchFixtureAssert(!IsObject(TES3MPExpansionParseCompletion(payload, 124, 7, "", attachment)), "wrong slot completion")
+    MismatchFixtureAssert(!IsObject(TES3MPExpansionParseCompletion(payload, 123, 7, "12345678", attachment)), "selected checksum retained")
+    MismatchFixtureAssert(!IsObject(TES3MPExpansionParseCompletion("123|7|fixture.zip||" zipHash "|" attachment, 123, 7, "", attachment)), "missing checksum denied")
+    MismatchFixtureAssert(IsObject(TES3MPExpansionParseCompletion(payload, 123, 7, "", attachment)), "range unavailable fallback")
+    MismatchFixtureAssert(!IsObject(TES3MPExpansionParseCompletion(payload, 123, 7, "", attachment ".other")), "wrong attachment denied")
+    MismatchFixtureAssert(!IsObject(TES3MPExpansionParseCompletion("123|7|fixture.zip|ABCDEF01|bad|" attachment, 123, 7, "", attachment)), "invalid ZIP hash denied")
     FileAppend("Plugin mismatch diagnostic fixtures passed.`n", "*", "UTF-8")
     ExitApp(0)
 }

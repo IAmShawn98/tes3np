@@ -16,7 +16,8 @@ global ExpansionMismatchMode := "Mismatch"
 global ExpansionAutoDownloadActive := false
 global ExpansionTransferSequence := 0
 global ExpansionTransferAttempt := 0
-global ExpansionAutoImportStarting := false
+; Count in-flight auto-import handoff owners, including deferred setup resume.
+global ExpansionAutoImportStarting := 0
 global ExpansionAutoDownloadAttempted := false
 global ExpansionLastAutomaticUpdateAttachment := ""
 ; Automatic installs use the native launcher progress card while the
@@ -1316,18 +1317,20 @@ TES3MPExpansionDownloadProgress(wParam, lParam, msg, hwnd)
     finally Critical(priorCritical)
 }
 
-TES3MPExpansionParseCompletion(payload, slot, attempt, expectedChecksum)
+TES3MPExpansionParseCompletion(payload, slot, attempt, expectedChecksum, expectedAttachment)
 {
     details := StrSplit(payload, "|")
-    if details.Length != 4 || !slot || !attempt
+    if details.Length != 6 || !slot || !attempt
         || !RegExMatch(details[1], "^\d+$") || (details[1] + 0) != slot
         || !RegExMatch(details[2], "^\d{1,7}$") || (details[2] + 0) != attempt
         || !RegExMatch(details[4], "i)^[0-9a-f]{8}$")
+        || !RegExMatch(details[5], "i)^[0-9a-f]{64}$")
+        || expectedAttachment = "" || details[6] !== expectedAttachment
         return 0
     checksum := StrUpper(details[4])
     if expectedChecksum != "" && expectedChecksum != checksum
         return 0
-    return {Package: details[3], Checksum: checksum}
+    return {Package: details[3], Checksum: checksum, ZipSHA256: StrLower(details[5])}
 }
 
 ; Called only AFTER the outer WM_COPYDATA handler validates the current
@@ -1351,7 +1354,7 @@ TES3MPExpansionAutoDownloadReady(lParam)
     slot := ExpansionMismatchSlot
     attempt := ExpansionTransferAttempt
     approval := ExpansionApprovedPack
-    completion := TES3MPExpansionParseCompletion(payload, slot, attempt, approval.Checksum)
+    completion := TES3MPExpansionParseCompletion(payload, slot, attempt, approval.Checksum, approval.Attachment)
     if !IsObject(completion)
         return 0
     package := completion.Package
@@ -1376,14 +1379,14 @@ TES3MPExpansionAutoDownloadReady(lParam)
         if !ExpansionAutoDownloadActive || ExpansionTransferAttempt != attempt
             || ExpansionMismatchSlot != slot || ExpansionAutoInstallLocked || ExpansionApprovedPack != approval
             return 0
-        ExpansionApprovedPack.Checksum := transferChecksum
+        officialPack := {Package: package, Checksum: transferChecksum, ZipSHA256: completion.ZipSHA256,
+            Version: approval.Version, Attachment: approval.Attachment}
         ; Commit the one-way Download -> Install handoff before posting
         ; the deferred importer, so queued Cancel cannot survive the gap.
         ExpansionAutoInstallLocked := true
         ExpansionAutoDownloadActive := false
         dialog := ExpansionMismatchDialog
         slot := ExpansionMismatchSlot
-        officialPack := ExpansionApprovedPack
         SetTimer((*) => TES3MPExpansionBeginAutoImport(dialog, slot, package, attempt, officialPack), -80)
         try TES3MPExpansionRemoveDownloadCancel()
         try TES3MPExpansionUpdateNativeProgress("Download complete. Preparing installation...", 100)
@@ -1408,16 +1411,16 @@ TES3MPExpansionBeginAutoImport(dialog, slot, package, attempt, officialPack)
         try FileDelete(package)
         return
     }
-    ExpansionAutoImportStarting := true
+    ExpansionAutoImportStarting += 1
     try
     {
         CloseTES3MPExpansionMismatchDialog(dialog, slot, false, attempt)
         ; The existing upload entrypoint forwards an approved ZIP to its own
         ; installer, avoiding a direct cross-module function binding.
-        UploadExpansionFromFile(package, true)
-        if IsObject(PatchJob) && PatchJob.HasOwnProp("AutoDownloadedZip") && PatchJob.AutoDownloadedZip = package
-            && IsObject(officialPack) && officialPack.Checksum != "" && officialPack.Version != ""
-            PatchJob.OfficialPack := officialPack
+        UploadExpansionFromFile(package, true, officialPack)
+    }
+    finally
+    {
         ; Preflight may be cancelled before PatchJob is created. No process then
         ; owns this temporary ZIP, so clean it up here.
         if !(IsSet(PatchJob) && IsObject(PatchJob) && PatchJob.HasOwnProp("AutoDownloadedZip")
@@ -1428,11 +1431,13 @@ TES3MPExpansionBeginAutoImport(dialog, slot, package, attempt, officialPack)
             deferred := IsObject(MorrowindPromptGui)
                 && MorrowindPromptGui.HasOwnProp("PendingExpansionPackage")
                 && MorrowindPromptGui.PendingExpansionPackage = package
-            if !deferred
+                && MorrowindPromptGui.PendingExpansionOfficialPack = officialPack
+            resumePending := officialPack.HasOwnProp("ResumePending") && officialPack.ResumePending
+            if !deferred && !resumePending
                 try FileDelete(package)
         }
+        ExpansionAutoImportStarting -= 1
     }
-    finally ExpansionAutoImportStarting := false
 }
 
 TES3MPExpansionRequestDownload(slotHwnd, statusControl, origin := "download")

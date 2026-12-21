@@ -241,9 +241,11 @@ CheckPatchWorker()
             installedHash := FileExist(installedEsp) ? SHA256File(installedEsp) : ""
             if !RegExMatch(installedHash, "i)^[0-9a-f]{64}$")
                 throw Error("Could not verify the installed Expansion Pack ESP after import.")
+            checksum := ExpansionPackEspChecksum(installedEsp)
+            if job.AutoDownloadedZip != "" && (!job.HasOwnProp("OfficialPack") || checksum != job.OfficialPack.Checksum)
+                throw Error("Installed Expansion Pack identity changed after import.")
             IniWrite(installedEsp, DataFile, "ExpansionPack", "VerifiedEspPath")
             IniWrite(installedHash, DataFile, "ExpansionPack", "VerifiedEspSHA256")
-            checksum := ExpansionPackEspChecksum(installedEsp)
             if job.HasOwnProp("OfficialPack") && checksum = job.OfficialPack.Checksum
             {
                 try RememberExpansionPackVersion(checksum, job.OfficialPack.Version, job.OfficialPack.Attachment)
@@ -260,7 +262,7 @@ CheckPatchWorker()
     catch Error as err
     {
         state := "error"
-        message := PatchErrorDetails("Save completed import", "Launcher settings", err)
+        message := "Expansion files may already be installed. " PatchErrorDetails("Save completed import", "Launcher settings", err)
         LogPatchDiagnostic(message)
     }
     finally
@@ -1105,7 +1107,21 @@ CloseExpansionAutoFailureDialog(prompt, action := "Cancel", *)
 ; First-run discovery is informational and never installs optional patches.
 ; A missing Morrowind installation cannot be fixed by downloading TES3MP:
 ; TES3NP already bundles its own client.
-CheckFirstRunMorrowind(resumeExpansion := false, *)
+ClaimPendingExpansionPackage(prompt, pending)
+{
+    if !IsObject(pending)
+        return 0
+    ; One live setup prompt owns at most one pending selection.
+    if prompt.HasOwnProp("PendingExpansionPackage")
+        return (prompt.PendingExpansionPackage == pending.Package
+            && prompt.PendingExpansionOfficialPack = pending.OfficialPack) ? 1 : -1
+    prompt.PendingExpansionPackage := pending.Package
+    prompt.PendingExpansionApproved := pending.Approved
+    prompt.PendingExpansionOfficialPack := pending.OfficialPack
+    return 1
+}
+
+CheckFirstRunMorrowind(resumeExpansion := false, pending := 0, *)
 {
     global DataFile, LauncherGui, MorrowindPromptGui
     ; "Not Now" defers the prompt until the next action that needs the game.
@@ -1114,7 +1130,7 @@ CheckFirstRunMorrowind(resumeExpansion := false, *)
     {
         IniWrite(found, DataFile, "Patch", "MorrowindFolder")
         LogLauncherEvent("SETUP | Morrowind GOTY installation located.")
-        return
+        return 0
     }
     if IsObject(MorrowindPromptGui)
     {
@@ -1124,8 +1140,9 @@ CheckFirstRunMorrowind(resumeExpansion := false, *)
         {
             if DllCall("IsWindow", "Ptr", MorrowindPromptGui.Hwnd)
             {
+                claimed := ClaimPendingExpansionPackage(MorrowindPromptGui, pending)
                 WinActivate("ahk_id " MorrowindPromptGui.Hwnd)
-                return
+                return claimed
             }
         }
         MorrowindPromptGui := 0
@@ -1147,8 +1164,10 @@ CheckFirstRunMorrowind(resumeExpansion := false, *)
     prompt.OnEvent("Close", (*) => DismissFirstRunMorrowind(prompt))
     prompt.OnEvent("Escape", (*) => DismissFirstRunMorrowind(prompt))
     GrowGoldNativePrompt(prompt, extra)
+    claimed := ClaimPendingExpansionPackage(prompt, pending)
     MorrowindPromptGui := prompt
     ShowGoldNativePrompt(prompt)
+    return claimed
 }
 
 ; Do not launch TES3MP until all three GOTY master files are present.
@@ -1170,9 +1189,11 @@ EnsureMorrowindForGameLaunch()
 
 SelectFirstRunMorrowind(prompt, *)
 {
-    global DataFile, MorrowindPromptGui
+    global DataFile, MorrowindPromptGui, ExpansionAutoImportStarting
+    if !IsObject(MorrowindPromptGui) || MorrowindPromptGui != prompt
+        return
     folder := FileSelect("D", , "Select Morrowind GOTY installation folder")
-    if folder = ""
+    if folder = "" || !IsObject(MorrowindPromptGui) || MorrowindPromptGui != prompt
         return
     folder := RTrim(folder, "\/")
     SplitPath(folder, &folderName, &parent)
@@ -1186,24 +1207,47 @@ SelectFirstRunMorrowind(prompt, *)
             return
         }
     }
-    IniWrite(folder, DataFile, "Patch", "MorrowindFolder")
-    LogLauncherEvent("SETUP | User selected a valid Morrowind GOTY installation.")
-    resumeExpansion := prompt.HasOwnProp("ResumeExpansionPack") && prompt.ResumeExpansionPack
-    pendingPackage := prompt.HasOwnProp("PendingExpansionPackage") ? prompt.PendingExpansionPackage : ""
-    pendingApproved := prompt.HasOwnProp("PendingExpansionApproved") && prompt.PendingExpansionApproved
-    MorrowindPromptGui := 0
-    CloseGoldNativePrompt(prompt)
+    priorCritical := Critical("On")
+    try
+    {
+        if !IsObject(MorrowindPromptGui) || MorrowindPromptGui != prompt
+            return
+        IniWrite(folder, DataFile, "Patch", "MorrowindFolder")
+        LogLauncherEvent("SETUP | User selected a valid Morrowind GOTY installation.")
+        resumeExpansion := prompt.HasOwnProp("ResumeExpansionPack") && prompt.ResumeExpansionPack
+        pendingPackage := prompt.HasOwnProp("PendingExpansionPackage") ? prompt.PendingExpansionPackage : ""
+        pendingApproved := prompt.HasOwnProp("PendingExpansionApproved") && prompt.PendingExpansionApproved
+        pendingOfficialPack := prompt.HasOwnProp("PendingExpansionOfficialPack") ? prompt.PendingExpansionOfficialPack : 0
+        if pendingPackage != "" && pendingApproved
+        {
+            pendingOfficialPack.ResumePending := true
+            ExpansionAutoImportStarting += 1
+        }
+        MorrowindPromptGui := 0
+    }
+    finally Critical(priorCritical)
     if pendingPackage != ""
-        SetTimer(InstallSelectedExpansionPackage.Bind(pendingPackage, pendingApproved), -50)
+    {
+        try CloseGoldNativePrompt(prompt)
+        finally SetTimer(ResumeDeferredExpansionInstall.Bind(pendingPackage, pendingApproved, pendingOfficialPack), -50)
+    }
     else if resumeExpansion
+    {
+        CloseGoldNativePrompt(prompt)
         SetTimer(ToggleExpansionPack, -50)
+    }
     else
+    {
+        CloseGoldNativePrompt(prompt)
         MsgBox("Morrowind folder saved. The Expansion Pack remains optional and disabled unless you enable it.", "TES3NP setup", "Iconi")
+    }
 }
 
 DismissFirstRunMorrowind(prompt, *)
 {
     global MorrowindPromptGui
+    if !IsObject(MorrowindPromptGui) || MorrowindPromptGui != prompt
+        return
     ; A deferred automatic ZIP belongs to the prompt until it is resumed
     ; or dismissed. Clean it up on cancellation, not during active setup.
     if prompt.HasOwnProp("PendingExpansionApproved") && prompt.PendingExpansionApproved

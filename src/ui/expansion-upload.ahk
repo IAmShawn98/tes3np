@@ -12,7 +12,7 @@ UploadExpansionFromFile(args*)
     ; This trusted auto path is validated a second time after the native
     ; sender-PID and private ZIP-path checks in expansion-mismatch.ahk.
     ; Ordinary button/event callbacks still use the unchanged file picker.
-    if args.Length = 2 && Type(args[1]) = "String" && args[2] = true
+    if args.Length = 3 && Type(args[1]) = "String" && args[2] = true
     {
         package := args[1]
         SplitPath(package, &filename, &folder)
@@ -23,7 +23,7 @@ UploadExpansionFromFile(args*)
             LogLauncherEvent("EXPANSION | Rejected invalid automatic import source.")
             return
         }
-        InstallSelectedExpansionPackage(package, true)
+        InstallSelectedExpansionPackage(package, true, args[3])
         return
     }
     ; One native Explorer-style picker handles ZIPs, extracted folders,
@@ -114,7 +114,7 @@ RecoverSelectedExpansionPack(package)
     TES3MPCheckExpansionBeforeAction(config, continuation, false, enabled, package)
 }
 
-InstallSelectedExpansionPackage(package, autoApproved := false)
+InstallSelectedExpansionPackage(package, autoApproved := false, officialPack := 0)
 {
     ; Standalone ESPs selected by the user are recovery sources, not imports.
     if !autoApproved && !DirExist(package) && ExpansionPackIsEspSelection(package)
@@ -128,7 +128,9 @@ InstallSelectedExpansionPackage(package, autoApproved := false)
         SplitPath(package, &downloadName, &downloadFolder)
         if StrLower(downloadFolder) != StrLower(A_AppData "\tes3np\expansion-downloads")
             || !RegExMatch(downloadName, "i)^tes3np-[0-9a-f]{32}\.zip$")
-            || !FileExist(package)
+            || !FileExist(package) || !IsObject(officialPack) || officialPack.Package !== package
+            || !RegExMatch(officialPack.Checksum, "i)^[0-9a-f]{8}$")
+            || !RegExMatch(officialPack.ZipSHA256, "i)^[0-9a-f]{64}$")
         {
             LogLauncherEvent("EXPANSION | Deferred ZIP validation failed.")
             return
@@ -146,8 +148,15 @@ InstallSelectedExpansionPackage(package, autoApproved := false)
     morrowind := FindMorrowindFolder(config)
     if morrowind = ""
     {
-        DeferExpansionInstallForMissingMorrowind(package, autoApproved)
-        return
+        deferred := DeferExpansionInstallForMissingMorrowind(package, autoApproved, officialPack)
+        if deferred = -1
+            return false
+        if deferred
+            return true
+        ; Setup may have discovered a valid installation since the first check.
+        morrowind := FindMorrowindFolder(config)
+        if morrowind = ""
+            return false
     }
     if !autoApproved && MsgBox("Install the selected NP Expansion Pack into this Morrowind installation?"
         . Chr(10) Chr(10) "Existing files will be backed up before being replaced. "
@@ -156,34 +165,47 @@ InstallSelectedExpansionPackage(package, autoApproved := false)
         return
     config := PrepareExpansionOpenMWConfiguration(config, morrowind)
     if config = ""
-    {
-        if autoApproved
-            try FileDelete(package)
-        return
-    }
+        return false
     ShowLauncherWindow(true)
     if autoApproved
     {
-        if !StartExpansionImportWorker(package, morrowind, config, package)
-            try FileDelete(package)
+        return StartExpansionImportWorker(package, morrowind, config, package, officialPack)
     }
     else
         StartExpansionImportWorker(package, morrowind, config)
 }
 
-DeferExpansionInstallForMissingMorrowind(package, autoApproved)
+DeferExpansionInstallForMissingMorrowind(package, autoApproved, officialPack)
 {
-    global MorrowindPromptGui
     LogLauncherEvent("EXPANSION | Missing Morrowind after ZIP download; opening setup prompt.")
-    CheckFirstRunMorrowind()
-    if IsObject(MorrowindPromptGui)
+    return CheckFirstRunMorrowind(false, {Package: package, Approved: autoApproved, OfficialPack: officialPack})
+}
+
+ResumeDeferredExpansionInstall(package, autoApproved, officialPack)
+{
+    global ExpansionAutoImportStarting, PatchJob
+    transferred := false
+    try transferred := InstallSelectedExpansionPackage(package, autoApproved, officialPack)
+    finally
     {
-        MorrowindPromptGui.PendingExpansionPackage := package
-        MorrowindPromptGui.PendingExpansionApproved := autoApproved
+        if autoApproved
+        {
+            workerOwnsZip := IsObject(PatchJob) && PatchJob.HasOwnProp("AutoDownloadedZip")
+                && PatchJob.AutoDownloadedZip = package
+            if !transferred && !workerOwnsZip
+            {
+                SplitPath(package, &name, &folder)
+                if StrLower(folder) = StrLower(A_AppData "\tes3np\expansion-downloads")
+                    && RegExMatch(name, "i)^tes3np-[0-9a-f]{32}\.zip$")
+                    try FileDelete(package)
+            }
+            officialPack.ResumePending := false
+            ExpansionAutoImportStarting -= 1
+        }
     }
 }
 
-StartExpansionImportWorker(package, morrowind, config, autoDownloadedZip := "")
+StartExpansionImportWorker(package, morrowind, config, autoDownloadedZip := "", officialPack := 0)
 {
     global AppDataDirectory, LauncherGui, PatchJob, PatchFrame, InterfaceLoadingText, Client
     if Client.Enabled || PatchInProgress()
@@ -209,6 +231,8 @@ StartExpansionImportWorker(package, morrowind, config, autoDownloadedZip := "")
         DirCreate(jobFolder)
         command := '"' powershell '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' helper '"'
             . ' -Package "' package '" -MorrowindFolder "' morrowind '" -ConfigFile "' config '" -JobFolder "' jobFolder '"'
+        if autoDownloadedZip != ""
+            command .= ' -ExpectedZipSHA256 ' officialPack.ZipSHA256 ' -ExpectedEspCRC32 ' officialPack.Checksum
         InterfaceLoadingText := "Waiting for Jiub..."
         PatchFrame := CaptureInterfaceFrame(LauncherGui, true)
         LauncherGui.Opt("+Disabled")
@@ -219,6 +243,8 @@ StartExpansionImportWorker(package, morrowind, config, autoDownloadedZip := "")
         PatchJob := {PID: pid, Handle: handle, Folder: jobFolder,
             MorrowindFolder: morrowind, ConfigFile: config,
             AutoDownloadedZip: autoDownloadedZip}
+        if autoDownloadedZip != ""
+            PatchJob.OfficialPack := officialPack
         SetTimer(CheckPatchWorker, 50)
     }
     catch Error as err

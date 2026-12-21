@@ -1167,7 +1167,7 @@ expect(
     and in_order(
         expansion_upload,
         "PrepareExpansionOpenMWConfiguration(config, morrowind)",
-        "StartExpansionImportWorker(package, morrowind, config, package)",
+        "StartExpansionImportWorker(package, morrowind, config, package, officialPack)",
     )
     and 'CloseExpansionInstallPrompt.Bind(prompt, "Download")' in patcher
     and 'CloseExpansionInstallPrompt.Bind(prompt, "Cancel")' in patcher
@@ -1230,7 +1230,7 @@ expect(
     and 'TES3MPExpansionAutoDownloadReady(lParam)' in mismatch
     and 'WinGetPID("ahk_id " wParam) = EmbeddedChatPid' in mismatch
     and 'SetTimer((*) => TES3MPExpansionBeginAutoImport(dialog, slot, package, attempt, officialPack), -80)' in mismatch
-    and 'UploadExpansionFromFile(package, true)' in mismatch,
+    and 'UploadExpansionFromFile(package, true, officialPack)' in mismatch,
 )
 expect(
     "Failed or cancelled auto ZIP never installs and preserves manual rollback repair",
@@ -1241,7 +1241,7 @@ expect(
     and 'TES3MPExpansionRevealRepair("Automatic download unavailable. Choose Browse for Pack.")' in mismatch
     and 'Browse for Pack' in mismatch
     and 'if !autoApproved && MsgBox(' in expansion_upload
-    and 'StartExpansionImportWorker(package, morrowind, config, package)' in expansion_upload
+    and 'StartExpansionImportWorker(package, morrowind, config, package, officialPack)' in expansion_upload
     and 'AutoDownloadedZip: autoDownloadedZip' in expansion_upload
     and 'if state = "error" && autoImport' in patcher
     and 'ShowExpansionAutoFailureDialog(message, "Install")' in patcher
@@ -1275,16 +1275,16 @@ expect(
     and 'PatchJob.AutoDownloadedZip = package' in auto_import_callback
     and '|| PatchInProgress()' not in auto_import_callback
     and 'if !PatchInProgress()' not in auto_import_callback
-    and 'UploadExpansionFromFile(package, true)' in auto_import_callback
+    and 'UploadExpansionFromFile(package, true, officialPack)' in auto_import_callback
     and 'InstallSelectedExpansionPackage(' not in auto_import_callback,
 )
 expect(
     "Automatic ZIP passes through the existing upload entrypoint without an illicit global function declaration",
     'UploadExpansionFromFile(args*)' in expansion_upload
-    and 'if args.Length = 2 && Type(args[1]) = "String" && args[2] = true' in expansion_upload
+    and 'if args.Length = 3 && Type(args[1]) = "String" && args[2] = true' in expansion_upload
     and 'StrLower(A_AppData "\\tes3np\\expansion-downloads")' in expansion_upload
-    and 'InstallSelectedExpansionPackage(package, true)' in expansion_upload
-    and 'UploadExpansionFromFile(package, true)' in auto_import_callback
+    and 'InstallSelectedExpansionPackage(package, true, args[3])' in expansion_upload
+    and 'UploadExpansionFromFile(package, true, officialPack)' in auto_import_callback
     and 'InstallSelectedExpansionPackage(' not in auto_import_callback
     and 'global InstallSelectedExpansionPackage' not in mismatch,
 )
@@ -1349,7 +1349,7 @@ expect(
     and 'TES3MPExpansionRevealRepair("Automatic download failed.' in mismatch
     and 'TES3MPExpansionUpdateNativeProgress(label, code)' in mismatch
     and 'TES3MPExpansionEndNativeProgress()\n        ExpansionAutoInstallLocked := false\n        ExpansionMismatchFileButton := 0' in mismatch
-    and 'UploadExpansionFromFile(package, true)' in mismatch,
+    and 'UploadExpansionFromFile(package, true, officialPack)' in mismatch,
 )
 auto_download_ready = section_between(
     mismatch,
@@ -1387,7 +1387,7 @@ expect(
         'TES3MPExpansionRemoveDownloadCancel()',
     )
     and 'TES3MPExpansionEndNativeProgress()\n        ExpansionAutoInstallLocked := false' in auto_download_close
-    and 'UploadExpansionFromFile(package, true)' in mismatch,
+    and 'UploadExpansionFromFile(package, true, officialPack)' in mismatch,
 )
 expect(
     "Expansion transfer binds progress and completion to one attempt and retains uncertain ownership",
@@ -1398,7 +1398,7 @@ expect(
     and 'await previous;' in source
     and 'expansionRequestedAttempt!=attempt || closingChat' in source
     and 'TES3MPExpansionDecodeProgress(wParam, ExpansionTransferAttempt)' in mismatch
-    and 'TES3MPExpansionParseCompletion(payload, slot, attempt, approval.Checksum)' in auto_download_ready
+    and 'TES3MPExpansionParseCompletion(payload, slot, attempt, approval.Checksum, approval.Attachment)' in auto_download_ready
     and 'ExpansionTransferAttempt != attempt' in auto_import_callback
     and 'ExpansionAutoInstallLocked && (!acceptedAttempt || acceptedAttempt != ExpansionTransferAttempt)' in auto_download_close
     and 'ExpansionAutoDownloadActive || ExpansionAutoInstallLocked || ExpansionAutoImportStarting' in settings_ui
@@ -2645,12 +2645,38 @@ expect(
     and "border-bottom:1px solid #70532c !important;" not in source,
 )
 expect(
+    "Approved automatic ZIP stays bound to attachment and downloaded bytes through staged ESP and commit validation",
+    'zipHasher.AppendData(buffer,0,count)' in source
+    and 'zipHasher.GetHashAndReset()' in source
+    and 'details[6] !== expectedAttachment' in mismatch
+    and 'ZipSHA256: completion.ZipSHA256' in auto_download_ready
+    and 'PendingExpansionOfficialPack := pending.OfficialPack' in patcher
+    and 'pendingOfficialPack.ResumePending := true' in patcher
+    and 'officialPack.ResumePending := false' in expansion_upload
+    and 'ExpansionAutoImportStarting += 1' in patcher
+    and 'ExpansionAutoImportStarting -= 1' in expansion_upload
+    and 'if !deferred && !resumePending' in mismatch
+    and 'PatchJob.OfficialPack := officialPack' in expansion_upload
+    and " -ExpectedZipSHA256 " in expansion_upload
+    and " -ExpectedEspCRC32 " in expansion_upload
+    and in_order(expansion_worker, '$hasher.ComputeHash($archiveStream)', '$archiveStream.Position = 0', '[IO.Compression.ZipArchive]::new($archiveStream')
+    and in_order(expansion_worker, '[ExpansionImportCrc32]::Compute($espStream)', '$approvedEspHash = [BitConverter]', '$hash -ne $approvedEspHash')
+    and in_order(section_between(expansion_worker, "$script:ImportActivity = 'verifying installed files'", "    # Once the verified install is committed"), "$script:ImportActivity = 'verifying installed files'", 'AssertExpectedTarget $ConfigFile $expectedConfigHash', '$record.Completed = $true')
+    and 'try {\n                AssertGameClosed\n                if ($item.Existed)' in expansion_worker
+    and 'reject-substituted-zip' in expansion_fixture
+    and 'reject-staged-esp-crc' in expansion_fixture
+    and 'reject-unchanged-config-edit' in expansion_fixture
+    and 'blocked-rollback-history' in expansion_fixture
+    and 'wrong attachment denied' in diagnostic_fixture
+    and 'invalid ZIP hash denied' in diagnostic_fixture,
+)
+expect(
     "Approved ZIP survives only while missing-Morrowind setup owns it",
-    'DeferExpansionInstallForMissingMorrowind(package, autoApproved)' in expansion_upload
-    and 'PendingExpansionPackage := package' in expansion_upload
-    and 'SetTimer(InstallSelectedExpansionPackage.Bind(pendingPackage, pendingApproved), -50)' in patcher
+    'DeferExpansionInstallForMissingMorrowind(package, autoApproved, officialPack)' in expansion_upload
+    and 'PendingExpansionPackage := pending.Package' in patcher
+    and 'SetTimer(ResumeDeferredExpansionInstall.Bind(pendingPackage, pendingApproved, pendingOfficialPack), -50)' in patcher
     and 'MorrowindPromptGui.PendingExpansionPackage = package' in mismatch
-    and 'if !deferred' in mismatch
+    and 'if !deferred && !resumePending' in mismatch
     and 'if prompt.HasOwnProp("PendingExpansionApproved")' in patcher,
 )
 expect(
@@ -2671,7 +2697,7 @@ expect(
 expect(
     "Missing GOTY prompts recur after Not Now and are guarded against duplicates",
     "global MorrowindPromptGui := 0" in patcher
-    and "CheckFirstRunMorrowind(resumeExpansion := false, *)" in patcher
+    and "CheckFirstRunMorrowind(resumeExpansion := false, pending := 0, *)" in patcher
     and "EnsureMorrowindForGameLaunch()" in patcher
     and "MorrowindPromptGui := prompt" in patcher
     and 'IniWrite("1", DataFile, "Install", "MorrowindPromptDismissed")' not in section_between(

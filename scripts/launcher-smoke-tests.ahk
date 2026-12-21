@@ -494,6 +494,19 @@ CheckExpansionRecoveryLaunchGate()
         ExpansionAutoImportStarting := true
         importStartBlocksReset := !CanResetLauncherAppData(false)
         ExpansionAutoImportStarting := false
+        ; Pure prompt ownership test: no actual picker, window or user ZIP.
+        approval := {Package: "fixture.zip", Checksum: "ABCDEF01", ZipSHA256: "fixture-only",
+            Version: "v1.2", Attachment: "/attachments/fixture.zip"}
+        pending := {Package: approval.Package, Approved: true, OfficialPack: approval}
+        fixturePrompt := {}
+        if ClaimPendingExpansionPackage(fixturePrompt, pending) != 1
+            || fixturePrompt.PendingExpansionOfficialPack != approval
+            || !fixturePrompt.PendingExpansionApproved
+            || ClaimPendingExpansionPackage(fixturePrompt, pending) != 1
+            || ClaimPendingExpansionPackage(fixturePrompt, {Package: "other.zip", Approved: true, OfficialPack: {}}) != -1
+            || fixturePrompt.PendingExpansionPackage != approval.Package
+            || fixturePrompt.PendingExpansionOfficialPack != approval
+            return false
         return transferBlocksReset && handoffBlocksReset && importStartBlocksReset
             && activeBlocksUse && pendingBlocksUse && toggleBlocksUse
             && CanUseNPLauncher(false) && CanResetLauncherAppData(false)

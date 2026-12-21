@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Microsoft.Web.WebView2.WinForms;
 using static GameChatNative;
 
@@ -154,6 +155,7 @@ internal sealed partial class GameChatWindow
             if (space<512L*1024*1024 ||
                 (declared.HasValue && declared.Value>space-512L*1024*1024))
                 throw new IOException("Insufficient disk space for Expansion Pack download.");
+            using var zipHasher=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             await using (var input=await response.Content.ReadAsStreamAsync(cancellation.Token))
             await using (var output=new FileStream(partial,FileMode.CreateNew,FileAccess.Write,
                 FileShare.None,131072,useAsync:true))
@@ -169,6 +171,7 @@ internal sealed partial class GameChatWindow
                     if (received>maxZipBytes || received>space-512L*1024*1024)
                         throw new IOException("Expansion Pack download exceeded available space.");
                     await output.WriteAsync(buffer.AsMemory(0,count),cancellation.Token);
+                    zipHasher.AppendData(buffer,0,count);
                     int percent=declared.HasValue
                         ? (int)Math.Clamp(received*100/declared.Value,1,99) : 0;
                     long now=Environment.TickCount64;
@@ -191,6 +194,7 @@ internal sealed partial class GameChatWindow
                     prefix[1]!=0x4B || prefix[2]!=0x03 || prefix[3]!=0x04)
                     throw new InvalidDataException("Downloaded file is not a ZIP archive.");
             }
+            string zipSha256=Convert.ToHexString(zipHasher.GetHashAndReset());
             string checksum = ExpansionZipChecksum.ReadDownloaded(partial);
             if (checksum.Length == 0 || (expectedChecksum.Length != 0 && checksum != expectedChecksum))
                 throw new InvalidDataException("The downloaded Expansion Pack plugin differs from the selected ZIP.");
@@ -199,7 +203,7 @@ internal sealed partial class GameChatWindow
             partial=null;
             cancellation.Token.ThrowIfCancellationRequested();
             string payload=slot.ToInt64().ToString(
-                System.Globalization.CultureInfo.InvariantCulture)+"|"+attempt.ToString(System.Globalization.CultureInfo.InvariantCulture)+"|"+completed+"|"+checksum;
+                System.Globalization.CultureInfo.InvariantCulture)+"|"+attempt.ToString(System.Globalization.CultureInfo.InvariantCulture)+"|"+completed+"|"+checksum+"|"+zipSha256+"|"+new Uri(url).AbsolutePath;
             IntPtr utf16=IntPtr.Zero;
             try
             {
