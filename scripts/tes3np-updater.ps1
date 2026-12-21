@@ -7,10 +7,12 @@
     [switch]$ManagedStage,
     [switch]$RecoverOnly,
     [switch]$TestMode,
-    [ValidateSet('', 'after-backup', 'after-install')][string]$FailAt = ''
+    [switch]$LocalBuild,
+    [ValidateSet('', 'after-backup', 'after-install', 'after-first-file', 'after-install-interrupt')][string]$FailAt = ''
 )
 $ErrorActionPreference='Stop'
 $LogFile=Join-Path $env:APPDATA 'tes3np\launcher.log'
+if ($LocalBuild -and $StateFile) { $LogFile = $StateFile + '.log' }
 $ProgressForm=$null;$ProgressStatus=$null;$ProgressBar=$null
 $ProgressThemeCollection=$null;$ProgressThemeMemory=[IntPtr]::Zero;$ProgressThemeTitleFont=$null
 $ProgressThemeBodyFont=$null;$ProgressThemeStatusFont=$null
@@ -77,7 +79,7 @@ function New-ProgressThemeFont([float]$Size, $RequestedStyle) {
 }
 
 function Show-ProgressWindow {
-    if ($TestMode) { return }
+    if ($TestMode -or $LocalBuild) { return }
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
 
@@ -142,7 +144,7 @@ function Show-ProgressWindow {
 }
 
 function Update-Progress([string]$Text, [int]$Percent) {
-    if ($TestMode -or -not $ProgressForm) { return }
+    if ($TestMode -or $LocalBuild -or -not $ProgressForm) { return }
     $ProgressStatus.Text = $Text
     $ProgressBar.Value = [Math]::Max(0, [Math]::Min(100, $Percent))
     [Windows.Forms.Application]::DoEvents()
@@ -184,6 +186,7 @@ function Assert-SafePaths {
     if ((Get-Item -LiteralPath $InstallDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
         throw 'The installation directory is a linked folder.'
     }
+    Assert-PlainPath $install
     if ($RecoverOnly) { return }
 
     $stage = [IO.Path]::GetFullPath($StageDir).TrimEnd($separator, [IO.Path]::AltDirectorySeparatorChar)
@@ -191,10 +194,12 @@ function Assert-SafePaths {
     if (-not (Test-Path -LiteralPath $StageDir -PathType Container)) { throw 'Staged update directory does not exist.' }
     if (!$StateFile) { throw 'Update state file was not supplied.' }
     if ($install -eq $stage -or
-        $stage.StartsWith($install + $separator, [StringComparison]::OrdinalIgnoreCase) -or
+        ($stage.StartsWith($install + $separator, [StringComparison]::OrdinalIgnoreCase) -and
+         !($LocalBuild -and $stage -ieq (Join-Path $install 'dist\local-build'))) -or
         $install.StartsWith($stage + $separator, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Staging and installation directories must not contain one another.'
     }
+    Assert-PlainPath $stage
     Write-UpdaterLog 'Safe path validation passed.'
 }
 function Get-PayloadRoot{
@@ -286,6 +291,128 @@ function Copy-DirectoryContents([string]$Source, [string]$Destination, [string]$
         }
     }
 }
+
+# Check physical ancestry before inspecting or modifying transaction paths.
+function Assert-PlainPath([string]$Path) {
+    $full = [IO.Path]::GetFullPath($Path)
+    $root = [IO.Path]::GetPathRoot($full)
+    $current = $root
+    foreach ($part in ($full.Substring($root.Length) -split '[\\/]')) {
+        if (!$part) { continue }
+        $current = Join-Path $current $part
+        $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+        if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Transaction path contains a linked component.'
+        }
+        if ($item -and !$item.PSIsContainer -and $current -ine $full) {
+            throw 'Transaction path has a file in its directory ancestry.'
+        }
+    }
+}
+function Resolve-TransactionFile([string]$Root, [string]$Relative) {
+    if (!$Relative -or [IO.Path]::IsPathRooted($Relative) -or
+        $Relative -match '[:*?"<>|]' -or
+        @($Relative -split '[\\/]' | Where-Object { !$_ -or $_ -match '^\.{1,2}$|[. ]$|^(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)' }).Count) {
+        throw 'Invalid path in the update rollback journal.'
+    }
+    $path = [IO.Path]::GetFullPath((Join-Path $Root $Relative))
+    Assert-PlainPath $path
+    if (Test-Path -LiteralPath $path -PathType Container) {
+        throw 'Transaction file conflicts with a directory.'
+    }
+    return $path
+}
+function Get-TransactionHash([string]$Path) {
+    Assert-PlainPath $Path
+    if (Test-Path -LiteralPath $Path -PathType Container) { throw 'Expected a transaction file.' }
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+}
+function Copy-TransactionBytes([string]$Source, [string]$Target, [string]$Hash) {
+    if ((Get-TransactionHash $Source) -cne $Hash) { throw 'Transaction source bytes changed.' }
+    [IO.Directory]::CreateDirectory((Split-Path -Parent $Target)) | Out-Null
+    [IO.File]::Copy($Source, $Target, $false)
+    $stream = [IO.File]::Open($Target, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $stream.Flush($true) } finally { $stream.Dispose() }
+    if ((Get-TransactionHash $Target) -cne $Hash) { throw 'Transaction copy failed byte verification.' }
+}
+function Write-DurableJournal([string]$Path, [string]$Text) {
+    $stream = [IO.FileStream]::new(($Path + '.tmp'), [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($Text)
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush($true)
+    } finally { $stream.Dispose() }
+    [IO.File]::Move(($Path + '.tmp'), $Path)
+}
+function Set-TransactionFile([string]$Source, [string]$Target, [string]$Expected, [string]$Desired) {
+    # Stage complete bytes on the destination volume, never truncate a live file.
+    $replacement = Join-Path $transaction 'replacement.tmp'
+    Assert-PlainPath $replacement
+    if (Test-Path -LiteralPath $replacement -PathType Leaf) { [IO.File]::Delete($replacement) }
+    Copy-TransactionBytes $Source $replacement $Desired
+    if ((Get-TransactionHash $Target) -cne $Expected) { throw 'Installed bytes changed during transaction.' }
+    [IO.Directory]::CreateDirectory((Split-Path -Parent $Target)) | Out-Null
+    Assert-PlainPath $Target
+    if ($Expected) {
+        [IO.File]::Replace($replacement, $Target, [NullString]::Value)
+    } else {
+        [IO.File]::Move($replacement, $Target)
+    }
+}
+function New-InstallPlan([string]$Payload, [string]$Destination, [string]$Backup) {
+    $plan = New-Object 'System.Collections.Generic.List[object]'
+    $next = Join-Path $transaction 'next'
+    $files = Get-ChildItem -LiteralPath $Payload -Recurse -File -Force |
+        Sort-Object { $_.FullName -ieq (Join-Path $Payload 'tes3np.exe') }, FullName
+    foreach ($file in $files) {
+        $relative = $file.FullName.Substring($Payload.Length).TrimStart([char[]]@('\','/'))
+        if ($LocalBuild -and $relative -ine 'tes3np.exe' -and
+            $relative -notmatch '^(client|runtime|licenses|chat-host)[\\/]') { continue }
+        $target = Resolve-TransactionFile $Destination $relative
+        $old = Get-TransactionHash $target
+        if (!$LocalBuild -and $old -and $relative -in @('chat-host\chat.ini','chat-host\chat.css')) { continue }
+        $new = Get-TransactionHash $file.FullName
+        if ($old -ceq $new) { continue }
+        if ($old) { Copy-TransactionBytes $target (Resolve-TransactionFile $Backup $relative) $old }
+        Copy-TransactionBytes $file.FullName (Resolve-TransactionFile $next $relative) $new
+        $plan.Add([pscustomobject]@{ path=$relative; before=$old; after=$new })
+    }
+    return $plan.ToArray()
+}
+function Restore-ExactRollback([string]$Backup, [string]$Destination, [string]$Content) {
+    $plan = ConvertFrom-Json -InputObject $Content
+    if ($null -eq $plan -or $plan.version -ne 2 -or $null -eq $plan.files) { throw 'Invalid exact rollback journal.' }
+    $seen = @{}
+    # Validate the entire journal and backup before the first mutation.
+    foreach ($row in $plan.files) {
+        if ($row.path -isnot [string] -or $row.before -isnot [string] -or $row.after -isnot [string] -or
+            $row.before -notmatch '^(?:[0-9A-F]{64})?$' -or $row.after -notmatch '^[0-9A-F]{64}$' -or
+            $row.before -ceq $row.after) { throw 'Invalid exact rollback entry.' }
+        $target = Resolve-TransactionFile $Destination $row.path
+        if ($seen.ContainsKey($target)) { throw 'Duplicate rollback path.' }
+        $seen[$target] = $true
+        if ($row.before -and (Get-TransactionHash (Resolve-TransactionFile $Backup $row.path)) -cne $row.before) {
+            throw 'Rollback backup bytes are missing or changed.'
+        }
+    }
+    $conflict = $false
+    foreach ($row in $plan.files) {
+        $target = Resolve-TransactionFile $Destination $row.path
+        $current = Get-TransactionHash $target
+        if ($current -ceq $row.before) { continue } # already restored / never modified
+        if ($current -cne $row.after) { $conflict = $true; continue }
+        if ($row.before) {
+            Set-TransactionFile (Resolve-TransactionFile $Backup $row.path) $target $row.after $row.before
+        } else {
+            if ((Get-TransactionHash $target) -cne $row.after) { $conflict = $true; continue }
+            [IO.File]::Delete($target)
+        }
+    }
+    if ($conflict) { throw 'Rollback retained concurrently modified files; recovery remains pending.' }
+    Write-UpdaterLog 'Exact rollback restored only transaction-owned bytes.'
+}
+
 function Stop-LaunchedProcessForRollback($Process) {
     if (!$Process -or $Process.HasExited) { return }
     Write-UpdaterLog("Stopping updated launcher PID $($Process.Id) before rollback.")
@@ -304,6 +431,11 @@ function Restore-Rollback([string]$Backup, [string]$Destination, [string]$Journa
             throw 'Update recovery contains a linked path.'
         }
     }
+    $raw = [IO.File]::ReadAllText($Journal)
+    if ($raw.StartsWith("TES3NP-ROLLBACK-V2`n")) {
+        Restore-ExactRollback $Backup $Destination $raw.Substring("TES3NP-ROLLBACK-V2`n".Length)
+        return
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $Backup 'tes3np.exe') -PathType Leaf)) {
         throw 'The previous launcher backup is missing.'
     }
@@ -314,6 +446,22 @@ function Restore-Rollback([string]$Backup, [string]$Destination, [string]$Journa
             throw 'Invalid path in the update rollback journal.'
         }
     }
+    foreach ($relative in $newFiles) { $null = Resolve-TransactionFile $Destination $relative }
+    $directories = New-Object 'System.Collections.Generic.Stack[string]'
+    $directories.Push($Backup)
+    while ($directories.Count) {
+        foreach ($entry in (Get-ChildItem -LiteralPath ($directories.Pop()) -Force)) {
+            Assert-PlainPath $entry.FullName
+            $relative = $entry.FullName.Substring($Backup.Length + 1)
+            if ($entry.PSIsContainer) {
+                $targetDirectory = Join-Path $Destination $relative
+                Assert-PlainPath $targetDirectory
+                if (Test-Path -LiteralPath $targetDirectory -PathType Leaf) { throw 'Legacy backup directory conflicts with a file.' }
+                $directories.Push($entry.FullName)
+            } else { $null = Resolve-TransactionFile $Destination $relative }
+        }
+    }
+    # Legacy journals have no after hashes; retain their historical recovery behavior.
     foreach ($relative in $newFiles) {
         $installed = Join-Path $Destination $relative
         if (Test-Path -LiteralPath $installed -PathType Leaf) {
@@ -339,6 +487,7 @@ $installStarted = $false
 $payload = $null
 Write-UpdaterLog("START | Transactional updater started for v$Version. ParentPid=$ParentPid")
 try {
+    if ($FailAt -and !$TestMode) { throw 'Fault injection requires test mode.' }
     Show-ProgressWindow
     Update-Progress 'Preparing update...' 5
     Assert-SafePaths
@@ -388,11 +537,16 @@ try {
     }
 
     Wait-Parent
+    Assert-PlainPath $journal
+    if ((Test-Path -LiteralPath $journal) -and !(Test-Path -LiteralPath $journal -PathType Leaf)) {
+        throw 'Pending recovery marker is not a file.'
+    }
     $ownsRecoveryDirectory = $true
     if (Test-Path -LiteralPath $journal -PathType Leaf) {
         Restore-Rollback $rollback $InstallDir $journal
         Remove-Item -LiteralPath $journal -Force
     }
+    Assert-PlainPath $rollback
     if (Test-Path -LiteralPath $rollback -PathType Container) {
         Remove-Item -LiteralPath $rollback -Recurse -Force
     }
@@ -401,7 +555,7 @@ try {
     }
 
     if ($RecoverOnly) {
-        if (!$TestMode) {
+        if (!$TestMode -and !$LocalBuild) {
             $restoredLauncher = Join-Path $InstallDir 'tes3np.exe'
             Start-Process -FilePath $restoredLauncher -WorkingDirectory $InstallDir
         }
@@ -417,27 +571,32 @@ try {
 
     Update-Progress 'Backing up your current version...' 25
     Set-State 'BACKING_UP'
-    Copy-DirectoryContents $InstallDir $rollback
     $backupCompleted = $true
+    $plan = @(New-InstallPlan $payload $InstallDir $rollback)
     Set-State 'BACKED_UP'
-    Write-UpdaterLog 'Current installation backup completed.'
+    Write-UpdaterLog 'Transaction-owned backup completed.'
     if ($FailAt -eq 'after-backup') { throw 'Injected failure after backup.' }
 
     Update-Progress 'Installing the update...' 55
     Set-State 'INSTALLING'
-    $newFiles = foreach ($file in (Get-ChildItem -LiteralPath $payload -Recurse -File -Force)) {
-        $relative = $file.FullName.Substring($payload.Length).TrimStart([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
-        if (-not (Test-Path -LiteralPath (Join-Path $rollback $relative))) { $relative }
-    }
-    [IO.File]::WriteAllLines($journal + '.tmp', [string[]]@($newFiles | Where-Object { $_ }))
-    [IO.File]::Move($journal + '.tmp', $journal)
+    $record = @{ version=2; files=$plan } | ConvertTo-Json -Depth 4 -Compress
+    Write-DurableJournal $journal ("TES3NP-ROLLBACK-V2`n" + $record)
     $installStarted = $true
-    Copy-DirectoryContents $payload $InstallDir (Join-Path $payload 'chat-host')
+    foreach ($row in $plan) {
+        Set-TransactionFile (Resolve-TransactionFile (Join-Path $transaction 'next') $row.path) (Resolve-TransactionFile $InstallDir $row.path) $row.before $row.after
+        if ($FailAt -eq 'after-first-file') { throw 'Injected failure after first installed file.' }
+    }
+    foreach ($row in $plan) {
+        if ((Get-TransactionHash (Resolve-TransactionFile $InstallDir $row.path)) -cne $row.after) {
+            throw 'Installed transaction bytes changed before commit.'
+        }
+    }
+    if ($FailAt -eq 'after-install-interrupt') { exit 88 }
     Set-State 'AWAITING_CONFIRMATION'
     Write-UpdaterLog 'New files installed; awaiting launcher confirmation.'
     if ($FailAt -eq 'after-install') { throw 'Injected failure after install.' }
 
-    if ($TestMode) {
+    if ($TestMode -or $LocalBuild) {
         Remove-Item -LiteralPath $journal -Force
         Set-State 'LAUNCHED'
         Write-UpdaterLog 'Test mode complete.'
@@ -474,7 +633,7 @@ try {
 } catch {
     Write-UpdaterLog("ERROR | $($_.Exception.Message)")
     if (!$mayWriteState) {
-        if ($RecoverOnly -and !$TestMode -and $ownsInstall) {
+        if ($RecoverOnly -and !$TestMode -and !$LocalBuild -and $ownsInstall) {
             [Windows.Forms.MessageBox]::Show(
                 'TES3NP could not restore the previous version. Review launcher.log for details.',
                 'tes3np Recovery') | Out-Null
@@ -494,7 +653,7 @@ try {
             Write-UpdaterLog 'Rollback completed.'
             Update-Progress 'Previous version restored. Restarting tes3np...' 95
             $oldExe = Join-Path $InstallDir 'tes3np.exe'
-            if (-not $TestMode -and (Test-Path -LiteralPath $oldExe -PathType Leaf)) {
+            if (-not $TestMode -and -not $LocalBuild -and (Test-Path -LiteralPath $oldExe -PathType Leaf)) {
                 Start-Process -FilePath $oldExe -WorkingDirectory $InstallDir
                 Start-Sleep -Milliseconds 700
             }

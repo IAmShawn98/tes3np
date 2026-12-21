@@ -141,6 +141,70 @@ try {
     }
     Write-Host 'PASS: failure after installation restores the launcher and previous user guide.'
     $f = New-Fixture
+    $code = Invoke-UpdaterExpectedFailure $f 'after-first-file'
+    if ($code -eq 0 -or (Get-Content $f[2] -Raw) -notmatch 'State=ROLLED_BACK' -or
+        (Get-Content (Join-Path $f[0] 'tes3np.exe') -Raw).Trim() -ne 'OLD' -or
+        (Get-Content (Join-Path $f[0] 'chat-host/assets/DiscordInt.png') -Raw).Trim() -ne 'OLD LOGO') {
+        throw 'Partial file transaction did not restore its original bytes.'
+    }
+    Write-Host 'PASS: partial file publication rolls back.'
+
+    # Force an interrupted journal, then edit both unrelated files and one
+    # transaction-owned file. Recovery must not overwrite either edit.
+    $f = New-Fixture
+    $code = Invoke-UpdaterExpectedFailure $f 'after-install-interrupt'
+    $pending = Join-Path ($f[0] + '.tes3np-recovery') 'pending.txt'
+    if ($code -ne 88 -or !(Test-Path -LiteralPath $pending)) { throw 'Interrupted exact journal not retained.' }
+    Set-Content -LiteralPath (Join-Path $f[0] 'user-note.txt') 'CHANGED UNRELATED'
+    Set-Content -LiteralPath (Join-Path $f[0] 'chat-host/chat.css') 'CHANGED PRESERVED CSS'
+    Set-Content -LiteralPath (Join-Path $f[0] 'owned.txt') 'CHANGED OWNED'
+    Set-Content -LiteralPath (Join-Path $f[0] 'new-only.txt') 'CHANGED NEW'
+    Remove-Item -LiteralPath $f[1] -Recurse
+    $oldPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $pwsh -NoProfile -NonInteractive -File $updater -InstallDir $f[0] -Version '9.9.9-alpha' -RecoverOnly -TestMode *> $null
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $oldPreference }
+    if ($code -eq 0 -or !(Test-Path -LiteralPath $pending) -or
+        (Get-Content (Join-Path $f[0] 'user-note.txt') -Raw).Trim() -ne 'CHANGED UNRELATED' -or
+        (Get-Content (Join-Path $f[0] 'chat-host/chat.css') -Raw).Trim() -ne 'CHANGED PRESERVED CSS' -or
+        (Get-Content (Join-Path $f[0] 'owned.txt') -Raw).Trim() -ne 'CHANGED OWNED' -or
+        (Get-Content (Join-Path $f[0] 'new-only.txt') -Raw).Trim() -ne 'CHANGED NEW' -or
+        (Get-Content (Join-Path $f[0] 'tes3np.exe') -Raw).Trim() -ne 'OLD') {
+        throw 'Exact rollback lost a concurrent modification, failed to restore safe files, or discarded its conflict journal.'
+    }
+    # Resolve both conflicts to the recorded pre-install state, then retry.
+    Set-Content -LiteralPath (Join-Path $f[0] 'owned.txt') 'OLD OWNED'
+    Remove-Item -LiteralPath (Join-Path $f[0] 'new-only.txt')
+    & $updater -InstallDir $f[0] -Version '9.9.9-alpha' -RecoverOnly -TestMode
+    if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $pending)) { throw 'Idempotent exact recovery did not complete.' }
+    Write-Host 'PASS: interrupted exact recovery preserves concurrent changes, retains conflicts and retries without staging.'
+
+    # Local mode installs only the four dependency trees and root executable,
+    # including packaged editable configuration, but leaves source notes alone.
+    $f = New-Fixture
+    Set-Content -LiteralPath (Join-Path $f[0] 'RELEASE_NOTES.md') 'SOURCE NOTES'
+    & $updater -InstallDir $f[0] -StageDir $f[1] -StateFile $f[2] -Version 'local-build' -LocalBuild -TestMode
+    if ($LASTEXITCODE -ne 0 -or
+        (Get-Content (Join-Path $f[0] 'RELEASE_NOTES.md') -Raw).Trim() -ne 'SOURCE NOTES' -or
+        (Get-Content (Join-Path $f[0] 'chat-host/chat.css') -Raw).Trim() -ne 'TEST PAYLOAD' -or
+        (Get-Content (Join-Path $f[0] 'owned.txt') -Raw).Trim() -ne 'OLD OWNED' -or
+        (Get-Content (Join-Path $f[0] 'tes3np.exe') -Raw).Trim() -ne 'NEW') { throw 'Local install scope was incorrect.' }
+    $f = New-Fixture
+    $oldPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $pwsh -NoProfile -NonInteractive -File $updater -InstallDir $f[0] -StageDir $f[1] -StateFile $f[2] -Version 'local-build' -LocalBuild -TestMode -FailAt after-install *> $null
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $oldPreference }
+    if ($code -eq 0 -or (Get-Content $f[2] -Raw) -notmatch 'State=ROLLED_BACK' -or
+        (Get-Content (Join-Path $f[0] 'chat-host/chat.css') -Raw).Trim() -ne 'CUSTOM USER CHAT STYLE' -or
+        (Get-Content (Join-Path $f[0] 'tes3np.exe') -Raw).Trim() -ne 'OLD' -or
+        (Test-Path -LiteralPath (Join-Path $f[0] 'runtime/AutoHotkey64.exe'))) { throw 'Local installation failure left mixed dependency bytes.' }
+    $global:LASTEXITCODE = 0
+    Write-Host 'PASS: local root installation has bounded scope and rolls back dependency changes.'
+    $f = New-Fixture
     $conflict = Join-Path $f[0] 'owned.txt'
     Remove-Item -LiteralPath $conflict
     New-Item -ItemType Directory -Path $conflict | Out-Null
