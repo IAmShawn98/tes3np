@@ -484,6 +484,7 @@ try {
     # #Warn issues such as an undeclared AHK built-in can fail Ahk2Exe
     # without a useful error line in its compiler transcript.
     $launcherCheckNames = @{
+        226 = 'Expansion recovery and session lease reset gate'
         236 = 'Tracked game process dispatch and client capacity'
         240 = 'Official extension catalog and transaction'
         241 = 'Macro panel text validation'
@@ -496,7 +497,7 @@ try {
         248 = 'Crash exit classification'
         249 = 'Game recovery status and backoff'
         250 = 'Macro session command protocol'
-        251 = 'Disabled recovery session'
+        251 = 'Launch approval, session journal or disabled recovery session (see fixture output)'
         252 = 'Native macro copy alignment'
     }
     Step 'Preflighting full AutoHotkey launcher source and warning diagnostics'
