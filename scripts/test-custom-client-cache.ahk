@@ -1,6 +1,7 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Off
 ; Native, inert files only. No game process, real AppData or network.
+#Include ..\src\data\file-identity.ahk
 #Include ..\src\app\client-detection.ahk
 #Include ..\src\app\bundled-resource-cache.ahk
 
@@ -30,30 +31,6 @@ FixtureReject(action, label)
     catch
         failed := true
     FixtureAssert(failed, label)
-}
-
-; The production dependencies below have no launcher side effects in this
-; standalone fixture. GUID allocation and path resolution match the launcher.
-NewLauncherFileId()
-{
-    uuid := Buffer(16, 0)
-    if DllCall("ole32\CoCreateGuid", "Ptr", uuid, "Int") != 0
-        throw Error("Could not allocate a unique file identifier.")
-    id := ""
-    Loop 16
-        id .= Format("{:02x}", NumGet(uuid, A_Index - 1, "UChar"))
-    return id
-}
-
-GetFullPath(path)
-{
-    size := DllCall("Kernel32\GetFullPathNameW", "Str", path, "UInt", 0, "Ptr", 0, "Ptr", 0, "UInt")
-    if !size
-        throw Error("Unable to resolve the full file path.")
-    pathBuffer := Buffer(size * 2, 0)
-    if !DllCall("Kernel32\GetFullPathNameW", "Str", path, "UInt", size, "Ptr", pathBuffer, "Ptr", 0, "UInt")
-        throw Error("Unable to resolve the full file path.")
-    return StrGet(pathBuffer)
 }
 
 LogLauncherEvent(message)

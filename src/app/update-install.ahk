@@ -159,14 +159,3 @@ RecoverInterruptedLauncherUpdate()
         . '" -RecoverOnly -ParentPid ' pid, A_ScriptDir, "Hide")
     ExitApp(0)
 }
-
-GetFullPath(path)
-{
-    size := DllCall("Kernel32\GetFullPathNameW", "Str", path, "UInt", 0, "Ptr", 0, "Ptr", 0, "UInt")
-    if !size
-        throw Error("Unable to resolve the full file path.")
-    pathBuffer := Buffer(size * 2, 0)
-    if !DllCall("Kernel32\GetFullPathNameW", "Str", path, "UInt", size, "Ptr", pathBuffer, "Ptr", 0, "UInt")
-        throw Error("Unable to resolve the full file path.")
-    return StrGet(pathBuffer)
-}

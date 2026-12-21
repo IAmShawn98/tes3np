@@ -318,6 +318,7 @@ def check(allow_missing_payload: bool = False) -> None:
     # handled by the live TES3MP Setup workflow, not by a stale GUI
     # input. Protect that workflow and imported-pack persistence.
     client_settings = (ROOT / "src/data/settings.ahk").read_text(encoding="utf-8-sig")
+    settings_transaction = (ROOT / "src/data/settings-transaction.ahk").read_text(encoding="utf-8-sig")
     client_detection = (ROOT / "src/app/client-detection.ahk").read_text(encoding="utf-8-sig")
     portable_backup = (ROOT / "src/data/backup.ahk").read_text(encoding="utf-8-sig")
     # Settings rows move when compact layouts need more room for wrapped text.
@@ -360,8 +361,8 @@ def check(allow_missing_payload: bool = False) -> None:
         and 'restored.Push({Name: name, Password: password, Species: species, PortraitFile: "",' in portable_backup
         and 'MutateLauncherSettings(StageImportedProfiles.Bind(' in portable_backup
         and 'StageImportedProfiles(restored, selected, favoriteNotice, maximum, temporary)' in portable_backup
-        and 'FileCopy(path, temporary, false)' in client_settings
-        and 'MoveFileExW' in client_settings
+        and 'FileCopy(path, temporary, false)' in settings_transaction
+        and 'MoveFileExW' in settings_transaction
     )
     if not client_contract:
         errors.append("Live TES3MP Setup, client executable resolution, or backup persistence was lost.")

@@ -3,6 +3,8 @@
 
 ; Shared state is initialized before the modules and launcher lifecycle.
 #Include src\state.ahk
+#Include src\data\file-identity.ahk
+#Include src\data\settings-transaction.ahk
 #Include src\data\settings.ahk
 #Include src\data\backup.ahk
 #Include src\game\session.ahk

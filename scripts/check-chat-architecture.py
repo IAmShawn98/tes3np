@@ -4305,7 +4305,8 @@ expect(
 )
 settings_persistence = (ROOT / "src/data/settings.ahk").read_text(encoding="utf-8-sig")
 backup_persistence = (ROOT / "src/data/backup.ahk").read_text(encoding="utf-8-sig")
-settings_transaction = section_between(settings_persistence, "\nMutateLauncherSettings(", "\nWriteLauncherSetting(")
+settings_transaction_source = (ROOT / "src/data/settings-transaction.ahk").read_text(encoding="utf-8-sig")
+settings_transaction = section_between(settings_transaction_source, "\nMutateLauncherSettings(", "\nWriteLauncherSetting(")
 expect(
     "Credential and settings transactions preserve approved identity and reject stale writers",
     'unreadable := encrypted' in settings_persistence
@@ -4320,7 +4321,9 @@ expect(
     and not any(re.search(r'IniWrite\([^\n]*, DataFile,|IniDelete\(DataFile,', p.read_text(encoding="utf-8-sig"))
                 for p in (ROOT / "src").rglob("*.ahk"))
     and 'CheckLauncherSettingsIntegrity()' in launcher_smoke_tests
-    and 'SettingsFixtureExternalMutation' in launcher_smoke_tests,
+    and 'SettingsFixtureExternalMutation' in launcher_smoke_tests
+    and '#Include ..\\src\\data\\settings-transaction.ahk' in (ROOT / 'scripts/test-diagnostic-privacy.ahk').read_text(encoding='utf-8-sig')
+    and '#Include ..\\src\\data\\file-identity.ahk' in (ROOT / 'scripts/test-custom-client-cache.ahk').read_text(encoding='utf-8-sig'),
 )
 expect(
     "Settings match launcher scale, fit owner monitor and keep accessibility controls",
