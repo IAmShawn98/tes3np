@@ -130,6 +130,10 @@ CleanupLauncher(*)
 {
     ReleaseLauncherMorrowindFont()
     global LauncherGui, HoverTimer, IconHandles, CharacterPage, LauncherDataResetting
+    ; A reset has already quiesced its writers and must hold its leases
+    ; through process exit. Do not run ordinary cleanup against removed data.
+    if LauncherDataResetting
+        return
     ; A confirmed full reset must not recreate logs or settings during OnExit.
     ; Normal shutdown records diagnostics; a full reset must not recreate user data.
     if !LauncherDataResetting

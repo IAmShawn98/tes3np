@@ -7,6 +7,7 @@ global AppDataDirectory := A_AppData "\tes3np"
 global DataFile := AppDataDirectory "\settings.ini"
 ; Full user-data reset closes ChatHost and exits without repopulating settings.
 global LauncherDataResetting := false
+global LauncherResetSettingsLease := 0
 
 global SelectedProfile := 0
 global CharacterRows := []

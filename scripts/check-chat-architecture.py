@@ -378,7 +378,8 @@ expect(
     and "QueueFinalChatArchiveSave();" in source
     and in_order(source, "Application.Run(chat);", "chat.WaitForChatArchiveOnExit();")
     and "pending.Wait(TimeSpan.FromSeconds(3))" in source
-    and in_order(embedded_chat, "SendLauncherChatCommand(14)", "ProcessWaitClose(pid, 5)", "ProcessClose(pid)"),
+    and in_order(embedded_chat, "SendLauncherChatCommand(14)", '"UInt", 5000, "UInt"', '"TerminateProcess", "Ptr", handle')
+    and '!gracefulOnly && GameProcessWaitState(handle) = "running"' in embedded_chat,
 )
 expect(
     "Fresh authentication starts the native renderer with a bounded navigation wait",
@@ -1998,31 +1999,41 @@ expect(
 )
 
 expect(
-    "Full AppData reset must stop ChatHost before deletion",
-    in_order(settings_ui, "StopEmbeddedInGameChat()", "DirDelete(AppDataDirectory, true)"),
+    "Full AppData reset must stop Map and ChatHost before deletion",
+    in_order(settings_ui, "LauncherDataResetting := true", "DisposeLauncherMapPanel()",
+             "StopEmbeddedInGameChat(true)", "WaitLauncherProfileWritersStopped(AppDataDirectory)",
+             "DirDelete(AppDataDirectory, true)"),
 )
 expect(
-    "Full AppData reset must confirm ChatHost has exited before deleting user data",
-    "chatPid := EmbeddedChatPid" in settings_ui
-    and "stillRunning := ProcessWaitClose(chatPid, 5)" in settings_ui
-    and "if stillRunning" in settings_ui
-    and in_order(settings_ui, "ProcessWaitClose(chatPid, 5)", "DirDelete(AppDataDirectory, true)"),
+    "Full AppData reset must confirm original host handle and profile writers",
+    'if GameProcessWaitState(handle) != "exited"' in embedded_chat
+    and 'EmbeddedChatHandle := child.ProcessHandle' in embedded_chat
+    and 'if !DisposeLauncherMapPanel() || !StopEmbeddedInGameChat(true)' in settings_ui
+    and 'if !WaitLauncherProfileWritersStopped(AppDataDirectory)' in settings_ui
+    and "Name='tes3np.ChatHost.exe' OR Name='msedgewebview2.exe'" in settings_ui
+    and "LauncherBrowserProfileOutsideRoot(process.CommandLine, root)" in settings_ui
+    and "TerminateProcess" not in section_between(settings_ui, "LauncherProfileWritersStopped(root)", "CanResetLauncherAppData(showMessage"),
 )
 expect(
     "Reset shutdown must not recreate Roaming logs or preferences",
     "LauncherDataResetting := true" in settings_ui
-    and "if !LauncherDataResetting" in bootstrap
-    and "ExitApp()" in settings_ui,
+    and in_order(bootstrap, "if LauncherDataResetting", "return", 'LogLauncherEvent("Launcher shutting down.")')
+    and in_order(settings_ui, "TryLauncherSettingsLease(DataFile)", "LauncherDataResetting := true",
+                 "DirDelete(AppDataDirectory, true)", "ExitApp()")
+    and 'if !LauncherResetTreePlain(AppDataDirectory)' in settings_ui,
 )
 expect(
     "Full AppData reset rechecks recovery before removing its backups",
-    in_order(settings_ui, "ProcessWaitClose(chatPid, 5)", "canReset := CanResetLauncherAppData(false)",
-             "if canReset", "DirDelete(AppDataDirectory, true)")
-    and "else if ExpansionRecoveryPending" in settings_ui,
+    in_order(section_between(settings_ui, "if !WaitLauncherProfileWritersStopped(AppDataDirectory)", "if deleteStarted"),
+             "WaitLauncherProfileWritersStopped(AppDataDirectory)", "if !CanResetLauncherAppData(false)",
+             "DirDelete(AppDataDirectory, true)")
+    and "else if ExpansionRecoveryPending" in settings_ui
+    and "ExtensionWriterRecordsPending()" in settings_ui,
 )
 expect(
     "Reset mode must be part of centralized launcher state",
-    "global LauncherDataResetting := false" in app_state,
+    "global LauncherDataResetting := false" in app_state
+    and "global LauncherResetSettingsLease := 0" in app_state,
 )
 
 shortcut_offer = section_between(

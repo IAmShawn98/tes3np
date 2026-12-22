@@ -2,6 +2,7 @@
 global LauncherMapToggle := 0
 global LauncherMapPanel := 0
 global LauncherMapOpen := false
+global LauncherMapBrowserHandle := 0
 
 CreateLauncherMapToggle()
 {
@@ -25,7 +26,9 @@ ToggleLauncherMap(*)
 
 SetLauncherMapOpen(open, loadContent := true)
 {
-    global LauncherMapOpen, LauncherMapPanel, LauncherMapToggle, LauncherGui
+    global LauncherMapOpen, LauncherMapPanel, LauncherMapToggle, LauncherGui, LauncherDataResetting
+    if LauncherDataResetting
+        return
     if open && !IsObject(LauncherMapPanel)
         LauncherMapPanel := CreateLauncherMapPanel(LauncherGui, loadContent)
     LauncherMapOpen := !!open
@@ -335,8 +338,8 @@ ReadLauncherMapPlacement()
 
 SaveLauncherMapPlacement(panel)
 {
-    global AppDataDirectory
-    if !panel.MapPlacementEnabled
+    global AppDataDirectory, LauncherDataResetting
+    if LauncherDataResetting || !panel.MapPlacementEnabled
         return
     r := panel.MapManualBounds
     value := IsObject(r) ? r.X "," r.Y "," r.W "," r.H : "auto"
@@ -564,33 +567,52 @@ SetLauncherMapViewportStatus(panel, text)
 
 StartLauncherMapBrowser(panel)
 {
-    global LauncherMapOpen
-    if !LauncherMapOpen || !IsObject(panel)
+    global LauncherMapOpen, LauncherMapBrowserHandle, LauncherDataResetting, DataFile
+    if LauncherDataResetting || !LauncherMapOpen || !IsObject(panel)
         return
-    if panel.MapBrowserPid && ProcessExist(panel.MapBrowserPid)
-        return
-    panel.MapBrowserStarted := true
-    panel.MapBrowserPid := 0
-    SetLauncherMapViewportStatus(panel, "Loading map...")
-    host := A_ScriptDir "\chat-host\tes3np.ChatHost.exe"
-    if !FileExist(host)
-    {
-        SetLauncherMapViewportStatus(panel, "Map browser missing. Rebuild the launcher.")
-        return
-    }
+    previous := Critical("On")
+    lease := 0
     try
     {
+        if LauncherDataResetting
+            return
+        if LauncherMapBrowserHandle
+        {
+            if GameProcessWaitState(LauncherMapBrowserHandle) != "exited"
+                return
+            DllCall("CloseHandle", "Ptr", LauncherMapBrowserHandle)
+            LauncherMapBrowserHandle := 0
+        }
+        panel.MapBrowserStarted := true
+        panel.MapBrowserPid := 0
+        SetLauncherMapViewportStatus(panel, "Loading map...")
+        host := A_ScriptDir "\chat-host\tes3np.ChatHost.exe"
+        if !FileExist(host)
+        {
+            SetLauncherMapViewportStatus(panel, "Map browser missing. Rebuild the launcher.")
+            return
+        }
+        lease := TryLauncherSettingsLease(DataFile)
+        if !lease
+            throw Error("Launcher data busy.")
         ownerPid := DllCall("GetCurrentProcessId", "UInt")
-        Run('"' host '" --server-map ' panel.MapViewport.Hwnd ' ' ownerPid, A_ScriptDir, , &pid)
-        panel.MapBrowserPid := pid
+        child := StartLauncherOwnedProcess(host, '"' host '" --server-map ' panel.MapViewport.Hwnd ' ' ownerPid, A_ScriptDir)
+        LauncherMapBrowserHandle := child.ProcessHandle
+        panel.MapBrowserPid := child.PID
     }
     catch
         SetLauncherMapViewportStatus(panel, "Map unavailable. Click to retry.")
+    finally
+    {
+        if lease
+            DllCall("CloseHandle", "Ptr", lease)
+        Critical(previous)
+    }
 }
 
 DisposeLauncherMapPanel()
 {
-    global LauncherMapPanel, LauncherMapOpen
+    global LauncherMapPanel, LauncherMapOpen, LauncherMapBrowserHandle
     OnMessage(0x0201, LauncherMapFrameDown, 0)
     OnMessage(0x0203, LauncherMapFrameDown, 0)
     OnMessage(0x0020, LauncherMapFrameCursor, 0)
@@ -600,12 +622,17 @@ DisposeLauncherMapPanel()
     if IsObject(LauncherMapPanel)
     {
         FinishLauncherMapDrag(LauncherMapPanel)
-        pid := LauncherMapPanel.MapBrowserPid
         LauncherMapPanel.Destroy()
-        ; The map-only process detects its lost viewport and exits normally.
-        ; Do not terminate the shared Game Chat process or WebView2 workers.
-        if pid && ProcessExist(pid)
-            try ProcessWaitClose(pid, 2)
     }
     LauncherMapPanel := 0
+    ; The map-only process exits when its viewport is destroyed. Keep the
+    ; exact handle even across teardown/retry if exit cannot be confirmed.
+    if LauncherMapBrowserHandle
+    {
+        if DllCall("WaitForSingleObject", "Ptr", LauncherMapBrowserHandle, "UInt", 3000, "UInt") != 0
+            return false
+        DllCall("CloseHandle", "Ptr", LauncherMapBrowserHandle)
+        LauncherMapBrowserHandle := 0
+    }
+    return true
 }

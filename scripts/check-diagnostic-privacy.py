@@ -77,8 +77,9 @@ expect(0 <= start < scrub < show < chatstart
        and startup.count("StartEmbeddedInGameChat") == 1,
        "privacy scrub must follow profile loading and precede launcher presentation and ChatHost")
 expect(bootstrap.count("StartEmbeddedInGameChat") == 1
-       and embedded_chat.count("StartEmbeddedInGameChat") == 1
+       and embedded_chat.count("StartEmbeddedInGameChat") == 2
        and "\nStartEmbeddedInGameChat()\n{" in embedded_chat
+       and 'if !lease\n        {\n            SetTimer(StartEmbeddedInGameChat, -500)' in embedded_chat
        and "ShowLauncherWithGameUpdates" not in bootstrap + embedded_chat,
        "ChatHost startup must use only the deferred post-scrub path")
 expect('content := SanitizeDiagnosticText(FileRead(path, "UTF-8"))' in settings

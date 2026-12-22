@@ -462,6 +462,8 @@ CheckExpansionRecoveryLaunchGate()
 {
     global ExpansionRecoveryRunning, ExpansionRecoveryPending, ExpansionToggleRunning, GameSessionJournalLease
     global ExpansionAutoDownloadActive, ExpansionAutoInstallLocked, ExpansionAutoImportStarting
+    global MacroRoot, MacroItems, TrackedLauncherWorkers
+    oldMacroRoot := MacroRoot, oldMacroItems := MacroItems
     saved := [ExpansionRecoveryRunning, ExpansionRecoveryPending, ExpansionToggleRunning, GameSessionJournalLease,
         ExpansionAutoDownloadActive, ExpansionAutoInstallLocked, ExpansionAutoImportStarting]
     lease := 0
@@ -478,6 +480,13 @@ CheckExpansionRecoveryLaunchGate()
         if !lease
             return false
         GameSessionJournalLease := lease
+        MacroRoot := A_Temp "\tes3np-reset-gate-" NewLauncherFileId()
+        MacroItems := [{Launching: true, ProcessHandle: 0}]
+        macroBlocksReset := !CanResetLauncherAppData(false)
+        MacroItems := []
+        TrackedLauncherWorkers[-1] := {ProcessHandle: 0}
+        try workerBlocksReset := !CanResetLauncherAppData(false)
+        finally TrackedLauncherWorkers.Delete(-1)
         ExpansionRecoveryRunning := true
         activeBlocksUse := PatchInProgress() && !CanUseNPLauncher(false) && !CanResetLauncherAppData(false)
         ExpansionRecoveryRunning := false
@@ -509,12 +518,14 @@ CheckExpansionRecoveryLaunchGate()
             || fixturePrompt.PendingExpansionPackage != approval.Package
             || fixturePrompt.PendingExpansionOfficialPack != approval
             return false
-        return transferBlocksReset && handoffBlocksReset && importStartBlocksReset
+        return macroBlocksReset && workerBlocksReset
+            && transferBlocksReset && handoffBlocksReset && importStartBlocksReset
             && activeBlocksUse && pendingBlocksUse && toggleBlocksUse
             && CanUseNPLauncher(false) && CanResetLauncherAppData(false)
     }
     finally
     {
+        MacroRoot := oldMacroRoot, MacroItems := oldMacroItems
         ExpansionRecoveryRunning := saved[1], ExpansionRecoveryPending := saved[2], ExpansionToggleRunning := saved[3]
         GameSessionJournalLease := saved[4]
         ExpansionAutoDownloadActive := saved[5], ExpansionAutoInstallLocked := saved[6], ExpansionAutoImportStarting := saved[7]
@@ -750,6 +761,7 @@ CheckExpansionPackToggleState()
 CheckMacroRegressionFixtures()
 {
     if !CheckOfficialExtensionCatalogContracts() || !CheckExtensionEnvironmentFixture()
+        || !CheckTrackedLauncherWorkerFixture() || !CheckDurableWriterAndResetProfileFixture()
         ExitApp(240)
     if !NativeMacroPanelText("Ready", 120)
         || NativeMacroPanelText("bad" Chr(10) "value", 120)
@@ -780,6 +792,113 @@ CheckMacroRegressionFixtures()
     if !CheckNativeMacroMaintenanceProtocol() || !CheckActiveRunRecoveryProtocol()
         ExitApp(255)
 }
+
+CheckTrackedLauncherWorkerFixture()
+{
+    global TrackedLauncherWorkers, DataFile
+    if TrackedLauncherWorkers.Count
+        return false
+    executable := A_WinDir "\System32\cmd.exe"
+    job := 0, restricted := 0
+    previousData := DataFile
+    DataFile := A_Temp "\tes3np-worker-fixture-" NewLauncherFileId() ".ini"
+    try
+    {
+        job := StartTrackedLauncherWorker(executable, '"' executable '" /d /c exit 0')
+        if !job.ProcessHandle || !job.PID || !TrackedLauncherWorkers.Has(job.ProcessHandle)
+            return false
+        if DllCall("WaitForSingleObject", "Ptr", job.ProcessHandle, "UInt", 10000, "UInt") != 0
+            || !StopMacroImportWorker(job) || job.ProcessHandle || TrackedLauncherWorkers.Count
+            return false
+        self := DllCall("GetCurrentProcess", "Ptr")
+        if !DllCall("DuplicateHandle", "Ptr", self, "Ptr", self, "Ptr", self,
+            "Ptr*", &restricted, "UInt", 0x1000, "Int", false, "UInt", 0)
+            return false
+        denied := {PID: DllCall("GetCurrentProcessId", "UInt"), ProcessHandle: restricted}
+        TrackedLauncherWorkers[restricted] := denied
+        ; A real wait-denied handle must not be terminated, released or
+        ; treated as an exited worker. The fixture owns this duplicate only.
+        return !StopMacroImportWorker(denied) && denied.ProcessHandle = restricted
+            && TrackedLauncherWorkers.Has(restricted)
+    }
+    catch
+        return false
+    finally
+    {
+        if restricted
+        {
+            if TrackedLauncherWorkers.Has(restricted)
+                TrackedLauncherWorkers.Delete(restricted)
+            DllCall("CloseHandle", "Ptr", restricted)
+        }
+        if IsObject(job) && job.ProcessHandle
+            StopMacroImportWorker(job)
+        DataFile := previousData
+    }
+}
+
+
+CheckDurableWriterAndResetProfileFixture()
+{
+    global MacroRoot, DataFile
+    previousRoot := MacroRoot, previousData := DataFile
+    root := A_Temp "\tes3np-writer-check-" NewLauncherFileId()
+    folder := root "\package-fixture", outside := root "\other-profile", inside := folder "\profile"
+    job := 0
+    try
+    {
+        DirCreate(inside), DirCreate(outside)
+        MacroRoot := root, DataFile := root "\settings.ini"
+        marker := PrepareExtensionWriterMarker(folder)
+        if !ExtensionWriterPending(folder) || !ExtensionWriterRecordsPending()
+            return false
+        try
+        {
+            PrepareExtensionWriterMarker(folder)
+            return false
+        }
+        catch
+        {
+        }
+        if FileRead(marker, "UTF-8") != "tes3np-writer-v1|pending"
+            return false
+        self := DllCall("GetCurrentProcess", "Ptr")
+        pid := DllCall("GetCurrentProcessId", "UInt"), birth := ProcessCreationStamp(self)
+        if !PublishExtensionWriterMarker(marker, {ProcessHandle: self, PID: pid})
+            || !ExtensionWriterPending(folder, true) || !FileExist(marker)
+            return false
+        ; A mismatched creation stamp must not adopt or stop the observed PID.
+        FileDelete(marker)
+        FileAppend("tes3np-writer-v1|" pid "|" (birth + 1), marker, "UTF-8-RAW")
+        if ExtensionWriterPending(folder, true) || FileExist(marker)
+            return false
+        exe := A_WinDir "\System32\cmd.exe"
+        job := StartTrackedLauncherWorker(exe, '"' exe '" /d /c exit 0', root, folder)
+        if DllCall("WaitForSingleObject", "Ptr", job.ProcessHandle, "UInt", 10000, "UInt") != 0
+            || !StopMacroImportWorker(job) || FileExist(marker)
+            return false
+        ; Missing, duplicated, linked/ambiguous or matching profiles are not
+        ; proof of clearance. No real browser or user profile is inspected.
+        command := '"C:\fixture\msedgewebview2.exe" --user-data-dir="'
+        if LauncherBrowserProfileOutsideRoot("", folder)
+            || LauncherBrowserProfileOutsideRoot(command inside '"', folder)
+            || LauncherBrowserProfileOutsideRoot(command outside '" --user-data-dir="' outside '"', folder)
+            || LauncherBrowserProfileOutsideRoot('"C:\fixture\msedgewebview2.exe" --type=renderer', folder)
+            || !LauncherBrowserProfileOutsideRoot(command outside '"', folder)
+            return false
+        return true
+    }
+    catch
+        return false
+    finally
+    {
+        if IsObject(job) && job.ProcessHandle
+            StopMacroImportWorker(job)
+        MacroRoot := previousRoot, DataFile := previousData
+        try DeleteLauncherStagingTree(root)
+    }
+}
+
 
 ; Native F053 regression: no game, credentials, network or real user profile.
 ; The only child processes are bounded local Windows utilities created by
@@ -10496,6 +10615,8 @@ CheckExtensionEnvironmentFixture()
         if !ExtensionDataImportPending(third) || !RecoverExtensionDataImports(third)
             || ExtensionDataImportPending(third) || FileRead(data "\unlisted.txt", "UTF-8") != "keep"
             return false
+        if !CheckManagedDataRecoveryFixture(root)
+            return false
         RemoveOwnedExtensionPackage(third)
         return !DirExist(third) && FileRead(firstData "\settings.ini", "UTF-8") = "one"
     }
@@ -10506,6 +10627,78 @@ CheckExtensionEnvironmentFixture()
         MacroRoot := original, MacroItems := originalItems
         try DeleteLauncherStagingTree(root)
     }
+}
+
+
+CheckManagedDataRecoveryFixture(root)
+{
+    sentinel := root "\managed-data-sentinel.txt"
+    FileAppend("outside", sentinel, "UTF-8-RAW")
+    for mode in ["prepared", "rollback", "committed", "changed", "damaged-backup",
+        "first-run", "first-run-installed", "corrupt", "legacy-ambiguous", "multiple"]
+    {
+        folder := root "\package-20261211000003-" NewLauncherFileId()
+        stage := folder "\.tes3np-data-import-" NewLauncherFileId()
+        data := folder "\.tes3np-data", replacement := stage "\replacement", backup := stage "\backup"
+        marker := stage "\pending"
+        DirCreate(replacement)
+        FileAppend("[Macro]" Chr(10) "Name=Fixture", folder "\.tes3np-package.ini", "UTF-8-RAW")
+        FileAppend("new", replacement "\settings.ini", "UTF-8-RAW")
+        firstRun := mode = "first-run" || mode = "first-run-installed"
+        if !firstRun
+        {
+            DirCreate(data)
+            FileAppend("old", data "\settings.ini", "UTF-8-RAW")
+        }
+        original := ExtensionDataTreeSnapshot(data)
+        proposed := ExtensionDataTreeSnapshot(replacement)
+        record := ExtensionDataImportJournal(original, proposed)
+        FileAppend(mode = "corrupt" ? "tes3np-data-import-v2" : mode = "legacy-ambiguous"
+            ? "tes3np-data-import-v1" : record, marker, "UTF-8-RAW")
+        if mode = "multiple"
+        {
+            other := folder "\.tes3np-data-import-" NewLauncherFileId()
+            DirCreate(other)
+            FileAppend(record, other "\pending", "UTF-8-RAW")
+        }
+        if mode = "rollback" || mode = "committed" || mode = "changed"
+            || mode = "damaged-backup" || mode = "legacy-ambiguous"
+            DirMove(data, backup)
+        if mode = "committed" || mode = "changed" || mode = "damaged-backup"
+            || mode = "legacy-ambiguous" || mode = "first-run-installed"
+            DirMove(replacement, data)
+        if mode = "changed"
+            FileAppend("changed", data "\settings.ini", "UTF-8-RAW")
+        if mode = "damaged-backup"
+            FileAppend("changed", backup "\settings.ini", "UTF-8-RAW")
+        beforeData := ExtensionDataTreeSnapshot(data)
+        beforeBackup := ExtensionDataTreeSnapshot(backup)
+        beforeReplacement := ExtensionDataTreeSnapshot(replacement)
+        blocked := mode = "changed" || mode = "damaged-backup" || mode = "corrupt"
+            || mode = "legacy-ambiguous" || mode = "multiple"
+        if !ExtensionDataImportPending(folder) || RecoverExtensionDataImports(folder) = blocked
+            return false
+        if blocked
+        {
+            if !ExtensionDataImportPending(folder)
+                || !(ExtensionDataTreeSnapshot(data) == beforeData)
+                || !(ExtensionDataTreeSnapshot(backup) == beforeBackup)
+                || !(ExtensionDataTreeSnapshot(replacement) == beforeReplacement)
+                return false
+        }
+        else
+        {
+            expected := mode = "committed" || mode = "first-run-installed" ? proposed : original
+            if ExtensionDataImportPending(folder) || !(ExtensionDataTreeSnapshot(data) == expected)
+                || !RecoverExtensionDataImports(folder)
+                return false
+            if mode = "committed" && !(ExtensionDataTreeSnapshot(backup) == original)
+                return false
+        }
+        if FileRead(sentinel, "UTF-8") != "outside"
+            return false
+    }
+    return true
 }
 
 

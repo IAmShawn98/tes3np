@@ -79,7 +79,9 @@ TrimStoredDiagnosticLogs()
 
 LogLauncherEvent(message)
 {
-    global LauncherLogFile
+    global LauncherLogFile, LauncherDataResetting
+    if LauncherDataResetting
+        return
     static firstWriteChecked := false
     try
     {

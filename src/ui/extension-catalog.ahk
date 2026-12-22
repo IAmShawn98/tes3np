@@ -212,14 +212,15 @@ StartOfficialCatalogWorker(mode, entry := 0, item := 0)
         command := '"' powershell '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' helper '" -Mode ' mode ' -Destination "' folder '"'
         if IsObject(entry)
             command .= ' -Id "' entry.Id '" -Revision "' entry.Revision '" -Sha256 "' entry.Sha256 '"'
-        Run(command, , "Hide", &pid)
-        handle := DllCall("OpenProcess", "UInt", 0x100001, "Int", 0, "UInt", pid, "Ptr")
-        return {PID: pid, ProcessHandle: handle, Folder: folder, Started: A_TickCount,
-            OfficialEntry: entry, OfficialTarget: item}
+        worker := StartTrackedLauncherWorker(powershell, command, "", folder)
+        worker.Folder := folder, worker.Started := A_TickCount
+        worker.OfficialEntry := entry, worker.OfficialTarget := item
+        return worker
     }
     catch
     {
-        DeleteLauncherStagingTree(folder)
+        if !ExtensionWriterPending(folder)
+            DeleteLauncherStagingTree(folder)
         throw
     }
 }
@@ -314,7 +315,8 @@ CheckOfficialCatalogWorker()
     if !IsObject(state.Job)
         return
     pending := state.Job
-    running := pending.ProcessHandle ? MacroProcessRunning(pending) : ProcessExist(pending.PID)
+    running := GameProcessWaitState(pending.ProcessHandle) != "exited"
+        || (pending.HasOwnProp("StopPending") && pending.StopPending)
     if running && A_TickCount - pending.Started < 120000
         return
     SetTimer(CheckOfficialCatalogWorker, 0)
@@ -322,7 +324,13 @@ CheckOfficialCatalogWorker()
     try
     {
         closed := StopMacroImportWorker(pending)
-        if running || !closed || !FileExist(pending.Folder "\.import-success")
+        if !closed
+        {
+            pending.StopPending := true
+            SetTimer(CheckOfficialCatalogWorker, 1000)
+            return
+        }
+        if running || !FileExist(pending.Folder "\.import-success")
             || FileExist(pending.Folder "\.import-error")
             throw Error("Catalog unavailable.")
         path := pending.Folder "\catalog.ini"
@@ -334,9 +342,11 @@ CheckOfficialCatalogWorker()
     finally
     {
         if closed
+        {
             DeleteLauncherStagingTree(pending.Folder)
-        state.Job := 0
-        RefreshOfficialCatalogWhenSafe()
+            state.Job := 0
+            RefreshOfficialCatalogWhenSafe()
+        }
     }
 }
 
@@ -617,7 +627,7 @@ OfficialCatalogRowAction(entry)
     item := FindOfficialExtension(entry.Id)
     busy := IsObject(MacroImport) || OfficialExtensionCatalog.RecoveryPending
     if IsObject(item)
-        return {Caption: "Uninstall", Enabled: !busy && !MacroProcessRunning(item)
+        return {Caption: "Uninstall", Enabled: !busy && !MacroProcessMayBeLive(item)
             && !(item.HasOwnProp("Launching") && item.Launching)
             && !OfficialExtensionRecoveryBlocked(item.Folder), Item: item}
     if item
@@ -1009,7 +1019,7 @@ StartOfficialPackageImport(entry, target := 0)
     found := FindOfficialExtension(entry.Id)
     if IsObject(target)
     {
-        if !IsObject(found) || found != target || MacroProcessRunning(target)
+        if !IsObject(found) || found != target || MacroProcessMayBeLive(target)
             || OfficialExtensionRecoveryBlocked(target.Folder)
             || (target.HasOwnProp("Launching") && target.Launching)
             || IsObject(MacroNameEdit.EditingItem)
@@ -1194,6 +1204,8 @@ RecoverOfficialExtensionStage(stage)
 {
     global MacroRoot
     journal := stage "\.tes3np-update-journal.ini"
+    if ExtensionWriterPending(stage, true)
+        return false
     if !FileExist(journal)
     {
         DeleteLauncherStagingTree(stage)
@@ -1216,6 +1228,8 @@ RecoverOfficialExtensionStage(stage)
             || !RegExMatch(leaf, "\Apackage-\d{14}-(\d+|[0-9a-f]{32})\z")
             return false
         target := MacroRoot "\" leaf, backup := stage "\backup"
+        if ExtensionWriterPending(target, true)
+            return false
         committed := IniRead(journal, "Update", "Committed", "") = "1"
         old := ReadOfficialPackageIdentity(backup)
         if DirExist(backup) && (!IsPlainLauncherFolder(backup)
@@ -1280,7 +1294,8 @@ RecoverOfficialExtensionUpdates()
             || !FileExist(A_LoopFileFullPath "\.tes3np-update-journal.ini")
             || (IsObject(MacroImport) && MacroImport.Folder = A_LoopFileFullPath)
             continue
-        if !RecoverOfficialExtensionStage(A_LoopFileFullPath)
+        if ExtensionWriterPending(A_LoopFileFullPath, true)
+            || !RecoverOfficialExtensionStage(A_LoopFileFullPath)
             MarkOfficialRecoveryPending(A_LoopFileFullPath)
     }
 }
@@ -1322,7 +1337,7 @@ CommitOfficialExtensionUpdate(pending, entry, script, reviewStatus := "")
 {
     global MacroList, MacroItems, OfficialExtensionCatalog
     target := pending.OfficialTarget
-    if !IsObject(target) || MacroProcessRunning(target) || (target.HasOwnProp("Launching") && target.Launching)
+    if !IsObject(target) || MacroProcessMayBeLive(target) || (target.HasOwnProp("Launching") && target.Launching)
         || OfficialExtensionRecoveryBlocked(target.Folder)
         || FindOfficialExtension(entry.Id) != target
         || !OfficialRevisionNewer(target.Official.Revision, entry.Revision)
@@ -1342,7 +1357,7 @@ CommitOfficialExtensionUpdate(pending, entry, script, reviewStatus := "")
     previousCritical := Critical("On")
     try
     {
-        if MacroProcessRunning(target) || (target.HasOwnProp("Launching") && target.Launching)
+        if MacroProcessMayBeLive(target) || (target.HasOwnProp("Launching") && target.Launching)
             || OfficialExtensionRecoveryBlocked(target.Folder)
             || !OfficialPackageMatches(target.Folder, target.Official)
             || OfficialExtensionExtrasSnapshot(target.Folder, target.Official) != OfficialExtensionExtrasSnapshot(replacement, entry)

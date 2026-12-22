@@ -959,7 +959,7 @@ try {
 
 ShowResetAppDataActions(*)
 {
-    global AppDataDirectory, LauncherDataResetting, EmbeddedChatPid
+    global AppDataDirectory, LauncherDataResetting, DataFile, LauncherResetSettingsLease
     choice := MsgBox("Yes: Open the AppData folder`nNo: Reset AppData`nCancel: Return", "tes3np — Reset AppData", "YesNoCancel Icon?")
     if choice = "Yes"
         return OpenLauncherDataFolder()
@@ -972,69 +972,191 @@ ShowResetAppDataActions(*)
         return
     if !CanResetLauncherAppData()
         return
-    ; ChatHost continuously indexes Discord history. Stop this owned process
-    ; and game recovery BEFORE deleting the shared Roaming AppData root.
-    StopGameRecovery()
-    chatPid := EmbeddedChatPid
-    StopEmbeddedInGameChat()
-    ; ProcessClose requests termination but may return before Windows has
-    ; released WebView2 files. Never delete a profile while its writer lives.
-    if chatPid
-    {
-        try stillRunning := ProcessWaitClose(chatPid, 5)
-        catch as err
-        {
-            MsgBox("Could not confirm that Game Chat closed: " err.Message
-                "`n`nNo launcher data was deleted. Restart TES3NP before retrying.",
-                "tes3np — Reset AppData", "Icon!")
-            return
-        }
-        if stillRunning
-        {
-            MsgBox("Game Chat is still closing. No launcher data was deleted."
-                "`n`nRestart TES3NP before retrying the reset.",
-                "tes3np — Reset AppData", "Icon!")
-            return
-        }
-    }
-    ; A worker may have started while the confirmations or Chat Host wait yielded.
     previousCritical := Critical("On")
-    errorMessage := ""
+    errorMessage := "", deleteStarted := false, completed := false
     try
     {
-        canReset := CanResetLauncherAppData(false)
-        if canReset
+        if !CanResetLauncherAppData(false)
+            throw Error("A launcher operation is still active.")
+        LauncherResetSettingsLease := TryLauncherSettingsLease(DataFile)
+        if !LauncherResetSettingsLease
+            throw Error("Launcher settings are busy.")
+        ; Block new writer admission before stopping the existing owners.
+        ; Hold both the session and settings leases until process exit.
+        LauncherDataResetting := true
+        StopGameRecovery()
+        if !DisposeLauncherMapPanel() || !StopEmbeddedInGameChat(true)
+            throw Error("Game Chat or Server Map has not confirmed its exit.")
+        if !WaitLauncherProfileWritersStopped(AppDataDirectory)
+            throw Error("A Chat Host or browser profile writer is still running or cannot be inspected.")
+        if !CanResetLauncherAppData(false)
+            throw Error("A launcher operation is still active.")
+        if !LauncherResetTreePlain(AppDataDirectory)
+            throw Error("The launcher data path or its contents cannot be safely verified.")
+        if !LauncherProfileWritersStopped(AppDataDirectory) || !CanResetLauncherAppData(false)
+            throw Error("A launcher writer appeared during reset verification.")
+        if DirExist(AppDataDirectory)
         {
-            LauncherDataResetting := true
-            if DirExist(AppDataDirectory)
-                DirDelete(AppDataDirectory, true)
+            deleteStarted := true
+            DirDelete(AppDataDirectory, true)
         }
+        completed := true
     }
     catch as err
     {
-        LauncherDataResetting := false
-        errorMessage := "AppData reset failed: " err.Message "`n`nRestart tes3np before retrying."
+        errorMessage := err.Message
     }
-    finally Critical(previousCritical)
-    if errorMessage != ""
+    ; No interruption between deletion and exit. OnExit skips ordinary
+    ; writer cleanup on this path; the OS releases our leases on exit.
+    if completed
+        ExitApp()
+    if deleteStarted
     {
-        MsgBox(errorMessage, "tes3np — Reset AppData", "Icon!")
-        return
+        MsgBox("AppData reset could not complete: " errorMessage
+            "`n`nSome launcher data may already have been removed. TES3NP will close.",
+            "tes3np — Reset AppData", "Icon!")
+        ExitApp()
     }
-    if !canReset
+    LauncherDataResetting := false
+    if LauncherResetSettingsLease
     {
-        CanResetLauncherAppData()
-        return
+        DllCall("CloseHandle", "Ptr", LauncherResetSettingsLease)
+        LauncherResetSettingsLease := 0
     }
-    ; Do not recreate AppData here, and do not leave background timers running:
-    ; CleanupLauncher's reset path skips its normal settings/log writes.
-    ExitApp()
+    Critical(previousCritical)
+    MsgBox(errorMessage "`n`nNo launcher data was deleted. Restart TES3NP before retrying.",
+        "tes3np — Reset AppData", "Icon!")
+}
+
+; Only proceed on the expected ordinary user-owned root. The lexical check
+; and ancestry walk do not claim protection against uncooperative writers.
+LauncherResetCanonicalDirectory(path)
+{
+    if !ResourcePlainDirectory(path)
+        return false
+    ; Resolve the ordinary folder through its handle, rejecting abbreviated
+    ; aliases and alternate volume paths without restricting Unicode names.
+    handle := DllCall("CreateFileW", "Str", path, "UInt", 0, "UInt", 7, "Ptr", 0,
+        "UInt", 3, "UInt", 0x02200000, "Ptr", 0, "Ptr")
+    if handle = -1 || !handle
+        return false
+    try
+    {
+        pathBuffer := Buffer(65536, 0)
+        count := DllCall("GetFinalPathNameByHandleW", "Ptr", handle, "Ptr", pathBuffer.Ptr,
+            "UInt", 32768, "UInt", 0, "UInt")
+        return count && count < 32768
+            && StrLower(StrGet(pathBuffer, count, "UTF-16")) = StrLower("\\?\" path)
+    }
+    finally DllCall("CloseHandle", "Ptr", handle)
+}
+
+LauncherResetTreePlain(root)
+{
+    try
+    {
+        if StrLower(GetFullPath(root)) != StrLower(GetFullPath(A_AppData "\tes3np"))
+            return false
+        if !ResourcePlainDirectory(A_AppData)
+            return false
+        attributes := DllCall("GetFileAttributesW", "Str", root, "UInt")
+        failure := A_LastError
+        if attributes = 0xFFFFFFFF
+            return failure = 2 || failure = 3
+        if !LauncherResetCanonicalDirectory(root)
+            return false
+        ExtensionCheckRemovalTree(root)
+        return true
+    }
+    catch
+        return false
+}
+
+; Parse Windows argument quoting, not a substring match against a profile
+; name. An absent/unreadable profile argument is unknown, not clearance.
+LauncherBrowserProfileOutsideRoot(command, root)
+{
+    if command = ""
+        return false
+    argc := 0
+    argv := DllCall("Shell32\CommandLineToArgvW", "Str", command, "Int*", &argc, "Ptr")
+    if !argv
+        return false
+    try
+    {
+        profile := "", found := false
+        index := 1
+        while index < argc
+        {
+            arg := StrGet(NumGet(argv, index * A_PtrSize, "Ptr"), "UTF-16")
+            if arg = "--user-data-dir" || InStr(arg, "--user-data-dir=") = 1
+            {
+                if found
+                    return false
+                found := true
+                if arg = "--user-data-dir"
+                {
+                    index += 1
+                    if index >= argc
+                        return false
+                    profile := StrGet(NumGet(argv, index * A_PtrSize, "Ptr"), "UTF-16")
+                }
+                else
+                    profile := SubStr(arg, StrLen("--user-data-dir=") + 1)
+            }
+            index += 1
+        }
+        rootKey := ExtensionPathKey(root), profileKey := ExtensionPathKey(profile)
+        return found && rootKey != "" && profileKey != ""
+            && LauncherResetCanonicalDirectory(profile)
+            && !ExtensionPathsOverlap(rootKey, profileKey)
+    }
+    finally DllCall("LocalFree", "Ptr", argv, "Ptr")
+}
+
+LauncherProfileWritersStopped(root)
+{
+    try
+    {
+        processes := ComObjGet("winmgmts:\\.\root\cimv2").ExecQuery(
+            "SELECT Name, CommandLine FROM Win32_Process WHERE Name='tes3np.ChatHost.exe' OR Name='msedgewebview2.exe'")
+        for process in processes
+        {
+            ; All Chat Host modes, including an independently running
+            ; reaction picker, share or can access this AppData root.
+            if process.Name = "tes3np.ChatHost.exe"
+                return false
+            if process.Name != "msedgewebview2.exe"
+                return false
+            if !LauncherBrowserProfileOutsideRoot(process.CommandLine, root)
+                return false
+        }
+        return true
+    }
+    catch
+        return false
+}
+
+WaitLauncherProfileWritersStopped(root)
+{
+    ; Never terminate a WebView2 process or a host from another instance.
+    ; Bounded wait lets profile descendants exit after their owner closes.
+    deadline := A_TickCount + 5000
+    loop
+    {
+        if LauncherProfileWritersStopped(root)
+            return true
+        if A_TickCount >= deadline
+            return false
+        Sleep(200)
+    }
 }
 
 CanResetLauncherAppData(showMessage := true)
 {
     global ExpansionRecoveryPending, MacroImport, OfficialExtensionCatalog, GameSessionJournalLease
     global ExpansionAutoDownloadActive, ExpansionAutoInstallLocked, ExpansionAutoImportStarting
+    global TrackedLauncherWorkers, UpdateBusy, ClientCacheBusy
     if !GameSessionJournalLease
         message := "Another launcher may own session data. Close other launcher instances and restart TES3NP before resetting."
     else if PatchInProgress() || ExpansionAutoDownloadActive || ExpansionAutoInstallLocked || ExpansionAutoImportStarting
@@ -1045,11 +1167,41 @@ CanResetLauncherAppData(showMessage := true)
         message := "Finish the current extension operation before resetting launcher data."
     else if OfficialExtensionCatalog.RecoveryPending
         message := "An interrupted extension update still needs its backup. Restart TES3NP to retry recovery before resetting launcher data."
+    else if TrackedLauncherWorkers.Count || UpdateBusy || ClientCacheBusy
+        message := "Wait for launcher background operations to finish before resetting launcher data."
+    else if !LauncherResetExtensionWritersStopped()
+        message := "Stop running extensions and resolve pending extension data recovery before resetting launcher data."
     else
         return true
     if showMessage
         MsgBox(message, "tes3np — Reset AppData", "Icon!")
     return false
+}
+
+LauncherResetExtensionWritersStopped()
+{
+    global MacroItems, MacroSessionLinks, MacroRoot, DetachedMacroProcesses
+    if DetachedMacroProcesses.Count || ExtensionWriterRecordsPending()
+        return false
+    for item in MacroItems
+        if (item.HasOwnProp("Launching") && item.Launching)
+            || MacroProcessMayBeLive(item)
+            return false
+    for _, link in MacroSessionLinks
+        if GameProcessWaitState(link.Handle) != "exited"
+            return false
+    if !FileExist(MacroRoot)
+        return true
+    if !ResourcePlainDirectory(MacroRoot)
+        return false
+    Loop Files MacroRoot "\*", "D"
+    {
+        if InStr(A_LoopFileAttrib, "L")
+            return false
+        if ExtensionDataImportPending(A_LoopFileFullPath)
+            return false
+    }
+    return true
 }
 
 OpenClientSelectionSettings(*)

@@ -98,6 +98,7 @@ CleanupStaleLauncherData()
             if !IsMacroImportFolderName(A_LoopFileName)
                 || (IsObject(MacroImport) && MacroImport.Folder = A_LoopFileFullPath)
                 || (IsObject(OfficialExtensionCatalog.Job) && OfficialExtensionCatalog.Job.Folder = A_LoopFileFullPath)
+                || FileExist(A_LoopFileFullPath ".writer")
                 || FileExist(A_LoopFileFullPath "\.tes3np-update-journal.ini")
                 continue
             if IsOldLauncherFile(A_LoopFileFullPath, 1)

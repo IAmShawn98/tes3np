@@ -1,5 +1,7 @@
 global MacroSessionLinks := Map()
 global NativeMacroPanel := 0
+global TrackedLauncherWorkers := Map()
+global DetachedMacroProcesses := Map()
 
 ; Local macro packages. Import extracts files; only Run executes a chosen script.
 
@@ -121,10 +123,179 @@ HideMacroBookPanel()
         try control.Visible := false
 }
 
+ExtensionWriterMarker(folder)
+{
+    global MacroRoot
+    SplitPath(folder, &leaf, &parent)
+    if parent != MacroRoot || leaf = "" || !ResourcePlainDirectory(parent)
+        throw Error("Invalid extension writer directory.")
+    return folder ".writer"
+}
+
+; A record is prepared before dispatch. Unknown or malformed records are
+; retained, including the crash window before identity publication.
+PrepareExtensionWriterMarker(folder)
+{
+    marker := ExtensionWriterMarker(folder)
+    if ExtensionWriterPending(folder, true) || FileExist(marker)
+        throw Error("Previous extension writer has not been resolved.")
+    if !ResourcePlainDirectory(folder)
+        throw Error("Extension writer directory unavailable.")
+    WriteExclusiveExtensionWriterRecord(marker, "tes3np-writer-v1|pending")
+    if FileRead(marker, "UTF-8") != "tes3np-writer-v1|pending"
+        throw Error("Could not verify extension writer record.")
+    return marker
+}
+
+WriteExclusiveExtensionWriterRecord(path, record)
+{
+    ; CREATE_NEW cannot overwrite another launcher's existing record.
+    handle := DllCall("CreateFileW", "Str", path, "UInt", 0x40000000, "UInt", 0,
+        "Ptr", 0, "UInt", 1, "UInt", 0x80, "Ptr", 0, "Ptr")
+    if handle = -1
+        throw Error("Could not prepare extension writer record.")
+    try
+    {
+        bytes := Buffer(StrPut(record, "UTF-8"), 0)
+        StrPut(record, bytes, "UTF-8")
+        written := 0
+        if !DllCall("WriteFile", "Ptr", handle, "Ptr", bytes.Ptr, "UInt", bytes.Size - 1,
+            "UInt*", &written, "Ptr", 0, "Int") || written != bytes.Size - 1
+            || !DllCall("FlushFileBuffers", "Ptr", handle, "Int")
+            throw Error("Unable to flush extension writer record.")
+    }
+    finally DllCall("CloseHandle", "Ptr", handle)
+}
+
+PublishExtensionWriterMarker(marker, job)
+{
+    birth := ProcessCreationStamp(job.ProcessHandle)
+    if !birth || !job.PID
+        return false
+    record := "tes3np-writer-v1|" job.PID "|" birth
+    stage := marker "." NewLauncherFileId() ".tmp"
+    try
+    {
+        if FileRead(marker, "UTF-8") != "tes3np-writer-v1|pending" || FileExist(stage)
+            return false
+        WriteExclusiveExtensionWriterRecord(stage, record)
+        if FileRead(stage, "UTF-8") != record
+            return false
+        return !!DllCall("MoveFileExW", "Str", stage, "Str", marker, "UInt", 9, "Int")
+    }
+    catch
+        return false
+    finally
+        if FileExist(stage)
+            try FileDelete(stage)
+}
+
+ExtensionWriterPending(folder, clearExited := false)
+{
+    try
+    {
+        marker := ExtensionWriterMarker(folder)
+        attrs := DllCall("GetFileAttributesW", "Str", marker, "UInt")
+        failure := A_LastError
+        if attrs = 0xFFFFFFFF
+            return failure != 2 && failure != 3
+        if (attrs & 0x410) || FileGetSize(marker) > 128
+            return true
+        record := FileRead(marker, "UTF-8")
+        if !RegExMatch(record, "^tes3np-writer-v1\|([1-9][0-9]{0,9})\|([1-9][0-9]{0,18})\z", &identity)
+            return true
+        pid := Integer(identity[1]), birth := Integer(identity[2])
+        if pid > 0xFFFFFFFF
+            return true
+        handle := DllCall("OpenProcess", "UInt", 0x101000, "Int", false, "UInt", pid, "Ptr")
+        failure := A_LastError
+        if !handle
+        {
+            ; ERROR_INVALID_PARAMETER: no process with this PID. Access
+            ; denial is unknown; never use a PID-only termination fallback.
+            if failure != 87
+                return true
+        }
+        else
+        {
+            try
+            {
+                currentBirth := ProcessCreationStamp(handle)
+                if !currentBirth || (currentBirth = birth && GameProcessWaitState(handle) != "exited")
+                    return true
+            }
+            finally DllCall("CloseHandle", "Ptr", handle)
+        }
+        if clearExited
+        {
+            if FileRead(marker, "UTF-8") != record
+                return true
+            FileDelete(marker)
+        }
+        return false
+    }
+    catch
+        return true
+}
+
+ExtensionWriterRecordsPending(exceptFolder := "", skipKnownRunning := false)
+{
+    global MacroRoot, MacroItems
+    attributes := DllCall("GetFileAttributesW", "Str", MacroRoot, "UInt")
+    failure := A_LastError
+    if attributes = 0xFFFFFFFF
+        return failure != 2 && failure != 3
+    if !ResourcePlainDirectory(MacroRoot)
+        return true
+    Loop Files MacroRoot "\*.writer", "FD"
+    {
+        folder := SubStr(A_LoopFileFullPath, 1, -7)
+        if folder = exceptFolder
+            continue
+        observed := false
+        if skipKnownRunning
+            for item in MacroItems
+                if item.Folder = folder && MacroProcessRunning(item)
+                {
+                    observed := true
+                    break
+                }
+        if !observed && ExtensionWriterPending(folder)
+            return true
+    }
+    return false
+}
+
 MacroProcessRunning(item)
 {
-    return item.ProcessHandle
-        && DllCall("WaitForSingleObject", "Ptr", item.ProcessHandle, "UInt", 0, "UInt") = 258
+    return GameProcessWaitState(item.ProcessHandle) = "running"
+}
+
+MacroProcessMayBeLive(item)
+{
+    return (item.HasOwnProp("TrackingUncertain") && item.TrackingUncertain)
+        || (item.ProcessHandle && GameProcessWaitState(item.ProcessHandle) != "exited")
+        || (!item.ProcessHandle && item.HasOwnProp("Folder") && item.HasOwnProp("Kind")
+            && item.Kind = "Macro" && ExtensionWriterPending(item.Folder))
+}
+
+MacroReleaseExitedHandle(item)
+{
+    if item.ProcessHandle && GameProcessWaitState(item.ProcessHandle) = "exited"
+    {
+        if item.HasOwnProp("WriterMarker")
+        {
+            try
+            {
+                if FileRead(item.WriterMarker, "UTF-8") = "tes3np-writer-v1|pending"
+                    FileDelete(item.WriterMarker)
+                else
+                    ExtensionWriterPending(item.Folder, true)
+            }
+        }
+        DllCall("CloseHandle", "Ptr", item.ProcessHandle)
+        item.ProcessHandle := 0
+    }
 }
 
 MacroItemDisplayState(item)
@@ -139,6 +310,8 @@ MacroItemDisplayState(item)
         return {Text: item.LastError, Error: true}
     if MacroProcessRunning(item)
         return {Text: "Running", Error: false}
+    if MacroProcessMayBeLive(item)
+        return {Text: "Process state unknown", Error: true}
     return {Text: "Ready", Error: false}
 }
 
@@ -555,9 +728,10 @@ RefreshMacroBookRows()
         if itemRow.Run.Text != runCaption
             SetPaintedLabelText(itemRow.Run, runCaption)
         recoveryBlocked := OfficialExtensionRecoveryBlocked(item.Folder)
-        canRun := !missing && (!running || IsObject(panelLink)) && !busy && !recoveryBlocked
+        canRun := !missing && (!MacroProcessMayBeLive(item) || IsObject(panelLink)) && !busy && !recoveryBlocked
+            && !(item.HasOwnProp("Launching") && item.Launching)
         canStop := !!running
-        canRemove := !running && !busy && !recoveryBlocked
+        canRemove := !MacroProcessMayBeLive(item) && !busy && !recoveryBlocked
             && !(item.HasOwnProp("Launching") && item.Launching)
         if itemRow.Rename.Enabled != (!busy && !recoveryBlocked)
             itemRow.Rename.Enabled := !busy && !recoveryBlocked
@@ -992,18 +1166,25 @@ CloseMacroPage(*)
 
 LoadMacroPackages()
 {
-    global MacroRoot, MacroItems, MacroList, MacroScrollOffset
+    global MacroRoot, MacroItems, MacroList, MacroScrollOffset, DetachedMacroProcesses
     MacroScrollOffset := 0
     DirCreate(MacroRoot)
     RecoverOfficialExtensionUpdates()
-    ; Transfer process handles when the character book is rebuilt.
+    ; Preserve complete process ownership, including uncertain states and
+    ; in-flight launch references, across character book rebuilds.
+    PollMacroSessionLinks()
     tracked := Map()
     tracked.CaseSense := "Off"
+    for folder, item in DetachedMacroProcesses
+        if MacroProcessMayBeLive(item) || (item.HasOwnProp("Launching") && item.Launching)
+            tracked[folder] := item
+        else
+            MacroReleaseExitedHandle(item)
     for item in MacroItems
-        if MacroProcessRunning(item)
-            tracked[item.Folder] := item.ProcessHandle
-        else if item.ProcessHandle
-            DllCall("CloseHandle", "Ptr", item.ProcessHandle)
+        if MacroProcessMayBeLive(item) || (item.HasOwnProp("Launching") && item.Launching)
+            tracked[item.Folder] := item
+        else
+            MacroReleaseExitedHandle(item)
     MacroItems := []
     MacroList.Delete()
     Loop Files MacroRoot "\*", "D"
@@ -1021,19 +1202,25 @@ LoadMacroPackages()
             continue
         name := IniRead(metadata, "Macro", "Name", "Macro")
         description := IniRead(metadata, "Macro", "Description", "")
-        handle := tracked.Has(folder) ? tracked.Delete(folder) : 0
-        item := {Folder: folder, Entry: entry, Name: name, Description: description,
-            Kind: kind, Target: target, ProcessHandle: handle}
+        if tracked.Has(folder)
+        {
+            item := tracked.Delete(folder)
+            ; A live record retains the identity of what was dispatched.
+            ; The refreshed package metadata is adopted on the next idle rebuild.
+        }
+        else
+            item := {Folder: folder, Entry: entry, Name: name, Description: description,
+                Kind: kind, Target: target, ProcessHandle: 0}
         item.Official := ReadOfficialPackageIdentity(folder)
-        if kind = "Macro" && !MacroProcessRunning(item)
+        if kind = "Macro" && !MacroProcessMayBeLive(item)
+            && !(item.HasOwnProp("Launching") && item.Launching)
             RecoverExtensionDataImports(folder)
         MacroItems.Push(item)
         RefreshMacroSourceChange(item, true)
         MacroList.Add(, name, kind = "App" && !ValidMacroApplication(item) ? "Missing"
-            : (handle ? "Running" : "Ready"), MacroTypeLabel(item))
+            : MacroItemDisplayState(item).Text, MacroTypeLabel(item))
     }
-    for folder, handle in tracked
-        DllCall("CloseHandle", "Ptr", handle)
+    DetachedMacroProcesses := tracked
     ; Make the first installed tool immediately available for Run.
     if MacroItems.Length
         MacroList.Modify(1, "Select Focus")
@@ -1201,7 +1388,7 @@ UpdateInstalledMacros(*)
     {
         if !item.HasOwnProp("SourceChanged") || !item.SourceChanged
             continue
-        if MacroProcessRunning(item) || OfficialExtensionRecoveryBlocked(item.Folder)
+        if MacroProcessMayBeLive(item) || OfficialExtensionRecoveryBlocked(item.Folder)
             || (item.HasOwnProp("Launching") && item.Launching)
             || (IsObject(MacroNameEdit.EditingItem) && MacroNameEdit.EditingItem = item)
         {
@@ -1316,17 +1503,18 @@ ImportMacroPackage(*)
         if helper = ""
             throw Error("Bundled helper could not be verified. Restart TES3NP.")
         powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
-        Run('"' powershell '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' helper '" -Archive "' archive '" -Destination "' staging '"', , "Hide", &pid)
+        worker := StartTrackedLauncherWorker(powershell,
+            '"' powershell '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' helper '" -Archive "' archive '" -Destination "' staging '"', "", staging)
     }
     catch
     {
-        if staging != ""
+        if staging != "" && !ExtensionWriterPending(staging)
             DeleteLauncherStagingTree(staging)
         MsgBox("Could not start ZIP import. Windows PowerShell is required.", "Import Extension")
         return
     }
-    handle := DllCall("OpenProcess", "UInt", 0x100001, "Int", 0, "UInt", pid, "Ptr")
-    MacroImport := {PID: pid, ProcessHandle: handle, Folder: staging, Archive: archive, Started: A_TickCount}
+    MacroImport := worker
+    worker.Folder := staging, worker.Archive := archive, worker.Started := A_TickCount
     SetTimer(CheckMacroImport, 200)
     try
     {
@@ -1336,22 +1524,101 @@ ImportMacroPackage(*)
     }
 }
 
-StopMacroImportWorker(pending)
+; Obtain the original worker handle at dispatch, without a PID lookup or
+; shell fallback. The caller supplies the complete existing command line.
+StartLauncherOwnedProcess(executable, command, directory := "", hide := false)
 {
-    handle := pending.ProcessHandle
-    if !handle
-        return !ProcessExist(pending.PID)
+    mutableCommand := Buffer(StrPut(command, "UTF-16") * 2, 0)
+    StrPut(command, mutableCommand, "UTF-16")
+    startup := Buffer(A_PtrSize = 8 ? 104 : 68, 0)
+    NumPut("UInt", startup.Size, startup, 0)
+    if hide
+        ; STARTF_USESHOWWINDOW / SW_HIDE preserve hidden worker presentation.
+        NumPut("UInt", 1, startup, A_PtrSize = 8 ? 60 : 44)
+    info := Buffer(2 * A_PtrSize + 8, 0)
+    job := {PID: 0, ProcessHandle: 0}
+    if !DllCall("Kernel32\CreateProcessW", "Str", executable, "Ptr", mutableCommand.Ptr,
+        "Ptr", 0, "Ptr", 0, "Int", false, "UInt", 0, "Ptr", 0,
+        "Str", directory = "" ? A_WorkingDir : directory,
+        "Ptr", startup.Ptr, "Ptr", info.Ptr, "Int")
+        throw Error("Could not start launcher process.")
+    job.ProcessHandle := NumGet(info, 0, "Ptr")
+    job.PID := NumGet(info, 2 * A_PtrSize, "UInt")
+    DllCall("CloseHandle", "Ptr", NumGet(info, A_PtrSize, "Ptr"))
+    return job
+}
+
+StartTrackedLauncherWorker(executable, command, directory := "", folder := "")
+{
+    global TrackedLauncherWorkers, LauncherDataResetting, DataFile
+    previous := Critical("On")
+    lease := 0
     try
     {
-        if MacroProcessRunning(pending)
-            DllCall("TerminateProcess", "Ptr", handle, "UInt", 1)
-        return DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 1000, "UInt") = 0
+        if LauncherDataResetting
+            throw Error("Launcher data reset is in progress.")
+        lease := TryLauncherSettingsLease(DataFile)
+        if !lease
+            throw Error("Launcher data is busy.")
+        TrackedLauncherWorkers.Capacity := Max(TrackedLauncherWorkers.Capacity, TrackedLauncherWorkers.Count + 1)
+        marker := folder = "" ? "" : PrepareExtensionWriterMarker(folder)
+        try job := StartLauncherOwnedProcess(executable, command, directory, true)
+        catch
+        {
+            if marker != "" && FileRead(marker, "UTF-8") = "tes3np-writer-v1|pending"
+                try FileDelete(marker)
+            throw
+        }
+        TrackedLauncherWorkers[job.ProcessHandle] := job
+        if marker != ""
+        {
+            job.Folder := folder, job.WriterMarker := marker
+            PublishExtensionWriterMarker(marker, job)
+        }
+        return job
     }
     finally
     {
+        if lease
+            DllCall("CloseHandle", "Ptr", lease)
+        Critical(previous)
+    }
+}
+
+StopMacroImportWorker(pending)
+{
+    global TrackedLauncherWorkers
+    previous := Critical("On")
+    try
+    {
+        handle := pending.ProcessHandle
+        if !handle || !TrackedLauncherWorkers.Has(handle) || TrackedLauncherWorkers[handle] != pending
+            return false
+        state := GameProcessWaitState(handle)
+        if state = "running"
+            DllCall("TerminateProcess", "Ptr", handle, "UInt", 1)
+        if DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 1000, "UInt") != 0
+            return false
+        if pending.HasOwnProp("WriterMarker")
+        {
+            ; A positively signaled original handle also resolves a failed
+            ; identity publication in this same launcher session.
+            try
+            {
+                if FileRead(pending.WriterMarker, "UTF-8") = "tes3np-writer-v1|pending"
+                    FileDelete(pending.WriterMarker)
+                else if ExtensionWriterPending(pending.Folder, true)
+                    return false
+            }
+            catch
+                return false
+        }
+        TrackedLauncherWorkers.Delete(handle)
         DllCall("CloseHandle", "Ptr", handle)
         pending.ProcessHandle := 0
+        return true
     }
+    finally Critical(previous)
 }
 
 CheckMacroImport()
@@ -1360,7 +1627,8 @@ CheckMacroImport()
     if !IsObject(MacroImport)
         return
     pending := MacroImport
-    timedOut := pending.ProcessHandle ? MacroProcessRunning(pending) : ProcessExist(pending.PID)
+    timedOut := GameProcessWaitState(pending.ProcessHandle) != "exited"
+        || (pending.HasOwnProp("StopPending") && pending.StopPending)
     if timedOut && A_TickCount - pending.Started < 120000
         return
     SetTimer(CheckMacroImport, 0)
@@ -1368,10 +1636,15 @@ CheckMacroImport()
     try
     {
         workerClosed := StopMacroImportWorker(pending)
+        if !workerClosed
+        {
+            pending.StopPending := true
+            MacroStatus.Text := "Waiting for the ZIP extractor to close..."
+            SetTimer(CheckMacroImport, 1000)
+            return
+        }
         if timedOut
             throw Error("ZIP extraction timed out after 120 seconds.")
-        if !workerClosed
-            throw Error("Could not confirm the ZIP extractor closed.")
         if !FileExist(pending.Folder "\.import-success") || FileExist(pending.Folder "\.import-error")
         {
             detail := FileExist(pending.Folder "\.import-error") ? SubStr(FileRead(pending.Folder "\.import-error", "UTF-8"), 1, 200) : "ZIP extraction helper did not complete. Check that scripts/import-macro.ps1 is present and PowerShell can run."
@@ -1394,10 +1667,13 @@ CheckMacroImport()
     }
     finally
     {
-        MacroImport := 0
-        MacroImportButton.Enabled := true
-        RefreshMacroButtons()
-        ContinueOfficialExtensionUpdates()
+        if workerClosed
+        {
+            MacroImport := 0
+            MacroImportButton.Enabled := true
+            RefreshMacroButtons()
+            ContinueOfficialExtensionUpdates()
+        }
     }
 }
 
@@ -1555,6 +1831,40 @@ AcceptMacroScript(chooser, list, scripts, result, *)
     chooser.Hide()
 }
 
+LaunchLinkedMacroApplication(item, directory)
+{
+    global LauncherDataResetting, DataFile
+    previous := Critical("On"), lease := 0
+    try
+    {
+        if LauncherDataResetting || MacroProcessMayBeLive(item)
+            throw Error("Application process state unavailable.")
+        lease := TryLauncherSettingsLease(DataFile)
+        if !lease
+            throw Error("Launcher data is busy.")
+        MacroReleaseExitedHandle(item)
+        ; Preserve the Windows shell's app launch semantics, including UAC,
+        ; but request its original process handle instead of reopening a PID.
+        info := Buffer(A_PtrSize = 8 ? 112 : 60, 0)
+        NumPut("UInt", info.Size, info, 0)
+        NumPut("UInt", 0x140, info, 4) ; NOCLOSEPROCESS | NOASYNC
+        target := item.Target
+        NumPut("Ptr", StrPtr(target), info, A_PtrSize = 8 ? 24 : 16)
+        NumPut("Ptr", StrPtr(directory), info, A_PtrSize = 8 ? 40 : 24)
+        NumPut("Int", 1, info, A_PtrSize = 8 ? 48 : 28)
+        if !DllCall("Shell32\ShellExecuteExW", "Ptr", info.Ptr, "Int")
+            throw Error("Application launch failed.")
+        item.ProcessHandle := NumGet(info, A_PtrSize = 8 ? 104 : 56, "Ptr")
+        item.TrackingUncertain := !item.ProcessHandle
+    }
+    finally
+    {
+        if lease
+            DllCall("CloseHandle", "Ptr", lease)
+        Critical(previous)
+    }
+}
+
 RunSelectedMacro(*)
 {
     global MacroItems, MacroList, MacroImport
@@ -1574,6 +1884,8 @@ RunSelectedMacro(*)
             OpenNativeMacroPanel(macro, link)
         return
     }
+    if MacroProcessMayBeLive(macro)
+        return
     if !ValidMacroApplication(macro)
         || (macro.Kind != "App" && !ValidMacroEntry(macro.Folder, macro.Entry))
     {
@@ -1590,6 +1902,7 @@ RunSelectedMacro(*)
     if MsgBox("Run " macro.Name "? This tool executes code on your computer. Only run files you trust.", "Run Extension", 0x124) != "Yes"
         return
     if IsObject(MacroImport) || OfficialExtensionRecoveryBlocked(macro.Folder)
+        || !FindInstalledMacroIndex(macro) || MacroProcessMayBeLive(macro)
         return
     sessionAware := false
     launching := true
@@ -1601,7 +1914,7 @@ RunSelectedMacro(*)
             if !ValidMacroApplication(macro)
                 throw Error("App executable is missing")
             SplitPath(macro.Target, , &directory)
-            Run('"' macro.Target '"', directory, , &pid)
+            LaunchLinkedMacroApplication(macro, directory)
         }
         else
         {
@@ -1633,24 +1946,17 @@ RunSelectedMacro(*)
                     return
             }
             else
-                RunExtensionWithData('"' interpreter '" "' entry '"', directory, macro, &pid)
+                RunExtensionWithData(interpreter, '"' interpreter '" "' entry '"', directory, macro, &pid)
         }
-        if macro.ProcessHandle
-            DllCall("CloseHandle", "Ptr", macro.ProcessHandle)
-        ; SYNCHRONIZE and PROCESS_TERMINATE bind Stop to this exact process.
-        macro.ProcessHandle := DllCall("OpenProcess", "UInt", sessionAware ? 0x101001 : 0x100001, "Int", 0, "UInt", pid, "Ptr")
-        if !macro.ProcessHandle
+        if macro.Kind = "App"
         {
-            StopUntrackedMacroSession(pid)
-            if ProcessExist(pid)
+            if !macro.ProcessHandle
             {
+                macro.TrackingUncertain := true
                 macro.LastError := "Process tracking unavailable"
                 RefreshMacroButtons()
                 return
             }
-            macro.LastError := ""
-            RefreshMacroButtons()
-            return
         }
         macro.LastError := ""
         MacroList.Modify(row, , macro.Name, "Running", MacroTypeLabel(macro))
@@ -1701,18 +2007,26 @@ StopSelectedMacro(*)
 
 RefreshMacroProcesses()
 {
-    global MacroItems, MacroList
+    global MacroItems, MacroList, DetachedMacroProcesses
     if !IsObject(MacroList)
         return
-    for row, macro in MacroItems
-        if macro.ProcessHandle && !MacroProcessRunning(macro)
+    PollMacroSessionLinks()
+    released := []
+    for folder, item in DetachedMacroProcesses
+        if !MacroProcessMayBeLive(item) && !(item.HasOwnProp("Launching") && item.Launching)
         {
-            DllCall("CloseHandle", "Ptr", macro.ProcessHandle)
-            macro.ProcessHandle := 0
+            MacroReleaseExitedHandle(item)
+            released.Push(folder)
+        }
+    for folder in released
+        DetachedMacroProcesses.Delete(folder)
+    for row, macro in MacroItems
+        if macro.ProcessHandle && GameProcessWaitState(macro.ProcessHandle) = "exited"
+        {
+            MacroReleaseExitedHandle(macro)
             MacroList.Modify(row, , macro.Name,
                 ValidMacroApplication(macro) ? "Ready" : "Missing", MacroTypeLabel(macro))
         }
-    PollMacroSessionLinks()
     RefreshMacroSourceChanges()
     RefreshMacroButtons()
 }
@@ -1733,13 +2047,13 @@ RemoveInstalledMacroItem(macro, officialId := "")
     global MacroPage, MacroItems, MacroList, MacroScrollOffset, MacroNameEdit, MacroImport
     if IsObject(MacroImport) || !FindInstalledMacroIndex(macro)
         || (officialId != "" && FindOfficialExtension(officialId) != macro)
-        || MacroProcessRunning(macro) || OfficialExtensionRecoveryBlocked(macro.Folder)
+        || MacroProcessMayBeLive(macro) || OfficialExtensionRecoveryBlocked(macro.Folder)
         || (macro.HasOwnProp("Launching") && macro.Launching)
         return
     if MsgBox(ExtensionRemovalDescription(macro), "Remove Extension", 0x124) != "Yes"
         return
     row := FindInstalledMacroIndex(macro)
-    if !row || IsObject(MacroImport) || MacroProcessRunning(macro) || OfficialExtensionRecoveryBlocked(macro.Folder)
+    if !row || IsObject(MacroImport) || MacroProcessMayBeLive(macro) || OfficialExtensionRecoveryBlocked(macro.Folder)
         || (officialId != "" && FindOfficialExtension(officialId) != macro)
         || (macro.HasOwnProp("Launching") && macro.Launching)
         return
@@ -1769,7 +2083,7 @@ RemoveInstalledMacroItem(macro, officialId := "")
 
 CleanupMacros()
 {
-    global MacroImport, MacroItems
+    global MacroImport, MacroItems, DetachedMacroProcesses
     CleanupOfficialCatalog()
     SetTimer(CheckMacroImport, 0)
     SetTimer(RefreshMacroProcesses, 0)
@@ -1783,17 +2097,17 @@ CleanupMacros()
     }
     ; Macro scripts remain launcher-owned; linked apps should remain running
     ; if the user closes TES3NP instead of being forcibly terminated.
+    owned := []
     for macro in MacroItems
-    {
+        owned.Push(macro)
+    for _, macro in DetachedMacroProcesses
+        owned.Push(macro)
+    for macro in owned
         if macro.Kind != "App" && MacroProcessRunning(macro)
             StopTrackedMacroProcess(macro.ProcessHandle)
-        if macro.ProcessHandle
-        {
-            DllCall("CloseHandle", "Ptr", macro.ProcessHandle)
-            macro.ProcessHandle := 0
-        }
-    }
     CleanupMacroSessionLinks()
+    for macro in owned
+        MacroReleaseExitedHandle(macro)
 }
 
 ; Single scripts need no archive or manifest. Supporting files belong in a ZIP.
@@ -1848,7 +2162,7 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
             if !selected || selected > MacroItems.Length || MacroItems[selected] != item
                 return false
             RefreshMacroSourceChange(item)
-            if item.SourceChanged || MacroProcessRunning(item) || !ValidMacroEntry(item.Folder, item.Entry)
+            if item.SourceChanged || MacroProcessMayBeLive(item) || !ValidMacroEntry(item.Folder, item.Entry)
                 return false
         }
         if choice.Action = "attach" && !MacroExistingClaimAvailable(choice.Claim)
@@ -1899,10 +2213,19 @@ StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, exis
             ? " --tes3np-maintenance-v1" : ""
         listArg := NativeMacroListLaunchArguments(panelSpec)
         activeRunArg := link.ActiveRunRecovery ? " --tes3np-active-run-v1" : ""
-        RunExtensionWithData('"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg panelOnlyArg existingArg overlayArg maintenanceArg listArg activeRunArg, directory, item, &pid)
-        link.Handle := DllCall("OpenProcess", "UInt", 0x101001, "Int", 0, "UInt", pid, "Ptr")
-        if !link.Handle
-            throw Error("Macro session process tracking unavailable")
+        MacroSessionLinks.Capacity := Max(MacroSessionLinks.Capacity, MacroSessionLinks.Count + 1)
+        RunExtensionWithData(interpreter, '"' interpreter '" "' entry '" --tes3np-session-v1 "' folder '" ' parent ' ' birth panelArg panelOnlyArg existingArg overlayArg maintenanceArg listArg activeRunArg, directory, item, &pid)
+        self := DllCall("GetCurrentProcess", "Ptr"), duplicate := 0
+        if DllCall("DuplicateHandle", "Ptr", self, "Ptr", item.ProcessHandle, "Ptr", self,
+            "Ptr*", &duplicate, "UInt", 0, "Int", false, "UInt", 2)
+            link.Handle := duplicate
+        else
+        {
+            ; The item retains the original handle. Keep the sidecar until
+            ; that exact handle signals; never delete it on duplicate failure.
+            link.Handle := item.ProcessHandle
+            link.BorrowedHandle := true
+        }
         MacroSessionLinks[pid] := link
         SetTimer(PollMacroSessionLinks, 250)
         return true
@@ -2173,9 +2496,11 @@ DetachMacroSessionLink(link)
 
 DisposeMacroSessionLink(link)
 {
+    if link.Handle && GameProcessWaitState(link.Handle) != "exited"
+        return false
     DestroyNativeMacroOverlay(link)
     DetachMacroSessionLink(link)
-    if link.Handle
+    if link.Handle && !(link.HasOwnProp("BorrowedHandle") && link.BorrowedHandle)
         DllCall("CloseHandle", "Ptr", link.Handle)
     link.Handle := 0
     CloseNativeMacroPanelForLink(link)
@@ -2191,10 +2516,11 @@ StopUntrackedMacroSession(pid)
     global MacroSessionLinks
     if MacroSessionLinks.Has(pid)
     {
-        link := MacroSessionLinks.Delete(pid)
+        link := MacroSessionLinks[pid]
         if MacroSessionLinkAlive(link)
             DllCall("TerminateProcess", "Ptr", link.Handle, "UInt", 0)
-        DisposeMacroSessionLink(link)
+        if GameProcessWaitState(link.Handle) = "exited"
+            DisposeMacroSessionLink(MacroSessionLinks.Delete(pid))
     }
 }
 
@@ -2210,11 +2536,11 @@ PollMacroSessionLinks(*)
         dead := []
         for pid, link in MacroSessionLinks
         {
-            if !MacroSessionLinkAlive(link)
-            {
+            state := GameProcessWaitState(link.Handle)
+            if state = "exited"
                 dead.Push(pid)
+            if state != "running"
                 continue
-            }
             RefreshMacroSessionRequest(link)
             RearmDirectMacroSession(link)
         }
@@ -2224,6 +2550,8 @@ PollMacroSessionLinks(*)
         ; Refresh all requests before considering competing waiting links.
         for _, link in MacroSessionLinks
         {
+            if !MacroSessionLinkAlive(link)
+                continue
             TryAttachDirectMacroSession(link)
             PublishMacroSessionLink(link)
             RefreshNativeMacroOverlay(link)
@@ -2339,9 +2667,14 @@ CleanupMacroSessionLinks()
 {
     global MacroSessionLinks
     SetTimer(PollMacroSessionLinks, 0)
-    for _, link in MacroSessionLinks
-        DisposeMacroSessionLink(link)
-    MacroSessionLinks.Clear()
+    ; Preserve live/uncertain sidecars. The exiting launcher cannot assert
+    ; child exit merely by releasing its own handles.
+    dead := []
+    for pid, link in MacroSessionLinks
+        if GameProcessWaitState(link.Handle) = "exited"
+            dead.Push(pid)
+    for pid in dead
+        DisposeMacroSessionLink(MacroSessionLinks.Delete(pid))
 }
 
 
@@ -2434,7 +2767,13 @@ StopTrackedMacroProcess(handle)
                 return true
         }
     }
-    return !!DllCall("TerminateProcess", "Ptr", handle, "UInt", 0)
+    if GameProcessWaitState(handle) = "exited"
+        return true
+    if GameProcessWaitState(handle) != "running"
+        return false
+    if !DllCall("TerminateProcess", "Ptr", handle, "UInt", 0)
+        return false
+    return DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 1500, "UInt") = 0
 }
 
 

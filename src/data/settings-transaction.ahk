@@ -52,7 +52,9 @@ LauncherSettingsIdentity(path)
 ; An uncooperative external writer can still race the final OS replacement.
 MutateLauncherSettings(action, path := "")
 {
-    global DataFile
+    global DataFile, LauncherDataResetting
+    if LauncherDataResetting
+        throw Error("Launcher data reset is in progress.")
     path := path = "" ? DataFile : path
     previous := Critical("On")
     lease := 0, temporary := "", owned := false

@@ -20,25 +20,45 @@ ExtensionDataDirectory(folder, create := false)
     return path
 }
 
-RunExtensionWithData(command, directory, item, &pid)
+RunExtensionWithData(executable, command, directory, item, &pid)
 {
+    global LauncherDataResetting, DataFile
     if !IsObject(item)
-    {
-        Run(command, directory, , &pid)
-        return
-    }
-    path := ExtensionDataDirectory(item.Folder, true)
+        throw Error("Extension process owner unavailable.")
     previous := Critical("On")
-    saved := EnvGet("TES3NP_EXTENSION_DATA")
+    saved := EnvGet("TES3NP_EXTENSION_DATA"), lease := 0
     try
     {
+        if LauncherDataResetting || MacroProcessMayBeLive(item)
+            throw Error("Extension process state unavailable.")
+        lease := TryLauncherSettingsLease(DataFile)
+        if !lease
+            throw Error("Launcher data is busy.")
+        MacroReleaseExitedHandle(item)
+        path := ExtensionDataDirectory(item.Folder, true)
         EnvSet("TES3NP_EXTENSION_DATA", path)
-        Run(command, directory, , &pid)
+        marker := PrepareExtensionWriterMarker(item.Folder)
+        try worker := StartLauncherOwnedProcess(executable, command, directory)
+        catch
+        {
+            if FileRead(marker, "UTF-8") = "tes3np-writer-v1|pending"
+                try FileDelete(marker)
+            throw
+        }
+        item.ProcessHandle := worker.ProcessHandle
+        item.WriterMarker := marker
+        pid := worker.PID
+        PublishExtensionWriterMarker(marker, worker)
     }
     finally
     {
         try EnvSet("TES3NP_EXTENSION_DATA", saved)
-        finally Critical(previous)
+        finally
+        {
+            if lease
+                DllCall("CloseHandle", "Ptr", lease)
+            Critical(previous)
+        }
     }
 }
 
@@ -630,8 +650,8 @@ ExtensionDeleteOwnedContents(folder, top := false, depth := 0)
 
 RemoveOwnedExtensionPackage(folder)
 {
-    if !ExtensionOwnedPackage(folder)
-        throw Error("Unverified extension package.")
+    if !ExtensionOwnedPackage(folder) || ExtensionWriterPending(folder, true)
+        throw Error("Unverified extension package or unresolved writer.")
     ExtensionCheckRemovalTree(folder)
     metadata := folder "\.tes3np-package.ini"
     raw := FileRead(metadata, "RAW")
@@ -792,11 +812,18 @@ ExtensionCopyLegacyData(folder, data, source, names)
 
 ExtensionLegacyWriterRunning(item, path)
 {
-    global MacroItems
+    global MacroItems, DetachedMacroProcesses
+    if DetachedMacroProcesses.Count || ExtensionWriterRecordsPending(item.Folder, true)
+        return true
     key := ExtensionPathKey(path)
     for other in MacroItems
     {
-        if other = item || other.Kind != "Macro" || !MacroProcessRunning(other)
+        if other = item || other.Kind != "Macro"
+            continue
+        if (other.HasOwnProp("Launching") && other.Launching)
+            || (MacroProcessMayBeLive(other) && !MacroProcessRunning(other))
+            return true
+        if !MacroProcessMayBeLive(other)
             continue
         for record in ExtensionScanPaths(other.Folder).Paths
             if ExtensionPathsOverlap(record.Key, key)
@@ -951,43 +978,94 @@ ExtensionTransferTargetReady(item, firstRun)
 {
     global MacroImport
     return !IsObject(MacroImport) && FindInstalledMacroIndex(item)
-        && !MacroProcessRunning(item) && !OfficialExtensionRecoveryBlocked(item.Folder)
+        && !MacroProcessMayBeLive(item) && !OfficialExtensionRecoveryBlocked(item.Folder)
         && (firstRun || !(item.HasOwnProp("Launching") && item.Launching))
 }
 
 ExtensionTransferWritersStopped(item)
 {
-    global MacroItems
+    global MacroItems, DetachedMacroProcesses
+    if DetachedMacroProcesses.Count || ExtensionWriterRecordsPending(item.Folder)
+        return false
     ; Unknown dynamic paths cannot prove that another script is not a
     ; writer. Require other tracked scripts to be stopped for this copy.
     for other in MacroItems
         if other != item && other.Kind = "Macro"
-            && (MacroProcessRunning(other) || (other.HasOwnProp("Launching") && other.Launching))
+            && (MacroProcessMayBeLive(other) || (other.HasOwnProp("Launching") && other.Launching))
             return false
     return true
 }
 
 ExtensionDataTreeSnapshot(path)
 {
-    if !FileExist(path)
-        return ""
+    attributes := DllCall("GetFileAttributesW", "Str", path, "UInt")
+    failure := A_LastError
+    if attributes = 0xFFFFFFFF
+    {
+        if failure = 2 || failure = 3
+            return ""
+        throw Error("Unable to inspect managed data.")
+    }
+    if !ResourcePlainDirectory(path)
+        throw Error("Invalid managed data directory.")
     records := "", visited := 0, bytes := 0
     CollectOfficialExtensionExtras(path, "", Map(), &records, &visited, &bytes, 1)
     return "present" Chr(10) Sort(records, "C")
 }
 
+; The journal contains the exact bounded canonical snapshots (including each
+; file's SHA-256 and empty directories). It is local recovery data, not a
+; signature or a claim about uncooperative external writers.
+ExtensionDataImportJournal(original, proposed)
+{
+    if (original != "" && InStr(original, "present" Chr(10)) != 1)
+        || InStr(proposed, "present" Chr(10)) != 1
+        throw Error("Invalid managed data snapshot.")
+    return "tes3np-data-import-v2" Chr(10) StrLen(original) Chr(10) original proposed
+}
+
+ReadExtensionDataImportJournal(marker)
+{
+    SplitPath(marker, , &parent)
+    attributes := ResourceAttributes(marker)
+    if !ResourcePlainDirectory(parent) || attributes = 0xFFFFFFFF
+        || (attributes & 0x410) || FileGetSize(marker) > 4194304
+        throw Error("Invalid managed data journal.")
+    contents := FileRead(marker, "UTF-8")
+    if contents == "tes3np-data-import-v1"
+        return {Version: 1, Contents: contents}
+    prefix := "tes3np-data-import-v2" Chr(10)
+    if SubStr(contents, 1, StrLen(prefix)) != prefix
+        throw Error("Unknown managed data journal.")
+    body := SubStr(contents, StrLen(prefix) + 1)
+    delimiter := InStr(body, Chr(10))
+    count := delimiter ? SubStr(body, 1, delimiter - 1) : ""
+    if !RegExMatch(count, "\A(?:0|[1-9][0-9]{0,6})\z")
+        throw Error("Invalid managed data journal length.")
+    payload := SubStr(body, delimiter + 1)
+    length := Integer(count)
+    if length >= StrLen(payload)
+        throw Error("Incomplete managed data journal.")
+    original := length ? SubStr(payload, 1, length) : ""
+    proposed := SubStr(payload, length + 1)
+    if !(ExtensionDataImportJournal(original, proposed) == contents)
+        throw Error("Invalid managed data journal snapshots.")
+    return {Version: 2, Contents: contents, Original: original, Proposed: proposed}
+}
+
 ExtensionDataImportPending(folder)
 {
-    Loop Files folder "\.tes3np-data-import-*", "D"
+    Loop Files folder "\.tes3np-data-import-*", "FD"
         if RegExMatch(A_LoopFileName, "i)\A\.tes3np-data-import-[0-9a-f]{32}\z")
-            && (InStr(A_LoopFileAttrib, "L") || FileExist(A_LoopFileFullPath "\pending"))
+            && (!InStr(A_LoopFileAttrib, "D") || InStr(A_LoopFileAttrib, "L")
+                || FileExist(A_LoopFileFullPath "\pending"))
             return true
     return false
 }
 
 RecoverExtensionDataImportStage(folder, stage)
 {
-    if !ExtensionOwnedPackage(folder) || !IsPlainLauncherFolder(stage)
+    if !ExtensionOwnedPackage(folder) || !ResourcePlainDirectory(stage)
         return false
     SplitPath(stage, &leaf, &parent)
     if parent != folder || !RegExMatch(leaf, "i)\A\.tes3np-data-import-[0-9a-f]{32}\z")
@@ -996,21 +1074,43 @@ RecoverExtensionDataImportStage(folder, stage)
     backup := stage "\backup", replacement := stage "\replacement"
     if !FileExist(marker)
         return true
-    if RegExMatch(FileExist(marker), "[DL]") || FileGetSize(marker) > 64
-        || FileRead(marker, "UTF-8") != "tes3np-data-import-v1"
-        return false
-    for path in [data, backup, replacement]
-        if FileExist(path) && !IsPlainLauncherFolder(path)
-            return false
-    if DirExist(backup)
+    journal := ReadExtensionDataImportJournal(marker)
+    current := ExtensionDataTreeSnapshot(data)
+    saved := ExtensionDataTreeSnapshot(backup)
+    staged := ExtensionDataTreeSnapshot(replacement)
+    if journal.Version = 1
     {
-        if !DirExist(data)
-            DirMove(backup, data)
-        else if DirExist(replacement)
+        ; Legacy records cannot establish a completed replacement. Retain
+        ; ambiguous data and backups; only restore into an absent target.
+        if current != "" || saved = ""
             return false
-        ; If the new tree is already in place, retain the original backup.
+        DirMove(backup, data)
+        if !(ExtensionDataTreeSnapshot(data) == saved)
+            return false
     }
-    else if !DirExist(data) && !DirExist(replacement)
+    else
+    {
+        original := journal.Original, proposed := journal.Proposed
+        if current == proposed && staged = "" && saved == original
+        {
+            ; The exact replacement is installed and the old tree retained.
+        }
+        else if current == original && saved = ""
+            && (staged == proposed || (original != "" && staged = ""))
+        {
+            ; No original was moved, or rollback restored it. No data loss.
+        }
+        else if current = "" && original != "" && saved == original
+            && (staged = "" || staged == proposed)
+        {
+            DirMove(backup, data)
+            if !(ExtensionDataTreeSnapshot(data) == original)
+                return false
+        }
+        else
+            return false
+    }
+    if !(ReadExtensionDataImportJournal(marker).Contents == journal.Contents)
         return false
     FileDelete(marker)
     return true
@@ -1020,13 +1120,22 @@ RecoverExtensionDataImports(folder)
 {
     try
     {
-        if !ExtensionOwnedPackage(folder)
+        if !ExtensionOwnedPackage(folder) || ExtensionWriterPending(folder)
             return false
-        Loop Files folder "\.tes3np-data-import-*", "D"
-            if RegExMatch(A_LoopFileName, "i)\A\.tes3np-data-import-[0-9a-f]{32}\z")
-                && !RecoverExtensionDataImportStage(folder, A_LoopFileFullPath)
+        pending := []
+        Loop Files folder "\.tes3np-data-import-*", "FD"
+        {
+            if !RegExMatch(A_LoopFileName, "i)\A\.tes3np-data-import-[0-9a-f]{32}\z")
+                continue
+            if !ResourcePlainDirectory(A_LoopFileFullPath)
                 return false
-        return true
+            if FileExist(A_LoopFileFullPath "\pending")
+                pending.Push(A_LoopFileFullPath)
+        }
+        ; Two journals cannot establish an unambiguous recovery order.
+        if pending.Length > 1
+            return false
+        return !pending.Length || RecoverExtensionDataImportStage(folder, pending[1])
     }
     catch
         return false
@@ -1038,9 +1147,9 @@ RecoverExtensionDataImports(folder)
 CopyCompatibleExtensionData(folder, source, names, expected)
 {
     folderKey := ExtensionPathKey(folder), sourceKey := ExtensionPathKey(source)
-    if !ExtensionOwnedPackage(folder) || !IsPlainLauncherFolder(source)
+    if !ExtensionOwnedPackage(folder) || !ResourcePlainDirectory(folder) || !ResourcePlainDirectory(source)
         || folderKey = "" || sourceKey = "" || ExtensionPathsOverlap(folderKey, sourceKey)
-        || ExtensionDataImportPending(folder) || !expected.Count
+        || ExtensionWriterPending(folder) || ExtensionDataImportPending(folder) || !expected.Count
         throw Error("Invalid data transfer source or destination.")
     if !ExtensionTransferHashesEqual(expected, ExtensionTransferFileHashes(source, names))
         throw Error("Source files changed before import.")
@@ -1050,10 +1159,12 @@ CopyCompatibleExtensionData(folder, source, names, expected)
     if FileExist(stage)
         throw Error("Data import staging already exists.")
     replacement := stage "\replacement", backup := stage "\backup", marker := stage "\pending"
-    installedNew := false
+    journalPublished := false, stageOwned := false
     try
     {
-        DirCreate(replacement)
+        ResourceEnsureDirectory(stage, true)
+        stageOwned := true
+        ResourceEnsureDirectory(replacement, true)
         if original != ""
         {
             visited := 0, bytes := 0
@@ -1074,31 +1185,44 @@ CopyCompatibleExtensionData(folder, source, names, expected)
         if !ExtensionTransferHashesEqual(expected, ExtensionTransferFileHashes(source, names))
             || !(ExtensionDataTreeSnapshot(data) == original)
             throw Error("Data changed during import.")
-        FileAppend("tes3np-data-import-v1", marker, "UTF-8-RAW")
-        if FileRead(marker, "UTF-8") != "tes3np-data-import-v1"
+        journal := ExtensionDataImportJournal(original, proposed)
+        temporaryMarker := stage "\pending.tmp"
+        if FileExist(marker) || FileExist(temporaryMarker) || !ResourcePlainDirectory(stage)
+            throw Error("Unexpected data recovery journal.")
+        FileAppend(journal, temporaryMarker, "UTF-8-RAW")
+        if !(ReadExtensionDataImportJournal(temporaryMarker).Contents == journal)
             throw Error("Could not record data recovery.")
+        if !DllCall("MoveFileExW", "Str", temporaryMarker, "Str", marker, "UInt", 8, "Int")
+            throw Error("Could not publish data recovery.")
+        journalPublished := true
+        if !(ReadExtensionDataImportJournal(marker).Contents == journal)
+            || !(ExtensionDataTreeSnapshot(data) == original)
+            || !(ExtensionDataTreeSnapshot(replacement) == proposed)
+            || ExtensionDataTreeSnapshot(backup) != ""
+            throw Error("Managed data changed before installation.")
         if original != ""
             DirMove(data, backup)
         DirMove(replacement, data)
-        installedNew := true
         if !(ExtensionDataTreeSnapshot(data) == proposed)
+            || !(ExtensionDataTreeSnapshot(backup) == original)
+            || ExtensionDataTreeSnapshot(replacement) != ""
+            || !(ReadExtensionDataImportJournal(marker).Contents == journal)
             throw Error("Imported data verification failed.")
         FileDelete(marker)
+        journalPublished := false
         return DirExist(backup) ? backup : ""
     }
     catch
     {
-        ; Never delete either original on failure. Restore the original
-        ; tree if the replacement has not completed or cannot be verified.
-        if installedNew && IsPlainLauncherFolder(data) && !FileExist(replacement)
-            try DirMove(data, replacement)
-        if FileExist(marker)
+        ; Never move or delete an unverified installed tree on failure.
+        ; Recovery may only restore an intact backup into an absent target.
+        if journalPublished && FileExist(marker)
             try RecoverExtensionDataImportStage(folder, stage)
         throw Error("Data import did not complete. Original source data was not modified. Reopen the launcher if recovery is required.")
     }
     finally
     {
-        if !FileExist(marker) && !FileExist(backup)
+        if stageOwned && !journalPublished && !FileExist(marker) && !FileExist(backup)
             try DeleteLauncherStagingTree(stage)
     }
 }

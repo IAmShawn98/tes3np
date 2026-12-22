@@ -452,13 +452,20 @@ StopLauncherUnreadReleaseCount()
     global LauncherUnreadReleaseJob
     SetTimer(PollLauncherUnreadReleaseCount, 0)
     job := LauncherUnreadReleaseJob
-    LauncherUnreadReleaseJob := 0
     if IsObject(job)
     {
         ; Stop only the process handle owned by this job, never a recycled PID.
         try
-            if StopMacroImportWorker(job)
-                CleanupUnreadReleaseCountFiles(job)
+        {
+            if !StopMacroImportWorker(job)
+            {
+                job.StopPending := true
+                SetTimer(PollLauncherUnreadReleaseCount, 1000)
+                return
+            }
+            LauncherUnreadReleaseJob := 0
+            CleanupUnreadReleaseCountFiles(job)
+        }
     }
 }
 
@@ -485,11 +492,10 @@ StartLauncherUnreadReleaseCount(installed, latest)
         . '" -ReleaseOutputPath "' releaseFile '" -HotfixOutputPath "' hotfixFile '"'
     try
     {
-        Run(command, A_ScriptDir, "Hide", &pid)
-        handle := DllCall("OpenProcess", "UInt", 0x100001, "Int", 0, "UInt", pid, "Ptr")
-        LauncherUnreadReleaseJob := {Pid: pid, ProcessHandle: handle, Start: A_TickCount,
-            Installed: installed, Latest: latest,
-            ReleaseFile: releaseFile, HotfixFile: hotfixFile}
+        job := StartTrackedLauncherWorker(powershell, command, A_ScriptDir)
+        job.Start := A_TickCount, job.Installed := installed, job.Latest := latest
+        job.ReleaseFile := releaseFile, job.HotfixFile := hotfixFile
+        LauncherUnreadReleaseJob := job
         SetTimer(PollLauncherUnreadReleaseCount, 200)
     }
     catch Error as err
@@ -510,22 +516,28 @@ PollLauncherUnreadReleaseCount(*)
     }
     if A_TickCount - job.Start > 60000
     {
+        if !job.HasOwnProp("StopPending")
+            LogLauncherEvent("UPDATE | Unread published-release count timed out.")
         StopLauncherUnreadReleaseCount()
-        LogLauncherEvent("UPDATE | Unread published-release count timed out.")
         return
     }
-    if (job.ProcessHandle ? MacroProcessRunning(job) : ProcessExist(job.Pid))
+    if GameProcessWaitState(job.ProcessHandle) != "exited"
         return
     Critical("On")
     if job != LauncherUnreadReleaseJob
         return
     SetTimer(PollLauncherUnreadReleaseCount, 0)
-    LauncherUnreadReleaseJob := 0
     closed := false
     try
     {
         closed := StopMacroImportWorker(job)
-        if !closed || !FileExist(job.ReleaseFile) || !FileExist(job.HotfixFile)
+        if !closed
+        {
+            SetTimer(PollLauncherUnreadReleaseCount, 1000)
+            return
+        }
+        LauncherUnreadReleaseJob := 0
+        if !FileExist(job.ReleaseFile) || !FileExist(job.HotfixFile)
             throw Error("GitHub published-history scan did not complete.")
         records := []
         AddPublishedNoteRecords(FileRead(job.ReleaseFile, "UTF-8"), records)

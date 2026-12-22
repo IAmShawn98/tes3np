@@ -1,5 +1,6 @@
 ; Chat Host runs WebView2 in a child window of the launcher.
 global EmbeddedChatPid := 0
+global EmbeddedChatHandle := 0
 ; Status 3 is local startup verification only; host IPC remains 0-2.
 global LauncherServerStatus := 3
 global LauncherServerStatusFontSize := 16
@@ -62,7 +63,10 @@ WebView2RuntimeAvailable()
 
 StartEmbeddedInGameChat()
 {
-    global EmbeddedChatPid, LauncherGui, LauncherBaseWidth
+    global EmbeddedChatPid, EmbeddedChatHandle, LauncherGui, LauncherBaseWidth
+    global LauncherDataResetting, DataFile
+    if LauncherDataResetting
+        return
     host := A_ScriptDir "\chat-host\tes3np.ChatHost.exe"
     EnsureEmbeddedChatHostCurrent(host)
     if !WebView2RuntimeAvailable()
@@ -74,11 +78,27 @@ StartEmbeddedInGameChat()
         ShowLauncherDiscordLoginIfLoading()
         return
     }
-    if EmbeddedChatPid && ProcessExist(EmbeddedChatPid)
+    if EmbeddedChatHandle && GameProcessWaitState(EmbeddedChatHandle) != "exited"
         return
+    previous := Critical("On")
+    lease := 0
     try
     {
-        Run('"' host '" ' LauncherGui.Hwnd ' ' LauncherBaseWidth, A_ScriptDir, , &EmbeddedChatPid)
+        if LauncherDataResetting
+            return
+        lease := TryLauncherSettingsLease(DataFile)
+        if !lease
+        {
+            SetTimer(StartEmbeddedInGameChat, -500)
+            return
+        }
+        if EmbeddedChatHandle
+        {
+            DllCall("CloseHandle", "Ptr", EmbeddedChatHandle)
+            EmbeddedChatHandle := 0, EmbeddedChatPid := 0
+        }
+        child := StartLauncherOwnedProcess(host, '"' host '" ' LauncherGui.Hwnd ' ' LauncherBaseWidth, A_ScriptDir)
+        EmbeddedChatHandle := child.ProcessHandle, EmbeddedChatPid := child.PID
         ; Keep sign-in available if startup never receives a Discord account state.
         SetTimer(ShowLauncherDiscordLoginIfLoading, -60000)
         LogLauncherEvent("CHAT | Started WebView2 host (PID " EmbeddedChatPid ").")
@@ -90,22 +110,39 @@ StartEmbeddedInGameChat()
         SetLauncherServerStatus(0)
         ShowLauncherDiscordLoginIfLoading()
     }
+    finally
+    {
+        if lease
+            DllCall("CloseHandle", "Ptr", lease)
+        Critical(previous)
+    }
 }
 
-StopEmbeddedInGameChat()
+StopEmbeddedInGameChat(gracefulOnly := false)
 {
-    global EmbeddedChatPid
+    global EmbeddedChatPid, EmbeddedChatHandle
     SetLauncherServerStatus(0)
     ReleaseLauncherDiscordAvatar()
-    pid := EmbeddedChatPid
-    if !pid
-        return
-    try
-        if SendLauncherChatCommand(14)
-            ProcessWaitClose(pid, 5)
-    if ProcessExist(pid)
-        try ProcessClose(pid)
-    EmbeddedChatPid := 0
+    handle := EmbeddedChatHandle
+    if !handle
+        return !EmbeddedChatPid
+    state := GameProcessWaitState(handle)
+    if state = "running"
+    {
+        try SendLauncherChatCommand(14)
+        if DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 5000, "UInt") != 0
+            && !gracefulOnly && GameProcessWaitState(handle) = "running"
+        {
+            ; Ordinary shutdown may stop only the original owned host.
+            DllCall("TerminateProcess", "Ptr", handle, "UInt", 1)
+            DllCall("WaitForSingleObject", "Ptr", handle, "UInt", 1000, "UInt")
+        }
+    }
+    if GameProcessWaitState(handle) != "exited"
+        return false
+    DllCall("CloseHandle", "Ptr", handle)
+    EmbeddedChatHandle := 0, EmbeddedChatPid := 0
+    return true
 }
 
 CreateLauncherDiscordAccount()
@@ -404,8 +441,9 @@ LauncherDiscordSignOutFailed(wParam, sender, msg, hwnd)
 
 SendLauncherChatCommand(command, targetHwnd := 0)
 {
-    global EmbeddedChatPid
-    if !EmbeddedChatPid
+    global EmbeddedChatPid, EmbeddedChatHandle
+    if !EmbeddedChatPid || GameProcessWaitState(EmbeddedChatHandle) != "running"
+        || DllCall("GetProcessId", "Ptr", EmbeddedChatHandle, "UInt") != EmbeddedChatPid
         return false
     ; Hidden windows must remain addressable while chat is collapsed.
     oldHidden := A_DetectHiddenWindows
@@ -417,7 +455,7 @@ SendLauncherChatCommand(command, targetHwnd := 0)
             try title := WinGetTitle("ahk_id " chatHwnd)
             catch
                 continue
-            if title = "tes3np Chat Host"
+            if title = "tes3np Chat Host" && GameProcessWaitState(EmbeddedChatHandle) = "running"
                 return DllCall("PostMessageW", "Ptr", chatHwnd, "UInt", 0x8331, "Ptr", command, "Ptr", targetHwnd) != 0
         }
         LogLauncherEvent("Chat command " command " failed: tes3np Chat Host window not found.")
