@@ -339,6 +339,106 @@ SetLoadingCardProgress(panel, message, progress)
     PaintButtonNow(panel.Hwnd)
 }
 
+; Reset releases every cache-backed renderer/font before removing AppData.
+; Render the final two states through the existing loading painter into
+; ordinary GDI bitmaps first; the independent Static owns no themed resources.
+CaptureResetLoadingBitmap(panel, message, progress, width, height)
+{
+    global ButtonFaces
+    handle := panel.Hwnd, face := ButtonFaces[handle]
+    dc := DllCall("GetDC", "Ptr", handle, "Ptr")
+    memory := 0, bitmap := 0, selected := 0, complete := false
+    oldProgress := face.Progress
+    hadText := face.HasOwnProp("ProgressText")
+    oldText := hadText ? face.ProgressText : ""
+    try
+    {
+        if !dc
+            throw Error("Reset loading surface is unavailable.")
+        memory := DllCall("CreateCompatibleDC", "Ptr", dc, "Ptr")
+        bitmap := DllCall("CreateCompatibleBitmap", "Ptr", dc, "Int", width, "Int", height, "Ptr")
+        if !memory || !bitmap
+            throw Error("Reset loading bitmap could not be created.")
+        selected := DllCall("SelectObject", "Ptr", memory, "Ptr", bitmap, "Ptr")
+        if !selected || selected = -1
+            throw Error("Reset loading bitmap could not be selected.")
+        face.Progress := progress, face.ProgressText := message
+        PaintLoadingPanel(handle, memory, width, height)
+        complete := true
+        return bitmap
+    }
+    finally
+    {
+        face.Progress := oldProgress
+        if hadText
+            face.ProgressText := oldText
+        else if face.HasOwnProp("ProgressText")
+            face.DeleteProp("ProgressText")
+        if selected && selected != -1
+            DllCall("SelectObject", "Ptr", memory, "Ptr", selected)
+        if memory
+            DllCall("DeleteDC", "Ptr", memory)
+        if dc
+            DllCall("ReleaseDC", "Ptr", handle, "Ptr", dc)
+        if bitmap && !complete
+            DllCall("DeleteObject", "Ptr", bitmap)
+    }
+}
+
+CreateResetLoadingHandoff()
+{
+    global InterfaceFrameCover
+    if !IsObject(InterfaceFrameCover) || !IsObject(InterfaceFrameCover.Panel)
+        throw Error("Reset loading presentation is unavailable.")
+    panel := InterfaceFrameCover.Panel
+    rect := Buffer(16, 0)
+    if !DllCall("GetWindowRect", "Ptr", panel.Hwnd, "Ptr", rect)
+        throw Error("Reset loading position is unavailable.")
+    x := NumGet(rect, 0, "Int"), y := NumGet(rect, 4, "Int")
+    w := NumGet(rect, 8, "Int") - x, h := NumGet(rect, 12, "Int") - y
+    if w <= 0 || h <= 0
+        throw Error("Reset loading dimensions are invalid.")
+    feedback := {Window: 0, Face: 0, ResetBitmap: 0, ReloadBitmap: 0}
+    try
+    {
+        feedback.ResetBitmap := CaptureResetLoadingBitmap(panel, "Resetting AppData...", 0.7, w, h)
+        feedback.ReloadBitmap := CaptureResetLoadingBitmap(panel, "Preparing to reload launcher...", 1, w, h)
+        feedback.Window := Gui("-Caption -Border -DPIScale +AlwaysOnTop +ToolWindow +E0x08000000", "tes3np — Reset AppData")
+        feedback.Face := feedback.Window.Add("Custom", "ClassStatic x0 y0 w" w " h" h " +0xE")
+        DllCall("SendMessageW", "Ptr", feedback.Face.Hwnd, "UInt", 0x172, "Ptr", 0, "Ptr", feedback.ResetBitmap)
+        feedback.Window.Show("NA x" x " y" y " w" w " h" h)
+        DllCall("RedrawWindow", "Ptr", feedback.Window.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x185)
+        return feedback
+    }
+    catch
+    {
+        DestroyResetLoadingHandoff(feedback)
+        throw
+    }
+}
+
+ShowResetReloadFeedback(feedback)
+{
+    if !IsObject(feedback) || !LiveInterfaceWindowHwnd(feedback.Window)
+        throw Error("Reset reload presentation is unavailable.")
+    DllCall("SendMessageW", "Ptr", feedback.Face.Hwnd, "UInt", 0x172, "Ptr", 0, "Ptr", feedback.ReloadBitmap)
+    DllCall("RedrawWindow", "Ptr", feedback.Window.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x185)
+}
+
+DestroyResetLoadingHandoff(feedback)
+{
+    if !IsObject(feedback)
+        return
+    if IsObject(feedback.Face)
+        try DllCall("SendMessageW", "Ptr", feedback.Face.Hwnd, "UInt", 0x172, "Ptr", 0, "Ptr", 0)
+    if IsObject(feedback.Window)
+        try feedback.Window.Destroy()
+    for bitmap in [feedback.ResetBitmap, feedback.ReloadBitmap]
+        if bitmap
+            DllCall("DeleteObject", "Ptr", bitmap)
+    feedback.ResetBitmap := 0, feedback.ReloadBitmap := 0
+}
+
 ReportLoadingFailure(err)
 {
     static reported := false

@@ -29,6 +29,8 @@ RunLauncherChecks(args)
         case "--check-macro-regressions":
             CheckMacroRegressionFixtures()
             ExitApp(0)
+        case "--check-reset-restart-handoff":
+            ExitApp(CheckResetRestartHandoffFixture() ? 0 : 238)
         case "--check":
             if !CheckBackupExecutablePaths()
                 ExitApp(225)
@@ -50,6 +52,8 @@ RunLauncherChecks(args)
                 ExitApp(227)
             if !CheckResetTreeDeleteSharingFixture()
                 ExitApp(237)
+            if !CheckResetRestartHandoffFixture()
+                ExitApp(238)
             CheckCrashRecoveryProfiles()
         case "--check-expansion-ui":
             CheckExpansionProgressBindings()
@@ -959,7 +963,7 @@ CheckResetPresentationRelease()
     global LauncherGui, ButtonPaint, LauncherDataResetting, LauncherMorrowindFontLoaded
     global BundledResourceRoot
     root := A_Temp "\tes3np-reset-renderer-" NewLauncherFileId()
-    image := 0
+    image := 0, feedback := 0
     DirCreate(root)
     try
     {
@@ -981,23 +985,121 @@ CheckResetPresentationRelease()
         child := Gui("+Owner" owner, "Reset owned fixture")
         childHwnd := child.Hwnd
         AddStyledButton(child, 10, 10, 100, 25, "Fixture", (*) => 0)
-        LauncherGui.Show("Hide w180 h100")
+        LauncherGui.Show("NA w480 h360")
         child.Show("Hide w130 h75")
+        BeginInterfaceUpdate(LauncherGui, "Preparing to reset launcher data...", true, 5)
+        SetInterfaceLoadingText("Closing launcher services...")
+        feedback := CreateResetLoadingHandoff()
+        feedbackHwnd := feedback.Window.Hwnd
         LauncherDataResetting := true
-        DisposeLauncherResetPresentation()
+        DisposeLauncherResetPresentation(feedbackHwnd)
         if DllCall("IsWindow", "Ptr", owner) || DllCall("IsWindow", "Ptr", childHwnd)
             || !ButtonPaint.Disposed || LauncherMorrowindFontLoaded
+            || !DllCall("IsWindow", "Ptr", feedbackHwnd)
             || !LauncherResetTreeDeletable(root)
             throw Error("Reset teardown did not release the disposable resource or native windows.")
         DirDelete(root, true)
         if DirExist(root)
             throw Error("Reset fixture resource directory survived cleanup.")
+        ShowResetReloadFeedback(feedback)
+        DestroyResetLoadingHandoff(feedback)
+        if DllCall("IsWindow", "Ptr", feedbackHwnd)
+            throw Error("Reset loading handoff survived cleanup.")
     }
     finally
     {
+        DestroyResetLoadingHandoff(feedback)
         if image
             DllCall("gdiplus\GdipDisposeImage", "Ptr", image)
         try DirDelete(root, true)
+    }
+}
+
+; Verify the exact restart worker with disposable native processes, not the
+; real launcher/profile. A replacement may start only after commit AND exit.
+CheckResetRestartHandoffFixture()
+{
+    root := A_Temp "\tes3np-reset-restart-" NewLauncherFileId()
+    DirCreate(root)
+    try
+    {
+        for mode in ["success", "uncommitted", "root-present", "parent-failure"]
+            if !CheckResetRestartHandoffCase(root, mode)
+                return false
+        return true
+    }
+    finally
+    {
+        try DirDelete(root, true)
+    }
+}
+
+CheckResetRestartHandoffCase(root, mode)
+{
+    folder := root "\" mode, profile := folder "\profile", marker := folder "\replacement.txt"
+    DirCreate(folder)
+    if mode = "root-present"
+        DirCreate(profile)
+    eventName := "Local\TES3NP.Reset.Fixture." NewLauncherFileId()
+    release := 0, parent := 0, waiter := 0
+    powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
+    try
+    {
+        release := NewResetRestartEvent(eventName)
+        parentScript := "$e=[Threading.EventWaitHandle]::OpenExisting('" PsQuote(eventName) "'); if (!$e.WaitOne(30000)) { exit 3 }; exit " (mode = "parent-failure" ? 5 : 0)
+        parentCommand := '"' powershell '" -NoProfile -NonInteractive -EncodedCommand ' ResetRestartEncodedCommand(parentScript)
+        parent := StartLauncherOwnedProcess(powershell, parentCommand, folder, true)
+        birth := ProcessCreationStamp(parent.ProcessHandle)
+        replacementScript := "[IO.File]::WriteAllText('" PsQuote(marker) "','fresh')"
+        replacementArgs := "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " ResetRestartEncodedCommand(replacementScript)
+        waiter := StartResetRestartWorker(parent.PID, birth, powershell, replacementArgs, folder, profile, false, mode = "uncommitted" ? 3000 : 15000)
+        if mode != "uncommitted"
+            CommitResetRestartWorker(waiter)
+        if FileExist(marker) || GameProcessWaitState(parent.ProcessHandle) != "running"
+            return false
+        DllCall("SetEvent", "Ptr", release)
+        if DllCall("WaitForSingleObject", "Ptr", parent.ProcessHandle, "UInt", 7000, "UInt") != 0
+            || DllCall("WaitForSingleObject", "Ptr", waiter.ProcessHandle, "UInt", 10000, "UInt") != 0
+            return false
+        code := 0
+        if !DllCall("GetExitCodeProcess", "Ptr", waiter.ProcessHandle, "UInt*", &code)
+            return false
+        if mode != "success"
+            return code = (mode = "uncommitted" ? 2 : 1) && !FileExist(marker)
+        if code != 0
+            return false
+        deadline := A_TickCount + 5000
+        while A_TickCount < deadline
+        {
+            if FileExist(marker)
+            {
+                try
+                    if FileRead(marker, "UTF-8") = "fresh"
+                        return true
+            }
+            Sleep(50)
+        }
+        return false
+    }
+    finally
+    {
+        if release
+        {
+            DllCall("SetEvent", "Ptr", release)
+            DllCall("CloseHandle", "Ptr", release)
+        }
+        if IsObject(waiter)
+        {
+            if waiter.ProcessHandle && GameProcessWaitState(waiter.ProcessHandle) = "running"
+                DllCall("TerminateProcess", "Ptr", waiter.ProcessHandle, "UInt", 1)
+            CloseResetRestartWorker(waiter)
+        }
+        if IsObject(parent) && parent.ProcessHandle
+        {
+            if DllCall("WaitForSingleObject", "Ptr", parent.ProcessHandle, "UInt", 2000, "UInt") != 0
+                DllCall("TerminateProcess", "Ptr", parent.ProcessHandle, "UInt", 1)
+            DllCall("CloseHandle", "Ptr", parent.ProcessHandle)
+        }
     }
 }
 

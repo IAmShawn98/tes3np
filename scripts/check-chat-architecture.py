@@ -2032,11 +2032,11 @@ expect(
 )
 expect(
     "Reset must release native resource readers and preflight deletion before removing data",
-    in_order(settings_ui, "presentationStarted := true", "DisposeLauncherResetPresentation()",
+    in_order(settings_ui, "presentationStarted := true", "DisposeLauncherResetPresentation(resetFeedback.Window.Hwnd)",
              "LauncherResetTreeDeletable(AppDataDirectory)", "deleteStarted := true", "DirDelete(AppDataDirectory, true)")
-    and in_order(section_between(bootstrap, "DisposeLauncherResetPresentation()", "\n}"),
-                 "DisposeLauncherResetPresentation()", "SetTimer(timer, 0)",
-                 "DestroyLauncherResetWindows()", "DisposeButtonPainter()", "ReleaseLauncherMorrowindFont()")
+    and in_order(section_between(bootstrap, "DisposeLauncherResetPresentation(resetFeedbackHwnd := 0)", "\n}"),
+                 "DisposeLauncherResetPresentation(resetFeedbackHwnd := 0)", "SetTimer(timer, 0)",
+                 "DestroyLauncherResetWindows(resetFeedbackHwnd)", "DisposeButtonPainter()", "ReleaseLauncherMorrowindFont()")
     and 'if presentationStarted' in settings_ui
     and 'if !CheckResetTreeDeleteSharingFixture()' in launcher_smoke_tests
     and 'RunMenuSmokeCase("Reset native resource release"' in launcher_smoke_tests,
@@ -2046,7 +2046,23 @@ expect(
     in_order(section_between(launcher_smoke_tests, "\nCheckResetPresentationRelease()\n{", "\n}"),
              "assetRoot := A_IsCompiled ? BundledResourceRoot : A_ScriptDir",
              'source := assetRoot "\\assets\\controls\\scroll-panel.png"',
-             "FileCopy(source, path)", "DisposeLauncherResetPresentation()"),
+             "FileCopy(source, path)", "CreateResetLoadingHandoff()", "DisposeLauncherResetPresentation(feedbackHwnd)",
+             "LauncherResetTreeDeletable(root)", "ShowResetReloadFeedback(feedback)", "DestroyResetLoadingHandoff(feedback)"),
+)
+expect(
+    "Reset restart and feedback must follow real phases without changing deletion guards",
+    in_order(settings_ui, 'BeginInterfaceUpdate(owner, "Preparing to reset launcher data..."',
+             'SetInterfaceLoadingText("Closing launcher services...")',
+             'SetInterfaceLoadingText("Resetting AppData...")', "CreateResetLoadingHandoff()",
+             "DisposeLauncherResetPresentation(resetFeedback.Window.Hwnd)", "DirDelete(AppDataDirectory, true)",
+             "completed := true", "if completed", "ShowResetReloadFeedback(resetFeedback)",
+             "StartLauncherResetRestart(AppDataDirectory)", "ExitApp()")
+    and in_order(bootstrap, "::GetProcessById(", "$null=$parent.Handle", ".StartTime.ToFileTimeUtc()",
+                 "$null=$ready.Set()", "$commit.WaitOne(", "$parent.WaitForExit(20000)",
+                 "$parent.ExitCode -ne 0", "[IO.File]::GetAttributes(", "$start.UseShellExecute=$false",
+                 "[Diagnostics.Process]::Start($start)")
+    and "if !CheckResetRestartHandoffFixture()" in launcher_smoke_tests
+    and '"success", "uncommitted", "root-present", "parent-failure"' in launcher_smoke_tests,
 )
 expect(
     "Smoke-test font cleanup must not veto interpreter exit",

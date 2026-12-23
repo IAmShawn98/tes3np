@@ -169,7 +169,7 @@ CleanupLauncher(*)
 ; A confirmed reset must release resource-cache readers before the first
 ; deletion, not rely on OS handle cleanup after ExitApp. No ordinary
 ; writer cleanup here: the session/settings leases stay held until exit.
-DisposeLauncherResetPresentation()
+DisposeLauncherResetPresentation(resetFeedbackHwnd := 0)
 {
     global HoverTimer, CharacterPage, LauncherGui, IconHandles, LauncherDataResetting
     if !LauncherDataResetting
@@ -208,7 +208,7 @@ DisposeLauncherResetPresentation()
     ; Destroy remaining native AHK GUIs while themed state is still alive,
     ; including hidden owned settings and editor windows. Do not send a
     ; Close event or touch any external window/process.
-    DestroyLauncherResetWindows()
+    DestroyLauncherResetWindows(resetFeedbackHwnd)
     DisposeButtonPainter()
     if !ReleaseLauncherMorrowindFont()
         throw Error("The launcher font could not be released.")
@@ -217,7 +217,7 @@ DisposeLauncherResetPresentation()
     IconHandles := []
 }
 
-DestroyLauncherResetWindows()
+DestroyLauncherResetWindows(resetFeedbackHwnd := 0)
 {
     global LauncherGui
     oldHidden := A_DetectHiddenWindows
@@ -228,7 +228,7 @@ DestroyLauncherResetWindows()
         pidSelector := "ahk_pid " ProcessExist()
         for hwnd in WinGetList(pidSelector)
         {
-            if hwnd = root || !DllCall("IsWindow", "Ptr", hwnd)
+            if hwnd = root || hwnd = resetFeedbackHwnd || !DllCall("IsWindow", "Ptr", hwnd)
                 continue
             gui := GuiFromHwnd(hwnd)
             if IsObject(gui)
@@ -237,10 +237,128 @@ DestroyLauncherResetWindows()
         if root && DllCall("IsWindow", "Ptr", root)
             DestroyScaledMenu(LauncherGui)
         for hwnd in WinGetList(pidSelector)
-            if IsObject(GuiFromHwnd(hwnd))
+            if hwnd != resetFeedbackHwnd && IsObject(GuiFromHwnd(hwnd))
                 throw Error("A launcher window is still active.")
     }
     finally DetectHiddenWindows(oldHidden)
+}
+
+; The restart coordinator is an in-memory Windows PowerShell command, not a
+; script stored in the AppData we just deleted. Only a positively committed
+; handoff can relaunch, and only after the exact old process has exited.
+ResetRestartEncodedCommand(script)
+{
+    bytes := Buffer(StrPut(script, "UTF-16") * 2, 0)
+    StrPut(script, bytes, "UTF-16")
+    characters := 0, flags := 0x40000001
+    if !DllCall("crypt32\CryptBinaryToStringW", "Ptr", bytes, "UInt", StrLen(script) * 2,
+        "UInt", flags, "Ptr", 0, "UInt*", &characters)
+        throw Error("Could not prepare the reset restart command.")
+    encoded := Buffer(characters * 2, 0)
+    if !DllCall("crypt32\CryptBinaryToStringW", "Ptr", bytes, "UInt", StrLen(script) * 2,
+        "UInt", flags, "Ptr", encoded, "UInt*", &characters)
+        throw Error("Could not encode the reset restart command.")
+    return StrGet(encoded, "UTF-16")
+}
+
+NewResetRestartEvent(name)
+{
+    DllCall("SetLastError", "UInt", 0)
+    handle := DllCall("CreateEventW", "Ptr", 0, "Int", true, "Int", false, "Str", name, "Ptr")
+    failure := A_LastError
+    if !handle || failure = 183
+    {
+        if handle
+            DllCall("CloseHandle", "Ptr", handle)
+        throw Error("Could not reserve the reset restart signal.")
+    }
+    return handle
+}
+
+ResetRestartWorkerScript(pid, birth, executable, arguments, directory, root, readyName, commitName, showFailure := true, commitTimeout := 15000)
+{
+    ; All strings are single-quoted PowerShell literals, then UTF-16 encoded.
+    ; No discovered cmdlets, script files, raw user arguments, or shell dispatch.
+    script := "$ErrorActionPreference='Stop'`n$committed=$false`n$parent=$ready=$commit=$null`ntry {`n"
+    script .= "$ready=[Threading.EventWaitHandle]::OpenExisting('" PsQuote(readyName) "')`n"
+    script .= "$commit=[Threading.EventWaitHandle]::OpenExisting('" PsQuote(commitName) "')`n"
+    script .= "$parent=[Diagnostics.Process]::GetProcessById(" pid ")`n$null=$parent.Handle`n"
+    script .= "if ($parent.StartTime.ToFileTimeUtc() -ne " birth ") { throw 'Wrong parent.' }`n"
+    script .= "$null=$ready.Set()`nif (!$commit.WaitOne(" Max(1, Min(15000, commitTimeout)) ")) { exit 2 }`n$committed=$true`n"
+    script .= "if (!$parent.WaitForExit(20000) -or $parent.ExitCode -ne 0) { throw 'Parent did not exit cleanly.' }`n"
+    script .= "try { $null=[IO.File]::GetAttributes('" PsQuote(root) "'); throw 'Reset directory exists.' } "
+    script .= "catch { $cause=$_.Exception; while ($null -ne $cause.InnerException) { $cause=$cause.InnerException }; if ($cause -isnot [IO.FileNotFoundException] -and $cause -isnot [IO.DirectoryNotFoundException]) { throw } }`n"
+    script .= "$start=[Diagnostics.ProcessStartInfo]::new()`n$start.FileName='" PsQuote(executable) "'`n"
+    script .= "$start.Arguments='" PsQuote(arguments) "'`n$start.WorkingDirectory='" PsQuote(directory) "'`n"
+    script .= "$start.UseShellExecute=$false`n$replacement=[Diagnostics.Process]::Start($start)`n"
+    script .= "if ($null -eq $replacement) { throw 'Restart failed.' }`n$replacement.Dispose()`nexit 0`n} catch {`n"
+    if showFailure
+        script .= "if ($committed) { try { $null=[Reflection.Assembly]::Load('System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089'); $null=[Windows.Forms.MessageBox]::Show('AppData was reset, but TES3NP could not restart. Please reopen TES3NP manually.','tes3np - Reset AppData') } catch {} }`n"
+    script .= "exit 1`n} finally { foreach ($item in @($parent,$ready,$commit)) { if ($null -ne $item) { $item.Dispose() } } }"
+    return script
+}
+
+StartResetRestartWorker(pid, birth, executable, arguments, directory, root, showFailure := true, commitTimeout := 15000)
+{
+    if !pid || !birth || !FileExist(executable)
+        throw Error("Reset restart identity is unavailable.")
+    token := "Local\TES3NP.Reset." NewLauncherFileId()
+    readyName := token ".Ready", commitName := token ".Commit"
+    job := {Ready: 0, Commit: 0, ProcessHandle: 0}
+    try
+    {
+        job.Ready := NewResetRestartEvent(readyName)
+        job.Commit := NewResetRestartEvent(commitName)
+        script := ResetRestartWorkerScript(pid, birth, executable, arguments, directory, root, readyName, commitName, showFailure, commitTimeout)
+        powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
+        command := '"' powershell '" -NoProfile -NonInteractive -EncodedCommand ' ResetRestartEncodedCommand(script)
+        worker := StartLauncherOwnedProcess(powershell, command, directory, true)
+        job.ProcessHandle := worker.ProcessHandle
+        if DllCall("WaitForSingleObject", "Ptr", job.Ready, "UInt", 7000, "UInt") != 0
+            || GameProcessWaitState(job.ProcessHandle) != "running"
+            throw Error("Reset restart worker did not confirm readiness.")
+        return job
+    }
+    catch
+    {
+        CloseResetRestartWorker(job)
+        throw
+    }
+}
+
+CloseResetRestartWorker(job)
+{
+    for key in ["Ready", "Commit", "ProcessHandle"]
+        if job.%key%
+        {
+            DllCall("CloseHandle", "Ptr", job.%key%)
+            job.%key% := 0
+        }
+}
+
+CommitResetRestartWorker(job)
+{
+    if GameProcessWaitState(job.ProcessHandle) != "running"
+        || !DllCall("SetEvent", "Ptr", job.Commit, "Int")
+        throw Error("Could not authorize the reset restart.")
+}
+
+StartLauncherResetRestart(root)
+{
+    global LauncherDataResetting, LauncherResetSettingsLease, AppDataDirectory
+    if !LauncherDataResetting || !LauncherResetSettingsLease || root != AppDataDirectory
+        throw Error("Reset restart requires the confirmed launcher reset.")
+    attributes := DllCall("GetFileAttributesW", "Str", root, "UInt")
+    failure := A_LastError
+    if attributes != 0xFFFFFFFF || (failure != 2 && failure != 3)
+        throw Error("Reset restart requires absent AppData.")
+    executable := A_IsCompiled ? A_ScriptFullPath : A_AhkPath
+    arguments := A_IsCompiled ? "" : '"' A_ScriptFullPath '"'
+    pid := DllCall("GetCurrentProcessId", "UInt")
+    birth := ProcessCreationStamp(DllCall("GetCurrentProcess", "Ptr"))
+    job := StartResetRestartWorker(pid, birth, executable, arguments, A_ScriptDir, root)
+    try CommitResetRestartWorker(job)
+    finally CloseResetRestartWorker(job)
 }
 
 

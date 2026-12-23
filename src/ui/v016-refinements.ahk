@@ -969,20 +969,22 @@ try {
 ShowResetAppDataActions(*)
 {
     global AppDataDirectory, LauncherDataResetting, DataFile, LauncherResetSettingsLease
+    global V016SettingsGuiHwnd, LauncherGui, InterfaceFrameCover
     choice := MsgBox("Yes: Open the AppData folder`nNo: Reset AppData`nCancel: Return", "tes3np — Reset AppData", "YesNoCancel Icon?")
     if choice = "Yes"
         return OpenLauncherDataFolder()
     if choice != "No" || !CanResetLauncherAppData()
         return
-    warning := "This will delete all information inside tes3np AppData, including your saved characters and launcher settings.`n`nYou should export your character data before doing this.`n`ntes3np will close after the reset.`n`nAre you sure you want to continue?"
+    warning := "This will delete all information inside tes3np AppData, including your saved characters and launcher settings.`n`nYou should export your character data before doing this.`n`nTES3NP will restart automatically after a successful reset.`n`nAre you sure you want to continue?"
     if MsgBox(warning, "tes3np — Reset AppData", "YesNo Icon!") != "Yes"
         return
-    if MsgBox("This cannot be undone. Permanently reset tes3np AppData and close now?", "tes3np — Final Confirmation", "YesNo Icon!") != "Yes"
+    if MsgBox("This cannot be undone. Permanently reset tes3np AppData and restart now?", "tes3np — Final Confirmation", "YesNo Icon!") != "Yes"
         return
     if !CanResetLauncherAppData()
         return
     previousCritical := Critical("On")
     errorMessage := "", deleteStarted := false, presentationStarted := false, completed := false
+    loadingStarted := false, resetFeedback := 0
     try
     {
         if !CanResetLauncherAppData(false)
@@ -993,7 +995,13 @@ ShowResetAppDataActions(*)
         ; Block new writer admission before stopping the existing owners.
         ; Hold both the session and settings leases until process exit.
         LauncherDataResetting := true
+        owner := V016SettingsGuiHwnd ? GuiFromHwnd(V016SettingsGuiHwnd) : LauncherGui
+        loadingStarted := true
+        BeginInterfaceUpdate(owner, "Preparing to reset launcher data...", true, 5)
+        if !IsObject(InterfaceFrameCover) || !IsObject(InterfaceFrameCover.Panel)
+            throw Error("The reset loading presentation is unavailable.")
         StopGameRecovery()
+        SetInterfaceLoadingText("Closing launcher services...")
         if !DisposeLauncherMapPanel() || !StopEmbeddedInGameChat(true)
             throw Error("Game Chat or Server Map has not confirmed its exit.")
         if !WaitLauncherProfileWritersStopped(AppDataDirectory)
@@ -1004,9 +1012,11 @@ ShowResetAppDataActions(*)
             throw Error("The launcher data path or its contents cannot be safely verified.")
         if !LauncherProfileWritersStopped(AppDataDirectory) || !CanResetLauncherAppData(false)
             throw Error("A launcher writer appeared during reset verification.")
+        SetInterfaceLoadingText("Resetting AppData...")
+        resetFeedback := CreateResetLoadingHandoff()
         presentationStarted := true
         Thread("NoTimers", true)
-        DisposeLauncherResetPresentation()
+        DisposeLauncherResetPresentation(resetFeedback.Window.Hwnd)
         ; Resource readers have now been released. Repeat the existing
         ; guards, then probe delete-sharing before removing any data.
         if !LauncherResetTreePlain(AppDataDirectory)
@@ -1032,10 +1042,27 @@ ShowResetAppDataActions(*)
     {
         errorMessage := err.Message
     }
-    ; No interruption between deletion and exit. OnExit skips ordinary
-    ; writer cleanup on this path; the OS releases our leases on exit.
+    ; No ordinary writer cleanup or new timer work after deletion. The
+    ; replacement must wait until this process and its leases have exited.
     if completed
+    {
+        try
+        {
+            ShowResetReloadFeedback(resetFeedback)
+            StartLauncherResetRestart(AppDataDirectory)
+            ; The last real phase must be visible before the original window exits.
+            Sleep(350)
+        }
+        catch
+        {
+            DestroyResetLoadingHandoff(resetFeedback)
+            MsgBox("AppData was reset, but TES3NP could not prepare the automatic restart. Please reopen TES3NP manually.",
+                "tes3np — Reset AppData", "Icon!")
+        }
+        DestroyResetLoadingHandoff(resetFeedback)
         ExitApp()
+    }
+    DestroyResetLoadingHandoff(resetFeedback)
     if deleteStarted
     {
         MsgBox("AppData reset could not complete: " errorMessage
@@ -1057,6 +1084,8 @@ ShowResetAppDataActions(*)
         DllCall("CloseHandle", "Ptr", LauncherResetSettingsLease)
         LauncherResetSettingsLease := 0
     }
+    if loadingStarted
+        EndInterfaceUpdate()
     Critical(previousCritical)
     MsgBox(errorMessage "`n`nNo launcher data was deleted. Restart TES3NP before retrying.",
         "tes3np — Reset AppData", "Icon!")
