@@ -9,6 +9,23 @@ $base = 'https://raw.githubusercontent.com/IAmShawn98/tes3np/extension-feed/'
 $maxZip = 25MB
 $maxCatalog = 1MB
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
+# Native Windows PowerShell workers may inherit a different module search path.
+# Use the same SHA256 algorithm without depending on cmdlet auto-discovery.
+function Get-CatalogSha256([string]$Path) {
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [IO.File]::OpenRead($Path)
+        try {
+            return [BitConverter]::ToString(
+                $algorithm.ComputeHash($stream)
+            ).Replace('-', '')
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $algorithm.Dispose()
+    }
+}
 function Assert-PlainDirectory([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force
     if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid staging directory.' }
@@ -148,7 +165,7 @@ try {
             Read-BoundedUrl $entry.path $entry.bytes $archive
         }
         if ((Get-Item -LiteralPath $archive).Length -ne $entry.bytes -or
-            (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $entry.sha256) { throw 'Package hash or size mismatch.' }
+            (Get-CatalogSha256 $archive) -ine $entry.sha256) { throw 'Package hash or size mismatch.' }
         $package = Join-Path $root 'package'
         [void](New-Item -ItemType Directory -Path $package)
         & (Join-Path $PSScriptRoot 'import-macro.ps1') -Archive $archive -Destination $package
@@ -162,7 +179,7 @@ try {
         foreach ($file in $entry.files) {
             $path = Join-Path $package $file.path
             if (!(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -ne $file.bytes -or
-                (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $file.sha256) { throw 'Extracted file integrity check failed.' }
+                (Get-CatalogSha256 $path) -ine $file.sha256) { throw 'Extracted file integrity check failed.' }
         }
         Write-CatalogIni @($entry) (Join-Path $root 'catalog.ini')
         Remove-Item -LiteralPath $archive
