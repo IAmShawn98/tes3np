@@ -381,8 +381,17 @@ ReleaseLauncherMorrowindFont()
 {
     global LauncherMorrowindFontLoaded, LauncherMorrowindFontPath
     if LauncherMorrowindFontLoaded && LauncherMorrowindFontPath != ""
-        try DllCall("Gdi32.dll\RemoveFontResourceExW", "Str", LauncherMorrowindFontPath, "UInt", 0x10, "Ptr", 0)
+    {
+        try
+        {
+            if !DllCall("Gdi32.dll\RemoveFontResourceExW", "Str", LauncherMorrowindFontPath, "UInt", 0x10, "Ptr", 0, "Int")
+                return false
+        }
+        catch
+            return false
+    }
     LauncherMorrowindFontLoaded := false
+    return true
 }
 
 ; Measure the selectors with the installed native font. When the two-column
@@ -973,7 +982,7 @@ ShowResetAppDataActions(*)
     if !CanResetLauncherAppData()
         return
     previousCritical := Critical("On")
-    errorMessage := "", deleteStarted := false, completed := false
+    errorMessage := "", deleteStarted := false, presentationStarted := false, completed := false
     try
     {
         if !CanResetLauncherAppData(false)
@@ -995,11 +1004,28 @@ ShowResetAppDataActions(*)
             throw Error("The launcher data path or its contents cannot be safely verified.")
         if !LauncherProfileWritersStopped(AppDataDirectory) || !CanResetLauncherAppData(false)
             throw Error("A launcher writer appeared during reset verification.")
+        presentationStarted := true
+        Thread("NoTimers", true)
+        DisposeLauncherResetPresentation()
+        ; Resource readers have now been released. Repeat the existing
+        ; guards, then probe delete-sharing before removing any data.
+        if !LauncherResetTreePlain(AppDataDirectory)
+            || !LauncherProfileWritersStopped(AppDataDirectory) || !CanResetLauncherAppData(false)
+            throw Error("Launcher data changed during shutdown verification.")
+        if DirExist(AppDataDirectory) && !LauncherResetTreeDeletable(AppDataDirectory)
+            throw Error("A launcher data file or folder is still in use or cannot be deleted.")
+        if !LauncherResetTreePlain(AppDataDirectory)
+            || !LauncherProfileWritersStopped(AppDataDirectory) || !CanResetLauncherAppData(false)
+            throw Error("Launcher data changed during final deletion verification.")
         if DirExist(AppDataDirectory)
         {
             deleteStarted := true
             DirDelete(AppDataDirectory, true)
         }
+        remaining := DllCall("GetFileAttributesW", "Str", AppDataDirectory, "UInt")
+        failure := A_LastError
+        if remaining != 0xFFFFFFFF || (failure != 2 && failure != 3)
+            throw Error("The launcher data directory is not confirmed absent.")
         completed := true
     }
     catch as err
@@ -1017,6 +1043,14 @@ ShowResetAppDataActions(*)
             "tes3np — Reset AppData", "Icon!")
         ExitApp()
     }
+    if presentationStarted
+    {
+        ; The launcher may already have destroyed its native UI. Never
+        ; resume normal work or release the leases before process exit.
+        MsgBox(errorMessage "`n`nNo launcher data was deleted. TES3NP will close.",
+            "tes3np — Reset AppData", "Icon!")
+        ExitApp()
+    }
     LauncherDataResetting := false
     if LauncherResetSettingsLease
     {
@@ -1026,6 +1060,28 @@ ShowResetAppDataActions(*)
     Critical(previousCritical)
     MsgBox(errorMessage "`n`nNo launcher data was deleted. Restart TES3NP before retrying.",
         "tes3np — Reset AppData", "Icon!")
+}
+
+; A DELETE-access probe is not a transaction or exclusion lock. It detects
+; already-open files that deny deletion before recursive removal starts.
+; The production caller separately validates the exact canonical tree.
+LauncherResetTreeDeletable(path, depth := 0)
+{
+    attributes := ResourceAttributes(path)
+    if depth > 32 || attributes = 0xFFFFFFFF || (attributes & 0x400)
+        return false
+    if !(attributes & 0x10) && (attributes & 1)
+        return false
+    handle := DllCall("CreateFileW", "Str", path, "UInt", 0x10000, "UInt", 7,
+        "Ptr", 0, "UInt", 3, "UInt", 0x02200000, "Ptr", 0, "Ptr")
+    if handle = -1 || !handle
+        return false
+    DllCall("CloseHandle", "Ptr", handle)
+    if attributes & 0x10
+        Loop Files path "\*", "FD"
+            if !LauncherResetTreeDeletable(A_LoopFileFullPath, depth + 1)
+                return false
+    return true
 }
 
 ; Only proceed on the expected ordinary user-owned root. The lexical check

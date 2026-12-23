@@ -138,6 +138,8 @@ ShowButtonFace(handle)
 SyncKeyboardFocus(*)
 {
     global ButtonFaces, KeyboardFocusButton
+    if !IsSet(ButtonFaces)
+        return
     focused := DllCall("GetFocus", "Ptr")
     nextFocus := ButtonFaces.Has(focused) && DllCall("IsWindow", "Ptr", focused) && !ButtonFaces[focused].HasOwnProp("IsLabel") ? focused : 0
     previous := KeyboardFocusButton
@@ -223,6 +225,8 @@ ResetThemedPointerState()
 UpdateButtonHover()
 {
     global ButtonFaces, HoverButton, PressedButton, KeyboardFocusButton
+    if !IsSet(ButtonFaces)
+        return
     MouseGetPos(&x, &y, &window)
     nextHover := 0
     stale := []
@@ -370,9 +374,11 @@ ActivateThemedButton(handle)
 
 DispatchDeferredThemedAction(handle, face, identity := 0)
 {
-    global ButtonFaces
+    global ButtonFaces, LauncherDataResetting
     try
     {
+        if LauncherDataResetting || !IsSet(ButtonFaces)
+            return
         if !ButtonFaces.Has(handle) || ButtonFaces[handle] != face
             || (face.HasOwnProp("DeferredIdentity") && face.DeferredIdentity != identity)
             || !DllCall("IsWindow", "Ptr", handle)

@@ -669,7 +669,9 @@ HasSeenUpdateAutoPreview(version)
 
 AutoPreviewNewUpdate(version, *)
 {
-    global LauncherGui, UpdateBusy, LauncherObservedUpdateVersion
+    global LauncherGui, UpdateBusy, LauncherObservedUpdateVersion, LauncherDataResetting
+    if LauncherDataResetting
+        return
     if UpdateBusy || LauncherObservedUpdateVersion != version || HasSeenUpdateAutoPreview(version)
         return
     if !IsObject(LauncherGui) || !DllCall("user32\IsWindowVisible", "Ptr", LauncherGui.Hwnd)

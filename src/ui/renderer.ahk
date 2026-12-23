@@ -11,6 +11,11 @@ AttachButtonPainter(handle)
 ButtonWindowProc(handle, message, wParam, lParam, subclassID, reference)
 {
     global ButtonFaces
+    ; Native HWND destruction may outlive script globals on an exceptional
+    ; shutdown. Never enter the painter with its registry already released.
+    if !IsSet(ButtonFaces)
+        return DllCall("comctl32\DefSubclassProc", "Ptr", handle, "UInt", message,
+            "Ptr", wParam, "Ptr", lParam, "Ptr")
     if message = 0x0002 ; WM_DESTROY, while the control HWND is still accessible
     {
         ; Closing a parent destroys its child HWNDs without calling the

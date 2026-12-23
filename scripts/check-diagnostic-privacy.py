@@ -76,7 +76,11 @@ chatstart = startup.find("    SetTimer(StartEmbeddedInGameChat, -1)")
 expect(0 <= start < scrub < show < chatstart
        and startup.count("StartEmbeddedInGameChat") == 1,
        "privacy scrub must follow profile loading and precede launcher presentation and ChatHost")
-expect(bootstrap.count("StartEmbeddedInGameChat") == 1
+reset_presentation = bootstrap.partition("\nDisposeLauncherResetPresentation()\n{")[2].partition("\n}")[0]
+expect(bootstrap.count("StartEmbeddedInGameChat") == 2
+       and reset_presentation.count("StartEmbeddedInGameChat") == 1
+       and "OfferDesktopShortcutOnFirstLaunch, StartEmbeddedInGameChat," in reset_presentation
+       and "SetTimer(timer, 0)" in reset_presentation
        and embedded_chat.count("StartEmbeddedInGameChat") == 2
        and "\nStartEmbeddedInGameChat()\n{" in embedded_chat
        and 'if !lease\n        {\n            SetTimer(StartEmbeddedInGameChat, -500)' in embedded_chat

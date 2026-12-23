@@ -128,7 +128,6 @@ SetWindowIcons()
 
 CleanupLauncher(*)
 {
-    ReleaseLauncherMorrowindFont()
     global LauncherGui, HoverTimer, IconHandles, CharacterPage, LauncherDataResetting
     ; A reset has already quiesced its writers and must hold its leases
     ; through process exit. Do not run ordinary cleanup against removed data.
@@ -161,11 +160,88 @@ CleanupLauncher(*)
         DestroyCharacterBookWindow(CharacterPage)
     LauncherGui.Destroy()
     DisposeButtonPainter()
+    ReleaseLauncherMorrowindFont()
     for icon in IconHandles
         DllCall("DestroyIcon", "Ptr", icon)
     IconHandles := []
 }
 
+; A confirmed reset must release resource-cache readers before the first
+; deletion, not rely on OS handle cleanup after ExitApp. No ordinary
+; writer cleanup here: the session/settings leases stay held until exit.
+DisposeLauncherResetPresentation()
+{
+    global HoverTimer, CharacterPage, LauncherGui, IconHandles, LauncherDataResetting
+    if !LauncherDataResetting
+        throw Error("Launcher reset presentation requires reset mode.")
+    ; Stop timer admission before destroying HWNDs. Bound deferred actions
+    ; also check reset mode at dispatch.
+    for timer in [HoverTimer, SyncKeyboardFocus, CleanupStaleLauncherData,
+        OfferDesktopShortcutOnFirstLaunch, StartEmbeddedInGameChat,
+        ShowLauncherDiscordLoginIfLoading, RepaintLauncherServerUpdates,
+        StartOfficialCatalogMonitoring, RequestOfficialCatalogRefresh,
+        RefreshOfficialCatalogWhenSafe, CheckOfficialCatalogWorker,
+        CheckMacroImport, RefreshMacroProcesses, PollMacroSessionLinks,
+        RefreshNativeMacroPanel, ClientTick, UpdateGameLoginProgress,
+        RestoreTrackedGameJournal, RefreshRestoredGameSessions]
+        SetTimer(timer, 0)
+    CleanupLauncherUpdateMonitoring()
+    OnMessage(0x0201, HandleMouseDown, 0)
+    OnMessage(0x0202, ReleaseButton, 0)
+    OnMessage(0x0100, HandleThemedButtonKey, 0)
+    OnMessage(0x0007, HandleThemedButtonFocus, 0)
+    OnMessage(0x0008, HandleThemedButtonFocus, 0)
+    OnMessage(0x0215, HandleCaptureLost, 0)
+    OnMessage(0x0013, HandleLauncherRestoreQuery, 0)
+    OnMessage(0x0018, HandleLauncherOwnedVisibility, 0)
+    DllCall("ReleaseCapture")
+    DisposeGameLoginProgress()
+    DisposeLauncherCarousel()
+    DisposeHappyHourJiub()
+    DisposeLauncherServerStatus()
+    FinishLauncherRestorePresentation()
+    SetTimer(ShowSlowInterfaceLoading, 0)
+    SetTimer(ReleaseInterfaceFrame, 0)
+    ReleaseInterfaceFrame()
+    if IsObject(CharacterPage)
+        DestroyCharacterBookWindow(CharacterPage)
+    ; Destroy remaining native AHK GUIs while themed state is still alive,
+    ; including hidden owned settings and editor windows. Do not send a
+    ; Close event or touch any external window/process.
+    DestroyLauncherResetWindows()
+    DisposeButtonPainter()
+    if !ReleaseLauncherMorrowindFont()
+        throw Error("The launcher font could not be released.")
+    for icon in IconHandles
+        DllCall("DestroyIcon", "Ptr", icon)
+    IconHandles := []
+}
+
+DestroyLauncherResetWindows()
+{
+    global LauncherGui
+    oldHidden := A_DetectHiddenWindows
+    DetectHiddenWindows(true)
+    try
+    {
+        root := LiveInterfaceWindowHwnd(LauncherGui)
+        pidSelector := "ahk_pid " ProcessExist()
+        for hwnd in WinGetList(pidSelector)
+        {
+            if hwnd = root || !DllCall("IsWindow", "Ptr", hwnd)
+                continue
+            gui := GuiFromHwnd(hwnd)
+            if IsObject(gui)
+                DestroyScaledMenu(gui)
+        }
+        if root && DllCall("IsWindow", "Ptr", root)
+            DestroyScaledMenu(LauncherGui)
+        for hwnd in WinGetList(pidSelector)
+            if IsObject(GuiFromHwnd(hwnd))
+                throw Error("A launcher window is still active.")
+    }
+    finally DetectHiddenWindows(oldHidden)
+}
 
 
 OfferDesktopShortcutOnFirstLaunch(*)

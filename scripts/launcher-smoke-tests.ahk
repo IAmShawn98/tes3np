@@ -48,6 +48,8 @@ RunLauncherChecks(args)
                 ExitApp(236)
             if !CheckLauncherSettingsIntegrity()
                 ExitApp(227)
+            if !CheckResetTreeDeleteSharingFixture()
+                ExitApp(237)
             CheckCrashRecoveryProfiles()
         case "--check-expansion-ui":
             CheckExpansionProgressBindings()
@@ -899,6 +901,90 @@ CheckDurableWriterAndResetProfileFixture()
     }
 }
 
+; Resource-free native preflight: an existing delete-denying handle must
+; refuse reset without removing even an unrelated disposable sibling.
+CheckResetTreeDeleteSharingFixture()
+{
+    root := A_Temp "\tes3np-reset-sharing-" NewLauncherFileId()
+    lock := 0
+    try
+    {
+        DirCreate(root "\resources-v2")
+        locked := root "\resources-v2\locked.bin"
+        sentinel := root "\sentinel.txt"
+        FileAppend("fixture", locked, "UTF-8-RAW")
+        FileAppend("keep", sentinel, "UTF-8-RAW")
+        if !LauncherResetTreeDeletable(root)
+            return false
+        lock := DllCall("CreateFileW", "Str", locked, "UInt", 0x80000000,
+            "UInt", 3, "Ptr", 0, "UInt", 3, "UInt", 0, "Ptr", 0, "Ptr")
+        if lock = -1 || !lock
+            return false
+        if LauncherResetTreeDeletable(root) || FileRead(sentinel, "UTF-8") != "keep"
+            return false
+        DllCall("CloseHandle", "Ptr", lock)
+        lock := 0
+        if !LauncherResetTreeDeletable(root)
+            return false
+        FileSetAttrib("+R", locked)
+        try
+        {
+            if LauncherResetTreeDeletable(root)
+                return false
+        }
+        finally FileSetAttrib("-R", locked)
+        return LauncherResetTreeDeletable(root)
+    }
+    finally
+    {
+        if lock && lock != -1
+            DllCall("CloseHandle", "Ptr", lock)
+        try DirDelete(root, true)
+    }
+}
+
+; Last native menu fixture only: exercise the actual irreversible UI
+; teardown with a disposable GDI+ file and owned styled native controls.
+; This never calls the production reset or deletes real launcher data.
+CheckResetPresentationRelease()
+{
+    global LauncherGui, ButtonPaint, LauncherDataResetting, LauncherMorrowindFontLoaded
+    root := A_Temp "\tes3np-reset-renderer-" NewLauncherFileId()
+    image := 0
+    DirCreate(root)
+    try
+    {
+        path := root "\cache-image.png"
+        FileCopy(A_ScriptDir "\assets\controls\scroll-panel.png", path)
+        InitButtonPainter()
+        if DllCall("gdiplus\GdipLoadImageFromFile", "WStr", path, "Ptr*", &image) || !image
+            throw Error("Reset fixture failed to load a disposable image.")
+        ButtonPaint.Headings["reset-fixture"] := image
+        image := 0 ; renderer now owns the disposable image
+        LauncherGui := Gui(, "Reset presentation fixture")
+        owner := LauncherGui.Hwnd
+        child := Gui("+Owner" owner, "Reset owned fixture")
+        childHwnd := child.Hwnd
+        AddStyledButton(child, 10, 10, 100, 25, "Fixture", (*) => 0)
+        LauncherGui.Show("Hide w180 h100")
+        child.Show("Hide w130 h75")
+        LauncherDataResetting := true
+        DisposeLauncherResetPresentation()
+        if DllCall("IsWindow", "Ptr", owner) || DllCall("IsWindow", "Ptr", childHwnd)
+            || !ButtonPaint.Disposed || LauncherMorrowindFontLoaded
+            || !LauncherResetTreeDeletable(root)
+            throw Error("Reset teardown did not release the disposable resource or native windows.")
+        DirDelete(root, true)
+        if DirExist(root)
+            throw Error("Reset fixture resource directory survived cleanup.")
+    }
+    finally
+    {
+        if image
+            DllCall("gdiplus\GdipDisposeImage", "Ptr", image)
+        try DirDelete(root, true)
+    }
+}
 
 ; Native F053 regression: no game, credentials, network or real user profile.
 ; The only child processes are bounded local Windows utilities created by
@@ -2062,6 +2148,7 @@ CheckOwnedMenuScaling()
         LauncherGui.Hide()
         RunMenuSmokeCase("Native list instance editor", () => CheckNativeListV2Window(),
             "Native list instance editor geometry or actions failed.")
+        RunMenuSmokeCase("Reset native resource release", () => CheckResetPresentationRelease())
         ; A compiled GUI launch can lack console streams. Preserve the real result.
         try FileAppend("PASS: menus follow moved owner, stay onscreen, scale 50-100 percent and release generated fonts" Chr(10), "*")
     }

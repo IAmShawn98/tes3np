@@ -2031,6 +2031,17 @@ expect(
     and "ExtensionWriterRecordsPending()" in settings_ui,
 )
 expect(
+    "Reset must release native resource readers and preflight deletion before removing data",
+    in_order(settings_ui, "presentationStarted := true", "DisposeLauncherResetPresentation()",
+             "LauncherResetTreeDeletable(AppDataDirectory)", "deleteStarted := true", "DirDelete(AppDataDirectory, true)")
+    and in_order(section_between(bootstrap, "DisposeLauncherResetPresentation()", "\n}"),
+                 "DisposeLauncherResetPresentation()", "SetTimer(timer, 0)",
+                 "DestroyLauncherResetWindows()", "DisposeButtonPainter()", "ReleaseLauncherMorrowindFont()")
+    and 'if presentationStarted' in settings_ui
+    and 'if !CheckResetTreeDeleteSharingFixture()' in launcher_smoke_tests
+    and 'RunMenuSmokeCase("Reset native resource release"' in launcher_smoke_tests,
+)
+expect(
     "Reset mode must be part of centralized launcher state",
     "global LauncherDataResetting := false" in app_state
     and "global LauncherResetSettingsLease := 0" in app_state,
