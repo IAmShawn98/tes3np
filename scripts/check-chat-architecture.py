@@ -2042,6 +2042,13 @@ expect(
     and 'RunMenuSmokeCase("Reset native resource release"' in launcher_smoke_tests,
 )
 expect(
+    "Smoke-test font cleanup must not veto interpreter exit",
+    'OnExit(ReleaseLauncherCheckFontOnExit)' in launcher_smoke_tests
+    and in_order(section_between(launcher_smoke_tests, "\nReleaseLauncherCheckFontOnExit(*)\n{", "\n}"),
+                 "ReleaseLauncherMorrowindFont()", "return 0")
+    and 'OnExit((*) => ReleaseLauncherMorrowindFont())' not in launcher_smoke_tests,
+)
+expect(
     "Reset mode must be part of centralized launcher state",
     "global LauncherDataResetting := false" in app_state
     and "global LauncherResetSettingsLease := 0" in app_state,

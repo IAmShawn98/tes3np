@@ -21,7 +21,7 @@ RunLauncherChecks(args)
     if LauncherCheckUsesThemeFont(args)
     {
         InitializeLauncherMorrowindFont()
-        OnExit((*) => ReleaseLauncherMorrowindFont())
+        OnExit(ReleaseLauncherCheckFontOnExit)
     }
 
     switch args[1]
@@ -66,6 +66,14 @@ RunLauncherChecks(args)
         case "--check-game-login-card":
             ExitApp(CheckGameLoginCardStacking() && CheckNativeMacroOverlayStacking() ? 0 : 231)
     }
+}
+
+; A successful resource release is true, but OnExit interprets nonzero
+; as a veto. Never forward the release result to the interpreter.
+ReleaseLauncherCheckFontOnExit(*)
+{
+    ReleaseLauncherMorrowindFont()
+    return 0
 }
 
 
