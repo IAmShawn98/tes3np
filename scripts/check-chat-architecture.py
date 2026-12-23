@@ -2042,6 +2042,13 @@ expect(
     and 'RunMenuSmokeCase("Reset native resource release"' in launcher_smoke_tests,
 )
 expect(
+    "Compiled reset resource fixture must resolve embedded cache artwork",
+    in_order(section_between(launcher_smoke_tests, "\nCheckResetPresentationRelease()\n{", "\n}"),
+             "assetRoot := A_IsCompiled ? BundledResourceRoot : A_ScriptDir",
+             'source := assetRoot "\\assets\\controls\\scroll-panel.png"',
+             "FileCopy(source, path)", "DisposeLauncherResetPresentation()"),
+)
+expect(
     "Smoke-test font cleanup must not veto interpreter exit",
     'OnExit(ReleaseLauncherCheckFontOnExit)' in launcher_smoke_tests
     and in_order(section_between(launcher_smoke_tests, "\nReleaseLauncherCheckFontOnExit(*)\n{", "\n}"),

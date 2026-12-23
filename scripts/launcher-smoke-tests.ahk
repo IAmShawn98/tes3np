@@ -957,13 +957,20 @@ CheckResetTreeDeleteSharingFixture()
 CheckResetPresentationRelease()
 {
     global LauncherGui, ButtonPaint, LauncherDataResetting, LauncherMorrowindFontLoaded
+    global BundledResourceRoot
     root := A_Temp "\tes3np-reset-renderer-" NewLauncherFileId()
     image := 0
     DirCreate(root)
     try
     {
         path := root "\cache-image.png"
-        FileCopy(A_ScriptDir "\assets\controls\scroll-panel.png", path)
+        ; Smoke fixtures live outside src/ and are not rewritten by the
+        ; packager. Match the other compiled UI fixtures' asset resolution.
+        assetRoot := A_IsCompiled ? BundledResourceRoot : A_ScriptDir
+        source := assetRoot "\assets\controls\scroll-panel.png"
+        if !FileExist(source)
+            throw Error("Reset fixture bundled artwork is unavailable.")
+        FileCopy(source, path)
         InitButtonPainter()
         if DllCall("gdiplus\GdipLoadImageFromFile", "WStr", path, "Ptr*", &image) || !image
             throw Error("Reset fixture failed to load a disposable image.")
