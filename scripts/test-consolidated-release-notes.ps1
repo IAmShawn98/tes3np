@@ -1,5 +1,5 @@
-# Read-only, isolated PowerShell 5.1 contract tests for one existing prerelease
-# record. No network calls, no AppData, no source or public resource writes.
+# Read-only, isolated PowerShell 5.1 contract tests for existing and synthetic
+# cross-family prerelease records. No network calls, no AppData, no source or public resource writes.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $helper = Join-Path $PSScriptRoot 'fetch-release-notes.ps1'
@@ -79,6 +79,29 @@ function Reject-History([string]$Installed, [string]$Latest) {
         throw 'Invalid fixture emitted published history.'
     }
     if (!$failed -and $LASTEXITCODE -eq 0) { throw 'Invalid history was not rejected.' }
+}
+function New-SyntheticRelease([long]$Id, [string]$Version, [string]$Body, [string]$Date = '2026-12-01T12:00:00Z') {
+    return [pscustomobject]@{ id = $Id; tag_name = ('v' + $Version); published_at = $Date; draft = $false; body = $Body }
+}
+function Set-CrossFamily([switch]$WithPatch) {
+    Set-Release 2
+    $base22 = '## v0.1.22-alpha' + "`n`n### New Features`n`n- Synthetic feature."
+    if ($WithPatch) {
+        $body22 = $start + "`n<!-- TES3NP BASE RELEASE PUBLISHED 2026-12-01T12:00:00Z -->`n`n" +
+            "## v0.1.22-alpha.1 — Published 2026-12-02T12:00:00Z`n`n### Bug Fixes`n`n- Synthetic patch.`n" +
+            $end + "`n`n" + $base22
+        $global:Tes3npConsolidatedFixtureReleases += New-SyntheticRelease 900022 '0.1.22-alpha.1' $body22 '2026-12-02T12:00:00Z'
+    } else {
+        $global:Tes3npConsolidatedFixtureReleases += New-SyntheticRelease 900022 '0.1.22-alpha' $base22
+    }
+}
+function Assert-HistoryVersions([string]$Path, [string]$Expected) {
+    $content = [IO.File]::ReadAllText($Path)
+    $versions = @([regex]::Matches($content, '(?m)^### v(\S+) — ') |
+        ForEach-Object { $_.Groups[1].Value })
+    if (($versions -join ',') -cne $Expected) {
+        throw "Unexpected history versions: $($versions -join ',') expected $Expected"
+    }
 }
 try {
     Set-Release 1
@@ -166,6 +189,84 @@ try {
     $global:Tes3npConsolidatedFixtureReleases[0].id = 451907283
     $global:Tes3npConsolidatedFixtureReleases += [pscustomobject]@{ id = 999; tag_name = 'v0.1.21-alpha'; published_at = $baseDate; draft = $false; body = $baseSource }
     Check 'Second published release in consolidated family is rejected' { Reject-History '0.1.21-alpha' '0.1.21-alpha.2' }
+    Set-CrossFamily
+    Check 'Older installed release crosses a consolidated family into a new feature' {
+        Run-History '0.1.20-alpha' '0.1.22-alpha'
+        Assert-HistoryVersions $feature '0.1.22-alpha,0.1.21-alpha'
+        Assert-HistoryVersions $hotfix '0.1.21-alpha.2,0.1.21-alpha.1'
+        $features = [IO.File]::ReadAllText($feature)
+        $patches = [IO.File]::ReadAllText($hotfix)
+        if (!$features.Contains('**Game Chat:**') -or !$patches.Contains('**Missed Updates:**') -or
+            !$features.Contains('November 20, 2026') -or !$patches.Contains('November 24, 2026') -or
+            ($features + $patches).Contains($start)) { throw 'Historical body, dates or category separation changed.' }
+    }
+    Check 'Installed .21 base excludes its feature history' {
+        Run-History '0.1.21-alpha' '0.1.22-alpha'
+        Assert-HistoryVersions $feature '0.1.22-alpha'
+        Assert-HistoryVersions $hotfix '0.1.21-alpha.2,0.1.21-alpha.1'
+    }
+    Check 'Installed .21 patch 1 excludes already installed patch' {
+        Run-History '0.1.21-alpha.1' '0.1.22-alpha'
+        Assert-HistoryVersions $feature '0.1.22-alpha'
+        Assert-HistoryVersions $hotfix '0.1.21-alpha.2'
+    }
+    Check 'Installed .21 patch 2 receives only the new feature' {
+        Run-History '0.1.21-alpha.2' '0.1.22-alpha'
+        Assert-HistoryVersions $feature '0.1.22-alpha'
+        Assert-HistoryVersions $hotfix ''
+    }
+    Set-CrossFamily -WithPatch
+    Check 'Two consolidated families expand with newest-first patch order' {
+        Run-History '0.1.20-alpha' '0.1.22-alpha.1'
+        Assert-HistoryVersions $feature '0.1.22-alpha,0.1.21-alpha'
+        Assert-HistoryVersions $hotfix '0.1.22-alpha.1,0.1.21-alpha.2,0.1.21-alpha.1'
+    }
+    Check 'New family base to patch excludes earlier consolidated history' {
+        Run-History '0.1.22-alpha' '0.1.22-alpha.1'
+        Assert-HistoryVersions $feature ''
+        Assert-HistoryVersions $hotfix '0.1.22-alpha.1'
+    }
+    Set-CrossFamily
+    $global:Tes3npConsolidatedFixtureReleases += New-SyntheticRelease 900019 '0.1.19-alpha' '### New Features'
+    $global:Tes3npConsolidatedFixtureReleases += New-SyntheticRelease 900020 '0.1.20-alpha.1' '### Bug Fixes'
+    $global:Tes3npConsolidatedFixtureReleases += New-SyntheticRelease 900021 '0.1.21-beta' $start
+    $global:Tes3npConsolidatedFixtureReleases += New-SyntheticRelease 900023 '0.1.23-alpha' $start
+    $draft = New-SyntheticRelease 900024 '0.1.21-alpha' $start
+    $draft.draft = $true
+    $global:Tes3npConsolidatedFixtureReleases += $draft
+    Check 'Ordinary releases mix with consolidated ones and unrelated records are excluded' {
+        Run-History '0.1.20-alpha' '0.1.22-alpha'
+        Assert-HistoryVersions $feature '0.1.22-alpha,0.1.21-alpha'
+        Assert-HistoryVersions $hotfix '0.1.21-alpha.2,0.1.21-alpha.1,0.1.20-alpha.1'
+    }
+    Set-CrossFamily
+    $global:Tes3npConsolidatedFixtureReleases[0].body = $invalid['missing end marker']
+    Check 'Malformed older consolidated family rejects before output' { Reject-History '0.1.20-alpha' '0.1.22-alpha' }
+    Set-CrossFamily
+    $global:Tes3npConsolidatedFixtureReleases[0].body = $valid.Replace($baseDate, '2026-11-19T05:22:39Z')
+    Check 'Older immutable base publication timestamp is still checked' { Reject-History '0.1.20-alpha' '0.1.22-alpha' }
+    Set-CrossFamily
+    $global:Tes3npConsolidatedFixtureReleases[0].body = $valid.Replace('**Game Chat:**', '**Changed Game Chat:**')
+    Check 'Older immutable base body hash is still checked' { Reject-History '0.1.20-alpha' '0.1.22-alpha' }
+    Set-CrossFamily
+    $global:Tes3npConsolidatedFixtureReleases[0].id = 999
+    Check 'Older consolidated record identity is still checked' { Reject-History '0.1.20-alpha' '0.1.22-alpha' }
+    Set-CrossFamily
+    $global:Tes3npConsolidatedFixtureReleases[0].body = '### Bug Fixes'
+    Check 'Missing mandatory older family history rejects' { Reject-History '0.1.20-alpha' '0.1.22-alpha' }
+    Set-CrossFamily
+    $global:Tes3npConsolidatedFixtureReleases += New-SyntheticRelease 999 '0.1.21-alpha' $baseSource $baseDate
+    Check 'Extra older family record rejects even if installed base is excluded' { Reject-History '0.1.21-alpha' '0.1.22-alpha' }
+    Set-CrossFamily
+    $global:Tes3npConsolidatedFixtureReleases += New-SyntheticRelease 900020 '0.1.20-alpha.1' '### Bug Fixes'
+    $global:Tes3npConsolidatedFixtureReleases += New-SyntheticRelease 900025 '0.1.20-alpha.1' '### Bug Fixes'
+    Check 'Duplicate ordinary earlier release rejects instead of double counting' { Reject-History '0.1.20-alpha' '0.1.22-alpha' }
+    $global:Tes3npConsolidatedFixtureReleases = @(
+        (New-SyntheticRelease 900030 '0.1.20.1' '### Bug Fixes'),
+        (New-SyntheticRelease 900031 '0.1.20-live.1' '### Bug Fixes'),
+        (New-SyntheticRelease 900032 '0.1.22-live' '### New Features')
+    )
+    Check 'Legacy and explicit live aliases cannot duplicate one logical version' { Reject-History '0.1.20' '0.1.22-live' }
     Write-Host ("SUCCESS: $checks consolidated read-side fixture groups passed (isolated; no publication).")
 }
 finally {

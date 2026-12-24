@@ -245,68 +245,70 @@ if ($ReleaseOutputPath -ceq $HotfixOutputPath) { throw 'History destinations mus
 Remove-Item -LiteralPath $ReleaseOutputPath, $HotfixOutputPath -ErrorAction SilentlyContinue
 
 $all = @(Get-PublishedReleases)
-# Preserve the existing separate-release behavior unless the exact latest
-# published release declares a strict consolidated history block.
-$consolidated = $null
+# Require the exact latest published record, then expand every applicable
+# consolidated family, not just the family of the latest feed version.
 $latestMatches = @($all | Where-Object {
     $null -ne $_ -and !$_.draft -and $_.published_at -and $_.tag_name -ceq "v$LatestVersion"
 })
 if ($latestMatches.Count -ne 1) { throw 'The latest feed version is not a unique published GitHub release.' }
-$consolidated = Get-ConsolidatedReleaseHistory $latestMatches[0] $LatestVersion
-if ($null -eq $consolidated -and $latest.Feature.ToString() -ceq '0.1.21' -and
-    $latest.Channel -ceq 'alpha' -and $latest.Hotfix -gt 0) {
-    $familyTag = 'v0.1.21-alpha'
-    $familyExisting = @($all | Where-Object { $null -ne $_ -and !$_.draft -and $_.published_at -and
-        ($_.tag_name -ceq $familyTag -or $_.tag_name -cmatch '^v0\.1\.21-alpha\.[1-9][0-9]*$') })
-    if ($familyExisting.Count -eq 1) {
-        throw 'Single-record alpha patch is missing its mandatory complete release history.'
-    }
-}
-if ($null -ne $consolidated) {
-    $familyReleases = @($all | Where-Object {
-        $null -ne $_ -and !$_.draft -and $_.published_at -and
-        ($_.tag_name -ceq ('v' + $consolidated.BaseVersion) -or
-         $_.tag_name -cmatch ('\A' + [regex]::Escape('v' + $consolidated.BaseVersion) + '\.[1-9][0-9]*\z'))
-    })
-    if ($familyReleases.Count -ne 1) {
-        throw 'The consolidated family must have exactly one published GitHub Release record.'
-    }
-}
 
-$entries = @()
-$latestPublished = $false
-$seenTags = @{}
+$families = @{}
 foreach ($release in $all) {
     if ($null -eq $release -or $release.draft -or !$release.published_at) { continue }
     $tag = [string]$release.tag_name
     if (!$tag.StartsWith('v', [StringComparison]::Ordinal)) { continue }
-    $rawVersion = $tag.Substring(1)
-    try { $info = Get-VersionInfo $rawVersion }
+    try { $info = Get-VersionInfo ($tag.Substring(1)) }
     catch { continue }
-    if ($info.Channel -cne $latest.Channel) { continue }
-    if ($tag -ceq "v$LatestVersion") { $latestPublished = $true }
-    if ((Compare-VersionInfo $info $installed) -le 0 -or
-        (Compare-VersionInfo $info $latest) -gt 0) { continue }
-    if ($null -ne $consolidated -and ($tag -ceq ('v' + $consolidated.BaseVersion) -or
-        $tag -cmatch ('\A' + [regex]::Escape('v' + $consolidated.BaseVersion) + '\.[1-9][0-9]*\z'))) {
-        continue # All family versions are expanded from the single record below.
-    }
-    if ($seenTags.ContainsKey($tag)) { throw 'Duplicate published release version.' }
-    $seenTags[$tag] = $true
-    $notes = Get-ReleaseBody $release $rawVersion
-    if (!$notes) { throw 'Published update is missing its release notes.' }
-    $published = [DateTimeOffset]::Parse([string]$release.published_at, [Globalization.CultureInfo]::InvariantCulture)
-    $date = $published.UtcDateTime.ToString('MMMM d, yyyy', [Globalization.CultureInfo]::InvariantCulture)
-    $entries += [pscustomobject]@{ Info = $info; Date = $date; Body = $notes }
+    if ($info.Channel -cne $latest.Channel -or
+        $info.Feature.CompareTo($installed.Feature) -lt 0 -or
+        $info.Feature.CompareTo($latest.Feature) -gt 0) { continue }
+    $family = $info.Feature.ToString() + '-' + $info.Channel
+    if (!$families.ContainsKey($family)) { $families[$family] = @() }
+    $families[$family] += [pscustomobject]@{ Release = $release; Info = $info }
 }
-if (!$latestPublished) { throw 'The latest feed version is not a published GitHub release.' }
-if ($null -ne $consolidated) {
-    foreach ($entry in $consolidated.Entries) {
+
+$entries = @()
+$seenVersions = @{}
+foreach ($family in $families.Keys) {
+    $records = @($families[$family])
+    $eligible = @($records | Where-Object {
+        (Compare-VersionInfo $_.Info $installed) -gt 0 -and
+        (Compare-VersionInfo $_.Info $latest) -le 0
+    })
+    if (!$eligible.Count) { continue }
+
+    $familyEntries = @()
+    foreach ($record in $eligible) {
+        $info = $record.Info
+        $release = $record.Release
+        $consolidated = Get-ConsolidatedReleaseHistory $release $info.Version
+        if ($null -ne $consolidated) {
+            # Include even out-of-range records in the family uniqueness check.
+            # A consolidated history must be the only published family record.
+            if ($records.Count -ne 1) {
+                throw 'The consolidated family must have exactly one published GitHub Release record.'
+            }
+            $familyEntries += @($consolidated.Entries)
+        } else {
+            # The approved .21 single-record patch cannot silently become a
+            # normal release, including when .21 is an older family.
+            if ($family -ceq '0.1.21-alpha' -and $info.Hotfix -gt 0 -and $records.Count -eq 1) {
+                throw 'Single-record alpha patch is missing its mandatory complete release history.'
+            }
+            $notes = Get-ReleaseBody $release $info.Version
+            if (!$notes) { throw 'Published update is missing its release notes.' }
+            $published = [DateTimeOffset]::Parse([string]$release.published_at, [Globalization.CultureInfo]::InvariantCulture)
+            $date = $published.UtcDateTime.ToString('MMMM d, yyyy', [Globalization.CultureInfo]::InvariantCulture)
+            $familyEntries += [pscustomobject]@{ Info = $info; Date = $date; Body = $notes }
+        }
+    }
+    foreach ($entry in $familyEntries) {
         if ((Compare-VersionInfo $entry.Info $installed) -le 0 -or
             (Compare-VersionInfo $entry.Info $latest) -gt 0) { continue }
-        $versionTag = 'v' + $entry.Info.Version
-        if ($seenTags.ContainsKey($versionTag)) { throw 'Duplicate consolidated version.' }
-        $seenTags[$versionTag] = $true
+        # Logical version identity also rejects ambiguous legacy/live aliases.
+        $key = $entry.Info.Feature.ToString() + '-' + $entry.Info.Channel + '.' + $entry.Info.Hotfix
+        if ($seenVersions.ContainsKey($key)) { throw 'Duplicate published release version.' }
+        $seenVersions[$key] = $true
         $entries += $entry
     }
 }
