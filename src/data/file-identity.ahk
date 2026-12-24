@@ -68,3 +68,51 @@ NewLauncherFileId()
         id .= Format("{:02x}", NumGet(uuid, A_Index - 1, "UChar"))
     return id
 }
+
+; Reject reparse points in every ancestor, not just the final entry.
+LauncherPlainDirectoryPath(path)
+{
+    if !RegExMatch(path, "i)^[a-z]:\\") || GetFullPath(path) != path
+        return false
+    current := SubStr(path, 1, 3)
+    attrs := DllCall("Kernel32\GetFileAttributesW", "WStr", current, "UInt")
+    if attrs = 0xFFFFFFFF || !(attrs & 0x10) || (attrs & 0x400)
+        return false
+    for part in StrSplit(SubStr(path, 4), "\")
+    {
+        if part = ""
+            continue
+        if part = "." || part = ".."
+            return false
+        current := RTrim(current, "\") "\" part
+        attrs := DllCall("Kernel32\GetFileAttributesW", "WStr", current, "UInt")
+        if attrs = 0xFFFFFFFF || !(attrs & 0x10) || (attrs & 0x400)
+            return false
+    }
+    return true
+}
+
+; BY_HANDLE_FILE_INFORMATION: attributes, size and link count.
+LauncherPlainFileHandle(handle)
+{
+    info := Buffer(52, 0)
+    return DllCall("Kernel32\GetFileInformationByHandle", "Ptr", handle, "Ptr", info, "Int")
+        && !(NumGet(info, 0, "UInt") & 0x410) && NumGet(info, 40, "UInt") = 1
+}
+
+OpenLauncherPlainReadHandle(path)
+{
+    SplitPath(path, , &parent)
+    if !LauncherPlainDirectoryPath(parent)
+        return -1
+    ; Hold a read-only handle denying write/delete during hashing. Open the
+    ; reparse entry rather than its target and require an ordinary single-link file.
+    handle := DllCall("Kernel32\CreateFileW", "WStr", path, "UInt", 0x80000000,
+        "UInt", 1, "Ptr", 0, "UInt", 3, "UInt", 0x00200000, "Ptr", 0, "Ptr")
+    if handle = -1
+        return -1
+    if LauncherPlainFileHandle(handle)
+        return handle
+    DllCall("Kernel32\CloseHandle", "Ptr", handle)
+    return -1
+}

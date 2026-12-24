@@ -1028,10 +1028,18 @@ expect(
     and in_order(
         expansion_toggle_action,
         "exitCode := RunWait(command,",
-        "actualEnabled := ExpansionPackInLoadOrder(cfg)",
+        "verifiedState := ReadVerifiedExpansionToggleState(cfg)",
+        "if !IsObject(verifiedState) || verifiedState.Enabled != enable",
+        "if exitCode",
         'MsgBox("Expansion Pack " (enable ? "enabled" : "disabled") " successfully."',
     )
     and 'if TES3MPExpansionBeginNativeProgress()\n        TES3MPExpansionUpdateNativeProgress("Checking for an Expansion Pack update...", 0)' in mismatch,
+)
+post_import = section_between(patcher, "CheckPatchWorker()", "\nGuardPatchExit(")
+expect(
+    "Verified committed import metadata failure must warn rather than offer an automatic retry",
+    in_order(post_import, 'if state = "success"', 'metadataWarning := true',
+             'if metadataWarning', 'else if state = "error" && autoImport'),
 )
 expect(
     "Mismatch dialog requests a child download view and disposes it on exit",

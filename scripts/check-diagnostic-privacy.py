@@ -40,7 +40,7 @@ expect('SanitizeDiagnosticText(message)' in diag,
        "launcher logger must sanitize before appending")
 report_logs = diag.partition("\nReadBugReportLog()\n{")[2].partition("\nTrimStoredDiagnosticLogs()")[0]
 expect("for filename in GetDiagnosticLogNames()" in report_logs
-       and "content := SanitizeDiagnosticText(file.Read(byteLimit))" in report_logs
+       and "content := SanitizeDiagnosticText(snapshot.Text)" in report_logs
        and "BugReportJsonString(ReadBugReportLog())" in bug_report,
        "bug reports must attach only the sanitized allowlisted diagnostics")
 expect('StrReplace(text, profile.Password' in diag,
@@ -52,8 +52,13 @@ expect('RegExReplace(item' in diag and 'StrSplit(line, "|")' in diag
        "AHK diagnostics must remove private fields and compact pipe separators")
 expect('PrivacyScrubVersion", "") = "4"' in diag and 'WriteLauncherSetting("4", "Diagnostics", "PrivacyScrubVersion")' in diag,
        "historical diagnostic logs must be rescrubbed under version 4")
-expect('static firstWriteChecked := false' in diag and 'previous.Pos := previous.Length - 1' in diag,
+expect('static firstWriteChecked := false' in diag and 'DiagnosticReadBytes(handle, length - 1, 1)' in diag,
        "first new event must detect and separate unterminated historical logs")
+expect('DiagnosticSnapshot(path, 4 * 1024 * 1024)' in diag
+       and 'NewLauncherFileId() ".tmp"' in diag
+       and 'DiagnosticStampMatches(stage, stamp)' in diag
+       and 'RtlCompareMemory' in diag and 'if complete' in diag,
+       "legacy migration must bound reads, verify snapshots and preserve unowned stages")
 expect('safe := RTrim(safe, "`r`n") "`n"' in diag,
        "migrated diagnostic files must end with a newline")
 expect('RegExReplace(text, "\\.(?=' in diag and 'Launcher startup beginning.`n2026-11-04' in fixture,
@@ -137,7 +142,8 @@ expect("function CleanImportMessage([string]$Message)" in importer
        and "WriteJobIni 'result.ini' $body" in importer,
        "import result must retain atomic publishing but omit raw errors and backup paths")
 expect("function CleanToggleError([string]$Message)" in toggle
-       and "(CleanToggleError $_.Exception.Message)" in toggle
+       and "$message=CleanToggleError $_.Exception.Message" in toggle
+       and "try{WriteToggleResult $message}catch{}" in toggle
        and "WriteAllText($ResultFile,$_.Exception.Message" not in toggle,
        "Expansion toggle result must not contain raw exceptions")
 expect("$diagnostic = 'Native Expansion Pack picker failed (" in picker

@@ -8,6 +8,222 @@ GetDiagnosticLogNames()
         "patch-errors.log", "render-errors.log"]
 }
 
+; Diagnostic mutations stay inside the launcher-owned root. Native handles
+; refuse links and deny competing writes/deletion while reading a snapshot.
+DiagnosticParentPlain(path)
+{
+    global AppDataDirectory
+    SplitPath(path, &leaf, &parent)
+    return leaf != "" && GetFullPath(path) == path
+        && StrLower(parent) = StrLower(AppDataDirectory)
+        && LauncherPlainDirectoryPath(parent)
+}
+
+DiagnosticFileStamp(handle)
+{
+    info := Buffer(52, 0)
+    if !DllCall("Kernel32\GetFileInformationByHandle", "Ptr", handle, "Ptr", info, "Int")
+        || (NumGet(info, 0, "UInt") & 0x410) || NumGet(info, 40, "UInt") != 1
+        throw Error("Diagnostic file identity unavailable.")
+    ; Volume, file index, creation/write times and size; reads may change access time.
+    return NumGet(info, 28, "UInt") ":" NumGet(info, 44, "UInt") ":" NumGet(info, 48, "UInt")
+        . ":" NumGet(info, 4, "Int64") ":" NumGet(info, 20, "Int64")
+        . ":" NumGet(info, 32, "UInt") ":" NumGet(info, 36, "UInt")
+}
+
+DiagnosticReadBytes(handle, offset, length)
+{
+    if length < 0 || length > 4 * 1024 * 1024
+        throw Error("Diagnostic read exceeds bounded budget.")
+    bytes := Buffer(length + 1, 0), got := 0
+    if !DllCall("Kernel32\SetFilePointerEx", "Ptr", handle, "Int64", offset, "Ptr", 0, "UInt", 0, "Int")
+        || (length && (!DllCall("Kernel32\ReadFile", "Ptr", handle, "Ptr", bytes.Ptr, "UInt", length,
+            "UInt*", &got, "Ptr", 0, "Int") || got != length))
+        throw Error("Diagnostic read did not complete.")
+    return bytes
+}
+
+DiagnosticDecodeUtf8(bytes, offset, length)
+{
+    if length >= 3 && NumGet(bytes, offset, "UChar") = 0xEF
+        && NumGet(bytes, offset + 1, "UChar") = 0xBB && NumGet(bytes, offset + 2, "UChar") = 0xBF
+        offset += 3, length -= 3
+    if !length
+        return ""
+    ; Do not rewrite invalid UTF-8 or embedded NUL as lossy replacement text.
+    if DllCall("msvcrt\memchr", "Ptr", bytes.Ptr + offset, "Int", 0, "UPtr", length, "Cdecl Ptr")
+        throw Error("Invalid diagnostic text.")
+    chars := DllCall("Kernel32\MultiByteToWideChar", "UInt", 65001, "UInt", 8,
+        "Ptr", bytes.Ptr + offset, "Int", length, "Ptr", 0, "Int", 0, "Int")
+    if !chars
+        throw Error("Invalid diagnostic UTF-8.")
+    wide := Buffer((chars + 1) * 2, 0)
+    if DllCall("Kernel32\MultiByteToWideChar", "UInt", 65001, "UInt", 8,
+        "Ptr", bytes.Ptr + offset, "Int", length, "Ptr", wide.Ptr, "Int", chars, "Int") != chars
+        throw Error("Diagnostic decoding failed.")
+    return StrGet(wide, chars, "UTF-16")
+}
+
+; A missing leaf is distinct from an inaccessible or redirected path.
+DiagnosticSnapshot(path, limit, tail := false, threshold := 0)
+{
+    if !DiagnosticParentPlain(path)
+        throw Error("Diagnostic parent unavailable.")
+    attributes := DllCall("Kernel32\GetFileAttributesW", "WStr", path, "UInt")
+    if attributes = 0xFFFFFFFF
+    {
+        if A_LastError = 2
+            return {Absent: true}
+        throw Error("Diagnostic attributes unavailable.")
+    }
+    handle := OpenLauncherPlainReadHandle(path)
+    if handle = -1
+        throw Error("Diagnostic file busy or not plain.")
+    try
+    {
+        stamp := DiagnosticFileStamp(handle), length := 0
+        if !DllCall("Kernel32\GetFileSizeEx", "Ptr", handle, "Int64*", &length, "Int")
+            throw Error("Diagnostic length unavailable.")
+        if threshold && length <= threshold
+            return {Absent: false, Small: true}
+        if !tail && length > limit
+            throw Error("Diagnostic migration size limit exceeded.")
+        offset := tail ? Max(0, length - limit - 1) : 0
+        count := length - offset
+        bytes := DiagnosticReadBytes(handle, offset, count)
+        start := 0
+        if tail && length > limit
+        {
+            ; A bounded search avoids scanning an arbitrarily long partial event.
+            boundary := DllCall("msvcrt\memchr", "Ptr", bytes.Ptr, "Int", 10, "UPtr", count, "Cdecl Ptr")
+            if !boundary
+                throw Error("No complete diagnostic line in bounded tail.")
+            start := boundary - bytes.Ptr + 1
+        }
+        text := DiagnosticDecodeUtf8(bytes, start, count - start)
+        if DiagnosticFileStamp(handle) != stamp
+            throw Error("Diagnostic file changed while reading.")
+        return {Absent: false, Small: false, Stamp: stamp, Text: text, Bytes: bytes, Count: count, Limit: limit, Tail: tail}
+    }
+    finally DllCall("Kernel32\CloseHandle", "Ptr", handle)
+}
+
+DiagnosticWriteUtf8(handle, text, bom := false)
+{
+    count := StrPut(text, "UTF-8"), prefix := bom ? 3 : 0
+    bytes := Buffer(count + prefix, 0), written := 0
+    if bom
+        NumPut("UChar", 0xEF, "UChar", 0xBB, "UChar", 0xBF, bytes)
+    StrPut(text, bytes.Ptr + prefix, count, "UTF-8")
+    length := count - 1 + prefix
+    if length && (!DllCall("Kernel32\WriteFile", "Ptr", handle, "Ptr", bytes.Ptr, "UInt", length,
+        "UInt*", &written, "Ptr", 0, "Int") || written != length)
+        throw Error("Diagnostic write incomplete.")
+}
+
+DiagnosticStampMatches(path, stamp)
+{
+    if !DiagnosticParentPlain(path)
+        return false
+    handle := OpenLauncherPlainReadHandle(path)
+    if handle = -1
+        return false
+    try return DiagnosticFileStamp(handle) = stamp
+    finally DllCall("Kernel32\CloseHandle", "Ptr", handle)
+}
+
+DiagnosticReplaceSnapshot(path, before, text, testBeforeCommit := 0)
+{
+    if !DiagnosticParentPlain(path)
+        throw Error("Diagnostic parent unavailable.")
+    stage := path ".write-" NewLauncherFileId() ".tmp"
+    handle := DllCall("Kernel32\CreateFileW", "WStr", stage, "UInt", 0x40000000,
+        "UInt", 0, "Ptr", 0, "UInt", 1, "UInt", 0x00200000, "Ptr", 0, "Ptr")
+    if handle = -1
+        throw Error("Diagnostic staging unavailable.")
+    stamp := "", published := false
+    try
+    {
+        try
+        {
+            if !LauncherPlainFileHandle(handle)
+                throw Error("Diagnostic staging is not plain.")
+            DiagnosticWriteUtf8(handle, text, true)
+            if !DllCall("Kernel32\FlushFileBuffers", "Ptr", handle)
+                throw Error("Diagnostic stage flush failed.")
+        }
+        finally
+        {
+            ; Capture only the identity of the file we actually opened.
+            try stamp := DiagnosticFileStamp(handle)
+            finally DllCall("Kernel32\CloseHandle", "Ptr", handle)
+        }
+        if IsObject(testBeforeCommit)
+            testBeforeCommit.Call()
+        staged := DiagnosticSnapshot(stage, 4 * 1024 * 1024)
+        current := DiagnosticSnapshot(path, before.Limit, before.Tail)
+        if staged.Absent || staged.Stamp != stamp || !(staged.Text == text)
+            || current.Absent || current.Stamp != before.Stamp || current.Count != before.Count
+            || DllCall("ntdll\RtlCompareMemory", "Ptr", current.Bytes.Ptr, "Ptr", before.Bytes.Ptr,
+                "UPtr", before.Count, "UPtr") != before.Count
+            throw Error("Diagnostic snapshot or stage changed.")
+        if !DiagnosticStampMatches(stage, stamp) || !DiagnosticStampMatches(path, before.Stamp)
+            throw Error("Diagnostic identity changed before replacement.")
+        ; Immediately replace. Noncooperating writers can still race this OS boundary.
+        if !DllCall("Kernel32\MoveFileExW", "WStr", stage, "WStr", path, "UInt", 9, "Int")
+            throw Error("Diagnostic replacement failed.")
+        published := true
+        return true
+    }
+    finally
+    {
+        if !published && stamp != ""
+            try
+            {
+                if DiagnosticStampMatches(stage, stamp)
+                    FileDelete(stage)
+            }
+    }
+}
+
+; The first startup event precedes the legacy scrub. Never append through a
+; reparse or hard-link entry; write via the checked append-only handle.
+AppendOwnedDiagnostic(path, text, separatePrevious := false)
+{
+    global AppDataDirectory, LauncherDataResetting
+    if LauncherDataResetting
+        return false
+    SplitPath(AppDataDirectory, , &parent)
+    if !LauncherPlainDirectoryPath(parent)
+        return false
+    if !DirExist(AppDataDirectory)
+        DllCall("Kernel32\CreateDirectoryW", "WStr", AppDataDirectory, "Ptr", 0)
+    if !DiagnosticParentPlain(path)
+        return false
+    handle := DllCall("Kernel32\CreateFileW", "WStr", path, "UInt", 0x80000004,
+        "UInt", 1, "Ptr", 0, "UInt", 4, "UInt", 0x00200000, "Ptr", 0, "Ptr")
+    if handle = -1
+        return false
+    try
+    {
+        length := 0
+        if !LauncherPlainFileHandle(handle)
+            || !DllCall("Kernel32\GetFileSizeEx", "Ptr", handle, "Int64*", &length, "Int")
+            return false
+        if separatePrevious && length > 0
+        {
+            last := NumGet(DiagnosticReadBytes(handle, length - 1, 1), 0, "UChar")
+            if last != 10 && last != 13
+                text := "`n" text
+        }
+        if !DllCall("Kernel32\SetFilePointerEx", "Ptr", handle, "Int64", 0, "Ptr", 0, "UInt", 2, "Int")
+            return false
+        DiagnosticWriteUtf8(handle, text, !length)
+        return true
+    }
+    finally DllCall("Kernel32\CloseHandle", "Ptr", handle)
+}
+
 ReadBugReportLog()
 {
     global AppDataDirectory
@@ -30,25 +246,14 @@ ReadBugReportLog()
 
 ReadBugReportDiagnosticTail(path, byteLimit)
 {
+    if byteLimit <= 0
+        return ""
     try
     {
-        if InStr(FileGetAttrib(path), "L")
+        snapshot := DiagnosticSnapshot(path, byteLimit, true)
+        if snapshot.Absent
             return ""
-        file := FileOpen(path, "r", "UTF-8")
-        try
-        {
-            start := file.Length - byteLimit
-            if start > 0
-            {
-                ; Start after a complete line boundary, even if the byte
-                ; offset is inside a UTF-8 character.
-                file.Pos := start - 1
-                while !file.AtEOF && file.ReadUChar() != 10
-                    continue
-            }
-            content := SanitizeDiagnosticText(file.Read(byteLimit))
-        }
-        finally file.Close()
+        content := SanitizeDiagnosticText(snapshot.Text)
     }
     catch
         return ""
@@ -88,65 +293,28 @@ LogLauncherEvent(message)
         safe := SanitizeDiagnosticText(message)
         if safe = ""
             return
-        DirCreate(AppDataDirectory)
-        ; A prior privacy migration could leave an older log without a final
-        ; newline. Check once on startup so the first new event never joins it.
-        separator := ""
-        if !firstWriteChecked
+        if AppendOwnedDiagnostic(LauncherLogFile,
+            FormatTime(, "yyyy-MM-dd HH:mm:ss") " | " StrReplace(StrReplace(safe, "`r", " "), "`n", " ") "`n",
+            !firstWriteChecked)
         {
             firstWriteChecked := true
-            if FileExist(LauncherLogFile)
-            {
-                previous := FileOpen(LauncherLogFile, "r", "UTF-8")
-                if IsObject(previous)
-                {
-                    if previous.Length > 0
-                    {
-                        previous.Pos := previous.Length - 1
-                        lastCharacter := previous.Read(1)
-                        if lastCharacter != "`n" && lastCharacter != "`r"
-                            separator := "`n"
-                    }
-                    previous.Close()
-                }
-            }
+            TrimDiagnosticLog(LauncherLogFile)
         }
-        FileAppend(separator FormatTime(, "yyyy-MM-dd HH:mm:ss") " | " StrReplace(StrReplace(safe, "`r", " "), "`n", " ") "`n", LauncherLogFile, "UTF-8")
-        TrimDiagnosticLog(LauncherLogFile)
     }
 }
 
 ; Keep recent complete UTF-8 events in the same file used by Copy Logs.
 TrimDiagnosticLog(path)
 {
-    temporary := path ".trim.tmp"
     try
     {
-        if !FileExist(path) || FileGetSize(path) <= 2 * 1024 * 1024
+        snapshot := DiagnosticSnapshot(path, 1024 * 1024, true, 2 * 1024 * 1024)
+        if snapshot.Absent || snapshot.Small
             return false
-        if InStr(FileGetAttrib(path), "L")
-            return false
-        file := FileOpen(path, "r", "UTF-8")
-        try
-        {
-            file.Pos := file.Length - 1024 * 1024
-            ; Find the first complete line by bytes, even inside a UTF-8 character.
-            while !file.AtEOF && file.ReadUChar() != 10
-                continue
-            tail := file.Read()
-        }
-        finally file.Close()
-        output := FileOpen(temporary, "w", "UTF-8")
-        try output.Write(tail)
-        finally output.Close()
-        FileMove(temporary, path, true)
-        return true
+        return DiagnosticReplaceSnapshot(path, snapshot, snapshot.Text)
     }
     catch
-    {
-        try FileDelete(temporary)
         return false
-    }
 }
 
 SanitizeDiagnosticText(text)
@@ -214,28 +382,23 @@ SanitizeExistingDiagnosticLogs()
     for filename in filenames
     {
         path := AppDataDirectory "\" filename
-        if !FileExist(path)
-            continue
-        temporary := path ".privacy.tmp"
         try
         {
-            original := FileRead(path, "UTF-8")
+            snapshot := DiagnosticSnapshot(path, 4 * 1024 * 1024)
+            if snapshot.Absent
+                continue
+            original := snapshot.Text
             safe := SanitizeDiagnosticText(original)
-            ; A persisted diagnostic log must terminate its final event before
-            ; a future append. Clipboard-only cleanup can omit the final EOL.
+            ; Persist a final event boundary for subsequent appends.
             if safe != ""
                 safe := RTrim(safe, "`r`n") "`n"
-            if original = safe
-                continue
-            try FileDelete(temporary)
-            FileAppend(safe, temporary, "UTF-8")
-            FileMove(temporary, path, true)
+            if original != safe
+                DiagnosticReplaceSnapshot(path, snapshot, safe)
+            else if !DiagnosticStampMatches(path, snapshot.Stamp)
+                throw Error("Diagnostic snapshot changed.")
         }
         catch
-        {
             complete := false
-            try FileDelete(temporary)
-        }
     }
     if complete
     {

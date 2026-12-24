@@ -634,7 +634,22 @@ CheckExpansionPackToggleState()
         for master in ["Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"]
             FileAppend("fixture", data "\" master, "UTF-8-RAW")
 
+        if IsObject(ReadVerifiedExpansionToggleState(config))
+            throw Error("Missing configuration must not count as verified disabled.")
         FileAppend("content=NP Expansion Pack.esp`r`n", config, "UTF-8-RAW")
+        observed := ReadVerifiedExpansionToggleState(config)
+        if !IsObject(observed) || !observed.Enabled
+            throw Error("Readable enabled configuration must be verifiable.")
+        held := DllCall("Kernel32\CreateFileW", "WStr", config, "UInt", 0x80000000,
+            "UInt", 0, "Ptr", 0, "UInt", 3, "UInt", 0, "Ptr", 0, "Ptr")
+        if held = -1
+            throw Error("Could not prepare busy configuration fixture.")
+        try
+        {
+            if IsObject(ReadVerifiedExpansionToggleState(config))
+                throw Error("Busy configuration must not count as verified disabled.")
+        }
+        finally DllCall("Kernel32\CloseHandle", "Ptr", held)
         RefreshExpansionPackToggle()
         if LauncherExpansionToggle.Text != "Expansion Pack: Unverified" || ExpansionPackIsEnabled()
             throw Error("A load-order entry alone cannot enable the pack.")
@@ -651,6 +666,9 @@ CheckExpansionPackToggleState()
 
         FileDelete(config)
         FileAppend("content=Morrowind.esm`r`n", config, "UTF-8-RAW")
+        observed := ReadVerifiedExpansionToggleState(config)
+        if !IsObject(observed) || observed.Enabled
+            throw Error("Readable disabled configuration must be verifiable.")
         RefreshExpansionPackToggle()
         if LauncherExpansionToggle.Text != "Expansion Pack: Disabled"
             || !ExpansionPackInstalled(game "\", config)

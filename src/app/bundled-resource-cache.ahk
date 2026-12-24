@@ -8,27 +8,9 @@ ResourceAttributes(path)
     return DllCall("Kernel32\GetFileAttributesW", "WStr", path, "UInt")
 }
 
-; Reject reparse points in every ancestor, not just the final entry.
 ResourcePlainDirectory(path)
 {
-    if !RegExMatch(path, "i)^[a-z]:\\") || GetFullPath(path) != path
-        return false
-    current := SubStr(path, 1, 3)
-    attrs := ResourceAttributes(current)
-    if attrs = 0xFFFFFFFF || !(attrs & 0x10) || (attrs & 0x400)
-        return false
-    for part in StrSplit(SubStr(path, 4), "\")
-    {
-        if part = ""
-            continue
-        if part = "." || part = ".."
-            return false
-        current := RTrim(current, "\") "\" part
-        attrs := ResourceAttributes(current)
-        if attrs = 0xFFFFFFFF || !(attrs & 0x10) || (attrs & 0x400)
-            return false
-    }
-    return true
+    return LauncherPlainDirectoryPath(path)
 }
 
 ResourceEnsureDirectory(path, exclusive := false)
@@ -41,29 +23,14 @@ ResourceEnsureDirectory(path, exclusive := false)
         throw Error("Resource cache directory unavailable.")
 }
 
-; BY_HANDLE_FILE_INFORMATION: attributes, size and link count.
 ResourcePlainFileHandle(handle)
 {
-    info := Buffer(52, 0)
-    return DllCall("Kernel32\GetFileInformationByHandle", "Ptr", handle, "Ptr", info, "Int")
-        && !(NumGet(info, 0, "UInt") & 0x410) && NumGet(info, 40, "UInt") = 1
+    return LauncherPlainFileHandle(handle)
 }
 
 ResourceOpenPlainFile(path)
 {
-    SplitPath(path, , &parent)
-    if !ResourcePlainDirectory(parent)
-        return -1
-    ; Hold a read-only handle denying write/delete during hashing. Open the
-    ; reparse entry rather than its target and require an ordinary single-link file.
-    handle := DllCall("Kernel32\CreateFileW", "WStr", path, "UInt", 0x80000000,
-        "UInt", 1, "Ptr", 0, "UInt", 3, "UInt", 0x00200000, "Ptr", 0, "Ptr")
-    if handle = -1
-        return -1
-    if ResourcePlainFileHandle(handle)
-        return handle
-    DllCall("Kernel32\CloseHandle", "Ptr", handle)
-    return -1
+    return OpenLauncherPlainReadHandle(path)
 }
 
 ResourceMatches(path, expected)

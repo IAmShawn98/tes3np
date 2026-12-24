@@ -12,13 +12,13 @@ $windowsPowerShell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powe
 function AssertToggle([bool]$Condition, [string]$Message) {
     if (!$Condition) { throw ('Expansion toggle fixture: ' + $Message) }
 }
-function RunToggle([string]$Action, [string]$Name, [bool]$ExpectedSuccess) {
+function RunToggle([string]$Action, [string]$Name, [bool]$ExpectedSuccess, [string]$WorkerPath = $worker, [string]$ConfigPath = $config) {
     $result = Join-Path $root ($Name + '.txt')
     $arguments = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass',
-        '-File', ('"' + $worker + '"'),
+        '-File', ('"' + $WorkerPath + '"'),
         '-Action', $Action,
         '-MorrowindFolder', ('"' + $game + '"'),
-        '-ConfigFile', ('"' + $config + '"'),
+        '-ConfigFile', ('"' + $ConfigPath + '"'),
         '-BackupFolder', ('"' + $backups + '"'),
         '-ResultFile', ('"' + $result + '"'))
     $process = Start-Process -FilePath $windowsPowerShell -ArgumentList $arguments -PassThru -Wait -WindowStyle Hidden
@@ -71,6 +71,49 @@ try {
     AssertToggle ($disabled.Contains('content=OtherMod.esp')) 'disable removed unrelated mod'
     AssertToggle ([IO.File]::ReadAllText($esp) -eq $beforeEsp) 'disable deleted or changed installed ESP'
     AssertToggle (@(Get-ChildItem -LiteralPath $backups -Filter '*.cfg').Count -ge 2) 'config backups not retained'
+    # Each test-only worker is a disposable copy, never a production test switch.
+    $workerText = [IO.File]::ReadAllText($worker)
+    $anchor = ' # All checks are repeated immediately before the one-file atomic commit.'
+    $mutations = @{
+        'stale-config' = '[IO.File]::AppendAllText($ConfigFile, "external-edit")'
+        'stale-backup' = '[IO.File]::AppendAllText($backup, "external-edit")'
+        'stale-stage' = '[IO.File]::AppendAllText($temp, "external-edit")'
+        'game-before-commit' = 'function Get-Process { [pscustomobject]@{Name="tes3mp"} }'
+    }
+    AssertToggle ($workerText.Contains($anchor)) 'precommit injection anchor missing'
+    foreach ($case in $mutations.Keys) {
+        [IO.File]::WriteAllText($config, $original, [Text.Encoding]::UTF8)
+        $fixtureWorker = Join-Path $root ($case + '.ps1')
+        $injected = $workerText.Replace($anchor, (' ' + $mutations[$case] + [Environment]::NewLine + $anchor))
+        [IO.File]::WriteAllText($fixtureWorker, $injected, [Text.Encoding]::UTF8)
+        RunToggle 'Enable' $case $false $fixtureWorker
+        $expected = if ($case -eq 'stale-config') { $original + 'external-edit' } else { $original }
+        AssertToggle ([IO.File]::ReadAllText($config) -ceq $expected) "$case changed live configuration"
+    }
+    [IO.File]::WriteAllText($config, $original, [Text.Encoding]::UTF8)
+    $beforeResult = Join-Path $root 'result-collision.txt'
+    [IO.File]::WriteAllText($beforeResult, 'unowned status sentinel')
+    RunToggle 'Enable' 'result-collision' $true
+    AssertToggle ([IO.File]::ReadAllText($beforeResult) -ceq 'unowned status sentinel') 'result collision overwrote unrelated file'
+    AssertToggle ([IO.File]::ReadAllText($config).Contains('content=NP Expansion Pack.esp')) 'verified result collision lost commit'
+    AssertToggle ([IO.File]::ReadAllText($esp) -eq $beforeEsp) 'fixture altered installed ESP'
+    $junctionTarget = Join-Path $root 'junction-target'
+    [IO.Directory]::CreateDirectory($junctionTarget) | Out-Null
+    $junctionConfig = Join-Path $junctionTarget 'openmw.cfg'
+    [IO.File]::Copy($config, $junctionConfig)
+    $junction = Join-Path $root 'linked-config'
+    $linkCreated = $false
+    try {
+        New-Item -ItemType Junction -Path $junction -Target $junctionTarget -ErrorAction Stop | Out-Null
+        $linkCreated = $true
+    } catch { Write-Host 'SKIP: junction unavailable in disposable fixture.' }
+    if ($linkCreated) {
+        try {
+            $beforeLink = [IO.File]::ReadAllText($junctionConfig)
+            RunToggle 'Disable' 'linked-parent' $false $worker (Join-Path $junction 'openmw.cfg')
+            AssertToggle ([IO.File]::ReadAllText($junctionConfig) -ceq $beforeLink) 'linked config was changed'
+        } finally { [IO.Directory]::Delete($junction) }
+    }
     Write-Host 'PASS: missing/empty rejects; installed enable/disable preserves existing assets, other mods and config backups.'
 }
 finally {

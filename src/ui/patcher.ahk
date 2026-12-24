@@ -229,6 +229,7 @@ CheckPatchWorker()
         : "The Expansion Pack import exited without a result. Exit code: " exitCode ". Keep this attempt's backup files if copying had started."
     message := fallback
     try message := IniRead(result, "Result", "Message", fallback)
+    metadataWarning := false
     try
     {
         if state = "success"
@@ -261,8 +262,17 @@ CheckPatchWorker()
     }
     catch Error as err
     {
-        state := "error"
-        message := "Expansion files may already be installed. " PatchErrorDetails("Save completed import", "Launcher settings", err)
+        if state = "success"
+        {
+            metadataWarning := true
+            message := "Expansion files were committed, but the launcher could not finish its settings or interface update. Review settings before retrying. "
+                . PatchErrorDetails("Save completed import", "Launcher settings", err)
+        }
+        else
+        {
+            state := "error"
+            message := "Expansion files may already be installed. " PatchErrorDetails("Save completed import", "Launcher settings", err)
+        }
         LogPatchDiagnostic(message)
     }
     finally
@@ -286,7 +296,9 @@ CheckPatchWorker()
     ; Automatic failures get actionable retry/manual/cancel choices in the
     ; same gold-on-dark native card as the version/changelog dialogs.
     ; A local, manually chosen import retains its previous detailed result.
-    if state = "error" && autoImport
+    if metadataWarning
+        MsgBox(message, "Upload Expansion", "Icon!")
+    else if state = "error" && autoImport
         ShowExpansionAutoFailureDialog(message, "Install")
     else
         MsgBox(message, "Upload Expansion", state = "error" ? "Icon!" : "Iconi")
@@ -702,6 +714,34 @@ ExpansionPackInLoadOrder(config)
     return false
 }
 
+; A missing or unreadable configuration is not evidence of a disabled pack.
+ReadVerifiedExpansionToggleState(config)
+{
+    handle := -1
+    try
+    {
+        path := GetFullPath(config)
+        handle := OpenLauncherPlainReadHandle(path)
+        length := 0
+        if handle = -1 || !DllCall("Kernel32\GetFileSizeEx", "Ptr", handle, "Int64*", &length, "Int")
+            || length > 4 * 1024 * 1024
+            return 0
+        enabled := false
+        text := DiagnosticDecodeUtf8(DiagnosticReadBytes(handle, 0, length), 0, length)
+        for line in StrSplit(text, Chr(10), Chr(13))
+            if RegExMatch(Trim(line), 'i)^content\s*=\s*"?NP Expansion Pack\.esp"?$')
+                enabled := true
+        return {Enabled: enabled}
+    }
+    catch
+        return 0
+    finally
+    {
+        if handle != -1
+            DllCall("Kernel32\CloseHandle", "Ptr", handle)
+    }
+}
+
 ExpansionPackIsEnabled(config := "")
 {
     if config = ""
@@ -820,18 +860,24 @@ ApplyExpansionPackToggle(checked := false, disableUnverified := false)
         ; The worker result message alone is not proof of failure or success.
         ; The user's screenshots showed 'Disable complete' incorrectly flagged
         ; as an error. Inspect the actual on-disk OpenMW load order instead.
-        actualEnabled := ExpansionPackInLoadOrder(cfg)
-        if actualEnabled != enable
+        verifiedState := ReadVerifiedExpansionToggleState(cfg)
+        if !IsObject(verifiedState) || verifiedState.Enabled != enable
         {
             if details = ""
-                details := "The OpenMW configuration still has the previous Expansion Pack state. Worker exit code: " exitCode "."
+                details := "The requested OpenMW configuration state could not be verified. Worker exit code: " exitCode "."
             LogLauncherEvent("EXPANSION | Toggle failed | Exit code: " exitCode ".")
-            MsgBox("Expansion Pack was not changed." Chr(10) Chr(10) SubStr(details, 1, 1200), "Expansion Pack", "Icon!")
+            MsgBox("Expansion Pack change could not be confirmed." Chr(10) Chr(10) SubStr(details, 1, 1200), "Expansion Pack", "Icon!")
             RefreshExpansionPackToggle()
             return
         }
         if exitCode
-            LogLauncherEvent("EXPANSION | Worker exit code " exitCode " but verified target configuration state.")
+        {
+            LogLauncherEvent("EXPANSION | Requested state observed but worker transaction unconfirmed.")
+            RefreshExpansionPackToggle()
+            MsgBox("The requested load-order state is present, but the worker did not confirm the transaction. Review the configuration and retained backup before retrying."
+                . (details = "" ? "" : Chr(10) Chr(10) SubStr(details, 1, 1200)), "Expansion Pack", "Icon!")
+            return
+        }
         LogLauncherEvent("EXPANSION | " action " verified in openmw.cfg.")
         PruneExpansionToggleBackups(backup)
         RefreshExpansionPackToggle()

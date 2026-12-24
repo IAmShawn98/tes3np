@@ -66,7 +66,10 @@ try
     privateArchive := "Yagrum: genuine Happy Hour announcement [discord:123456789012345678]"
     FileAppend(privateArchive, AppDataDirectory "\Logs\game-chat.log", "UTF-8")
     IniWrite("3", DataFile, "Diagnostics", "PrivacyScrubVersion")
+    FileAppend("unowned migration sentinel", LauncherLogFile ".privacy.tmp", "UTF-8")
     SanitizeExistingDiagnosticLogs()
+    PrivacyFixtureAssert(FileRead(LauncherLogFile ".privacy.tmp", "UTF-8") = "unowned migration sentinel",
+        "fixed-name migration sentinel preserved")
     PrivacyFixtureAssert(!InStr(FileRead(LauncherLogFile, "UTF-8"), "ExamplePerson"),
         "legacy launcher log cleaned")
     PrivacyFixtureAssert(!InStr(FileRead(LauncherLogFile, "UTF-8"), "[path omitted]"),
@@ -111,6 +114,7 @@ try
         stream.Write("Latest diagnostic event " Chr(0x00E9) "`n")
     }
     finally stream.Close()
+    FileAppend("unowned trim sentinel", largeLog ".trim.tmp", "UTF-8")
     PrivacyFixtureAssert(TrimDiagnosticLog(largeLog), "oversized diagnostic log trimmed")
     PrivacyFixtureAssert(FileGetSize(largeLog) <= 1024 * 1024 + 3,
         "diagnostic log retains at most one MiB plus BOM")
@@ -118,7 +122,76 @@ try
     PrivacyFixtureAssert(InStr(tail, line) = 1
         && InStr(tail, "Latest diagnostic event " Chr(0x00E9) "`n"),
         "log trimming keeps complete UTF-8 events")
-    PrivacyFixtureAssert(!FileExist(largeLog ".trim.tmp"), "diagnostic staging file removed")
+    PrivacyFixtureAssert(FileRead(largeLog ".trim.tmp", "UTF-8") = "unowned trim sentinel", "unowned trim sentinel preserved")
+    Loop Files AppDataDirectory "\*.write-*.tmp", "F"
+        throw Error("Unexpected owned diagnostic stage remains.")
+
+    ; The allowlisted legacy crash query is the disposable exceptional case.
+    query := AppDataDirectory "\tes3mp-crash-query.txt"
+    sentinel := AppDataDirectory "\link-sentinel.txt"
+    FileAppend(input, sentinel, "UTF-8")
+    if DllCall("Kernel32\CreateHardLinkW", "WStr", query, "WStr", sentinel, "Ptr", 0)
+    {
+        IniWrite("3", DataFile, "Diagnostics", "PrivacyScrubVersion")
+        SanitizeExistingDiagnosticLogs()
+        PrivacyFixtureAssert(IniRead(DataFile, "Diagnostics", "PrivacyScrubVersion") = "3"
+            && FileRead(sentinel, "UTF-8") = input, "hard-linked query refused without marking complete")
+        FileDelete(query)
+    }
+    else
+        FileAppend("SKIP | hard links unavailable in disposable fixture" Chr(10), "*", "UTF-8")
+    FileAppend(input, query, "UTF-8")
+    IniWrite("3", DataFile, "Diagnostics", "PrivacyScrubVersion")
+    held := DllCall("Kernel32\CreateFileW", "WStr", query, "UInt", 0x80000000,
+        "UInt", 0, "Ptr", 0, "UInt", 3, "UInt", 0, "Ptr", 0, "Ptr")
+    PrivacyFixtureAssert(held != -1, "busy-file fixture opened")
+    try
+    {
+        SanitizeExistingDiagnosticLogs()
+        PrivacyFixtureAssert(IniRead(DataFile, "Diagnostics", "PrivacyScrubVersion") = "3", "busy query does not complete marker")
+    }
+    finally DllCall("Kernel32\CloseHandle", "Ptr", held)
+    before := DiagnosticSnapshot(query, 4 * 1024 * 1024)
+    refused := false
+    try DiagnosticReplaceSnapshot(query, before, "new", (*) => FileAppend(" external change", query, "UTF-8"))
+    catch
+        refused := true
+    PrivacyFixtureAssert(refused && InStr(FileRead(query, "UTF-8"), "external change"), "stale snapshot preserves external change")
+    stream := FileOpen(query, "w", "UTF-8")
+    try
+    {
+        stream.Length := 4 * 1024 * 1024 + 1
+    }
+    finally stream.Close()
+    SanitizeExistingDiagnosticLogs()
+    PrivacyFixtureAssert(IniRead(DataFile, "Diagnostics", "PrivacyScrubVersion") = "3"
+        && FileGetSize(query) = 4 * 1024 * 1024 + 1, "oversize query remains intact and retryable")
+    FileDelete(query)
+    stream := FileOpen(query, "w", "UTF-8")
+    try stream.WriteUChar(0xFF)
+    finally stream.Close()
+    invalidHash := SHA256File(query)
+    SanitizeExistingDiagnosticLogs()
+    PrivacyFixtureAssert(IniRead(DataFile, "Diagnostics", "PrivacyScrubVersion") = "3"
+        && SHA256File(query) = invalidHash, "invalid UTF-8 preserved without checkpoint")
+    FileDelete(query)
+    if DllCall("Kernel32\CreateSymbolicLinkW", "WStr", query, "WStr", sentinel, "UInt", 2, "UChar")
+    {
+        try
+        {
+            SanitizeExistingDiagnosticLogs()
+            PrivacyFixtureAssert(IniRead(DataFile, "Diagnostics", "PrivacyScrubVersion") = "3"
+                && FileRead(sentinel, "UTF-8") = input, "linked leaf refused")
+        }
+        finally DllCall("Kernel32\DeleteFileW", "WStr", query)
+    }
+    else
+        FileAppend("SKIP | symbolic links unavailable in disposable fixture" Chr(10), "*", "UTF-8")
+    FileAppend(input Chr(10), query, "UTF-8")
+    SanitizeExistingDiagnosticLogs()
+    PrivacyFixtureAssert(IniRead(DataFile, "Diagnostics", "PrivacyScrubVersion") = "4"
+        && !InStr(FileRead(query, "UTF-8"), "test-only-secret-123"), "safe retry scrubs query and completes marker")
+
 
     pipeLog := AppDataDirectory "\dense-report-fixture.log"
     Loop 24
@@ -149,6 +222,24 @@ try
             "each bounded diagnostic section includes its latest entry")
     }
     finally AppDataDirectory := originalDataRoot
+
+    linkedRoot := AppDataDirectory "\linked-report"
+    if DllCall("Kernel32\CreateSymbolicLinkW", "WStr", linkedRoot, "WStr", reportRoot, "UInt", 3, "UChar")
+    {
+        try
+        {
+            AppDataDirectory := linkedRoot
+            PrivacyFixtureAssert(ReadBugReportLog() = "", "linked diagnostic ancestry refused")
+            PrivacyFixtureAssert(!AppendOwnedDiagnostic(linkedRoot "\launcher.log", "must not append"), "linked ancestor append refused")
+        }
+        finally
+        {
+            AppDataDirectory := originalDataRoot
+            DllCall("Kernel32\RemoveDirectoryW", "WStr", linkedRoot)
+        }
+    }
+    else
+        FileAppend("SKIP | directory symbolic links unavailable in disposable fixture" Chr(10), "*", "UTF-8")
 
     cache := AppDataDirectory "\client-cache"
     old := DateAdd(A_Now, -60, "Days")

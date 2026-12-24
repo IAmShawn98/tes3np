@@ -19,11 +19,69 @@ function CleanToggleError([string]$Message) {
  if(!$safe){return 'Expansion Pack toggle could not be completed.'}
  return $safe
 }
+# Match the importer's plain-ancestry and game-closed checks without
+# changing its separate multi-file journal/recovery contract.
+function AssertTogglePlain([string]$Path) {
+ $cursor=[IO.Path]::GetFullPath($Path)
+ while($cursor){
+  try{$attributes=[IO.File]::GetAttributes($cursor)}
+  catch [IO.FileNotFoundException]{$attributes=$null}
+  catch [IO.DirectoryNotFoundException]{$attributes=$null}
+  if($null -ne $attributes -and ($attributes -band [IO.FileAttributes]::ReparsePoint)){
+   throw 'Linked files or folders cannot be used for an Expansion Pack toggle.'
+  }
+  $parent=[IO.Path]::GetDirectoryName($cursor)
+  if(!$parent -or $parent -eq $cursor){break}
+  $cursor=$parent
+ }
+}
+function AssertToggleGameClosed {
+ if(Get-Process -Name 'tes3mp','openmw','openmw-launcher' -ErrorAction SilentlyContinue){
+  throw 'Close all game clients before changing the Expansion Pack.'
+ }
+}
+function ToggleBytesHash([byte[]]$Bytes){
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try{return [BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-','')}
+ finally{$sha.Dispose()}
+}
+function ToggleFileHash([string]$Path){
+ AssertTogglePlain $Path
+ $stream=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try{return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')}
+ finally{$sha.Dispose();$stream.Dispose()}
+}
+function WriteToggleNewFile([string]$Path,[byte[]]$Bytes){
+ AssertTogglePlain $Path
+ $stream=[IO.File]::Open($Path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+ try{$stream.Write($Bytes,0,$Bytes.Length);$stream.Flush($true)}
+ finally{$stream.Dispose()}
+}
+function WriteToggleResult([string]$Message){
+ if($ResultFile){WriteToggleNewFile $ResultFile ([Text.Encoding]::UTF8.GetBytes($Message))}
+}
+$committed=$false
+$verified=$false
+$temp=''
+$tempHash=''
 try{
  # Include preflight in the guarded section so errors always reach the launcher.
- if(Get-Process -Name 'tes3mp','openmw','openmw-launcher' -ErrorAction SilentlyContinue){throw 'Close all game clients before changing the Expansion Pack.'}
+ AssertToggleGameClosed
+ AssertTogglePlain $ConfigFile
+ AssertTogglePlain $BackupFolder
+ if($ResultFile){AssertTogglePlain $ResultFile}
  if([IO.Path]::GetFileName($ConfigFile) -ine 'openmw.cfg' -or !(Test-Path -LiteralPath $ConfigFile -PathType Leaf)){throw 'The active user openmw.cfg is missing.'}
- $old=[IO.File]::ReadAllText($ConfigFile)
+ $stream=[IO.File]::Open($ConfigFile,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+ try{
+  if($stream.Length -gt 4MB){throw 'The OpenMW configuration exceeds the safe toggle size limit.'}
+  $memory=New-Object IO.MemoryStream
+  try{$stream.CopyTo($memory);$originalBytes=$memory.ToArray()}
+  finally{$memory.Dispose()}
+ }finally{$stream.Dispose()}
+ $originalHash=ToggleBytesHash $originalBytes
+ $reader=[IO.StreamReader]::new([IO.MemoryStream]::new($originalBytes),[Text.UTF8Encoding]::new($false,$true),$true)
+ try{$old=$reader.ReadToEnd()}finally{$reader.Dispose()}
  if($old -match '(?m)^\s*config\s*='){throw 'Nested OpenMW configurations are not supported by this toggle.'}
  $pattern='^\s*content\s*=\s*"?NP Expansion Pack\.esp"?\s*$'
  $lines=@($old -split '\r?\n' | Where-Object {$_ -notmatch $pattern})
@@ -66,23 +124,45 @@ try{
   $lines+='content=NP Expansion Pack.esp'
  }
  [IO.Directory]::CreateDirectory($BackupFolder)|Out-Null
+ AssertTogglePlain $BackupFolder
  $backup=Join-Path $BackupFolder ('openmw-'+[datetime]::UtcNow.ToString('yyyyMMddHHmmssfff')+'.cfg')
- [IO.File]::Copy($ConfigFile,$backup,$false)
+ # Preserve a separately verified, write-once backup of the original bytes.
+ WriteToggleNewFile $backup $originalBytes
+ if((ToggleFileHash $backup) -cne $originalHash){throw 'Expansion toggle backup verification failed.'}
  $new=($lines -join [Environment]::NewLine).TrimEnd()+[Environment]::NewLine
+ $replacementBytes=[Text.UTF8Encoding]::new($false).GetBytes($new)
  $temp=$ConfigFile+'.tes3np-'+[Guid]::NewGuid().ToString('N')+'.tmp'
- try{
-  [IO.File]::WriteAllText($temp,$new,[Text.UTF8Encoding]::new($false))
-  # File.Replace requires a valid backup path on Windows; null triggers
-  # "The path is not of a legal form." Use our already-created, unique
-  # backup file as the replacement backup, retaining rollback protection.
-  if ([IO.File]::ReadAllText($ConfigFile) -cne $old) {
-   throw 'The OpenMW configuration changed while TES3NP was preparing the toggle. Try again.'
-  }
-  [IO.File]::Replace($temp,$ConfigFile,$backup)
- }finally{if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp -Force}}
- if($ResultFile){[IO.File]::WriteAllText($ResultFile,('Expansion Pack '+$Action+' complete.'),[Text.Encoding]::UTF8)}
+ WriteToggleNewFile $temp $replacementBytes
+ $tempHash=ToggleBytesHash $replacementBytes
+ # All checks are repeated immediately before the one-file atomic commit.
+ # No guarantee against a noncooperating external writer at the OS boundary.
+ if((ToggleFileHash $temp) -cne $tempHash -or (ToggleFileHash $backup) -cne $originalHash){
+  throw 'Expansion toggle staging or backup changed.'
+ }
+ if((ToggleFileHash $ConfigFile) -cne $originalHash){
+  throw 'The OpenMW configuration changed while TES3NP was preparing the toggle. Try again.'
+ }
+ AssertToggleGameClosed
+ [IO.File]::Replace($temp,$ConfigFile,[NullString]::Value)
+ $committed=$true
+ if((ToggleFileHash $ConfigFile) -cne $tempHash -or (ToggleFileHash $backup) -cne $originalHash){
+  throw 'Configuration was replaced but final verification failed.'
+ }
+ $verified=$true
+ # Once verified, a status file failure cannot turn a committed change into
+ # a claimed rollback or cause a second mutation.
+ try{WriteToggleResult ('Expansion Pack '+$Action+' complete.')}catch{}
  exit 0
 }catch{
- if($ResultFile){[IO.File]::WriteAllText($ResultFile,(CleanToggleError $_.Exception.Message),[Text.Encoding]::UTF8)}
+ if($verified){exit 0}
+ $message=CleanToggleError $_.Exception.Message
+ if($committed){$message='Configuration replacement occurred, but verification failed. '+$message}
+ try{WriteToggleResult $message}catch{}
  exit 1
+}finally{
+ if($tempHash -and [IO.File]::Exists($temp)){
+  try{
+   if((ToggleFileHash $temp) -ceq $tempHash){[IO.File]::Delete($temp)}
+  }catch{}
+ }
 }
