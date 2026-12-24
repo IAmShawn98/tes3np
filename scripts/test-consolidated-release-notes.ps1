@@ -1,4 +1,4 @@
-# Read-only, isolated PowerShell 5.1 contract tests for existing and synthetic
+﻿# Read-only, isolated PowerShell 5.1 contract tests for existing and synthetic
 # cross-family prerelease records. No network calls, no AppData, no source or public resource writes.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot

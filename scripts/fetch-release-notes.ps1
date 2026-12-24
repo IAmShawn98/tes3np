@@ -1,4 +1,4 @@
-[CmdletBinding(DefaultParameterSetName='Single')]
+﻿[CmdletBinding(DefaultParameterSetName='Single')]
 param(
     [Parameter(Mandatory, ParameterSetName='Single')]
     [ValidatePattern('\A(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})(?:-(?:alpha|beta|live)(?:\.[1-9][0-9]{0,8})?|\.[1-9][0-9]{0,8})?\z')]
