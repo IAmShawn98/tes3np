@@ -256,42 +256,6 @@ function Assert-CompletePayload([string]$Root){
     }
     Write-UpdaterLog 'Required staged update payload files verified before installation.'
 }
-function Copy-DirectoryContents([string]$Source, [string]$Destination, [string]$PreserveChatSettingsIn = '') {
-    Write-UpdaterLog("Copying files. Source=$Source | Destination=$Destination")
-    $entries = Get-ChildItem -LiteralPath $Source -Force | Sort-Object { $_.Name -ieq 'tes3np.exe' }
-    foreach ($entry in $entries) {
-        if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-            throw 'Updater cannot copy a linked file or folder.'
-        }
-        $target = Join-Path $Destination $entry.Name
-        $existing = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
-        if ($existing -and ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-            throw 'Updater cannot replace a linked file or folder.'
-        }
-        if ($entry.PSIsContainer) {
-            if (-not (Test-Path -LiteralPath $target -PathType Container)) {
-                [IO.Directory]::CreateDirectory($target) | Out-Null
-            }
-            Copy-DirectoryContents $entry.FullName $target $PreserveChatSettingsIn
-        } elseif ($Source -ieq $PreserveChatSettingsIn -and $entry.Name -in @('chat.ini', 'chat.css') -and
-                  (Test-Path -LiteralPath $target -PathType Leaf)) {
-            Write-UpdaterLog("Preserving existing user-editable chat configuration: $($entry.Name)")
-        } else {
-            if (Test-Path -LiteralPath $target -PathType Container) {
-                throw "Cannot install file over an existing directory: $($entry.Name)"
-            }
-            if ($entry.Name -ieq 'tes3np.exe' -and (Test-Path -LiteralPath $target -PathType Leaf)) {
-                # Leave a launchable EXE on disk if the worker stops during the copy.
-                $replacement = Join-Path $transaction 'launcher-replacement.exe'
-                Copy-Item -LiteralPath $entry.FullName -Destination $replacement -Force
-                [IO.File]::Replace($replacement, $target, [NullString]::Value)
-            } else {
-                Copy-Item -LiteralPath $entry.FullName -Destination $target -Force
-            }
-        }
-    }
-}
-
 # Check physical ancestry before inspecting or modifying transaction paths.
 function Assert-PlainPath([string]$Path) {
     $full = [IO.Path]::GetFullPath($Path)
@@ -424,6 +388,149 @@ function Stop-LaunchedProcessForRollback($Process) {
     }
     Write-UpdaterLog 'Updated launcher stopped; rollback may proceed.'
 }
+# Legacy backups have no historical digests. Capture the bytes that are
+# actually available now, without claiming they match an earlier installation.
+function Get-LegacyBackupInventory([string]$Root) {
+    Assert-PlainPath $Root
+    if (!(Test-Path -LiteralPath $Root -PathType Container)) { throw 'Legacy rollback backup is missing.' }
+    $directories = New-Object 'System.Collections.Generic.List[string]'
+    $files = New-Object 'System.Collections.Generic.List[object]'
+    $pending = New-Object 'System.Collections.Generic.Stack[string]'
+    $pending.Push($Root)
+    while ($pending.Count) {
+        $current = $pending.Pop()
+        Assert-PlainPath $current
+        foreach ($entry in (Get-ChildItem -LiteralPath $current -Force)) {
+            Assert-PlainPath $entry.FullName
+            $relative = $entry.FullName.Substring($Root.Length + 1)
+            if ($entry.PSIsContainer) {
+                $directories.Add($relative)
+                $pending.Push($entry.FullName)
+            } else {
+                $source = Resolve-TransactionFile $Root $relative
+                $hash = Get-TransactionHash $source
+                if (!$hash) { throw 'Legacy rollback backup disappeared during preflight.' }
+                $files.Add([pscustomobject]@{ path=$relative; hash=$hash })
+            }
+        }
+    }
+    return [pscustomobject]@{
+        directories=@($directories.ToArray() | Sort-Object)
+        files=@($files.ToArray() | Sort-Object path)
+    }
+}
+
+function Assert-LegacyDestinationDirectories([string]$Destination, $Inventory) {
+    foreach ($relative in $Inventory.directories) {
+        $target = Join-Path $Destination $relative
+        Assert-PlainPath $target
+        if (Test-Path -LiteralPath $target -PathType Leaf) {
+            throw 'Legacy backup directory conflicts with a file.'
+        }
+    }
+}
+
+function Restore-LegacyRollback([string]$Backup, [string]$Destination, [string]$Journal) {
+    Assert-PlainPath $Backup
+    Assert-PlainPath $Journal
+    $journalHash = Get-TransactionHash $Journal
+    if (!$journalHash) { throw 'Legacy recovery journal is missing.' }
+    $newFiles = @(Get-Content -LiteralPath $Journal -Encoding UTF8)
+    $targets = @{}
+    $deleteTargets = @{}
+    foreach ($relative in $newFiles) {
+        $target = Resolve-TransactionFile $Destination $relative
+        if ($deleteTargets.ContainsKey($target)) { throw 'Duplicate legacy rollback path.' }
+        $deleteTargets[$target] = $true
+        $targets[$target] = Get-TransactionHash $target
+    }
+
+    # Fully read every original backup byte and preflight every destination
+    # before creating a private snapshot. No installed file is touched here.
+    $inventory = Get-LegacyBackupInventory $Backup
+    if (!(Test-Path -LiteralPath (Join-Path $Backup 'tes3np.exe') -PathType Leaf)) {
+        throw 'The previous launcher backup is missing.'
+    }
+    Assert-LegacyDestinationDirectories $Destination $inventory
+    $restoreTargets = @{}
+    foreach ($row in $inventory.files) {
+        $target = Resolve-TransactionFile $Destination $row.path
+        $restoreTargets[$target] = $true
+        if (!$targets.ContainsKey($target)) { $targets[$target] = Get-TransactionHash $target }
+    }
+    foreach ($relative in $inventory.directories) {
+        if ($deleteTargets.ContainsKey((Join-Path $Destination $relative))) {
+            throw 'Legacy rollback journal conflicts with a backup directory.'
+        }
+    }
+
+    # Copy exclusively into a unique transaction-owned sibling. Failed attempts
+    # retain their evidence with the pending journal; successful recovery uses
+    # the existing transaction cleanup. Never overwrite a previous snapshot.
+    $snapshot = Join-Path $transaction ('legacy-snapshot-' + [Guid]::NewGuid().ToString('N'))
+    Assert-PlainPath $snapshot
+    New-Item -ItemType Directory -Path $snapshot -ErrorAction Stop | Out-Null
+    Assert-PlainPath $snapshot
+    foreach ($relative in $inventory.directories) {
+        $directory = Join-Path $snapshot $relative
+        Assert-PlainPath $directory
+        [IO.Directory]::CreateDirectory($directory) | Out-Null
+    }
+    foreach ($row in $inventory.files) {
+        Copy-TransactionBytes (Resolve-TransactionFile $Backup $row.path) (Resolve-TransactionFile $snapshot $row.path) $row.hash
+    }
+
+    # Compare exact captured names and digests again, including new/missing
+    # entries and empty directories. A later noncooperating writer can still
+    # race the OS boundary; this is not a historical ownership proof.
+    $expected = ConvertTo-Json -InputObject $inventory -Depth 5 -Compress
+    if ((ConvertTo-Json -InputObject (Get-LegacyBackupInventory $snapshot) -Depth 5 -Compress) -cne $expected -or
+        (ConvertTo-Json -InputObject (Get-LegacyBackupInventory $Backup) -Depth 5 -Compress) -cne $expected -or
+        (Get-TransactionHash $Journal) -cne $journalHash) {
+        throw 'Legacy rollback backup or journal changed during preflight.'
+    }
+    Assert-LegacyDestinationDirectories $Destination $inventory
+    foreach ($target in $targets.Keys) {
+        if ((Get-TransactionHash $target) -cne $targets[$target]) {
+            throw 'Legacy rollback destination changed during preflight.'
+        }
+    }
+    Write-UpdaterLog 'Legacy rollback full backup snapshot and destination preflight verified.'
+
+    # Restore verified complete bytes first, preserving the existing last-EXE
+    # order. Journal entries also present in the backup are restored, not
+    # deleted. Only recorded new-only files are removed, after restore.
+    foreach ($relative in $inventory.directories) {
+        $directory = Join-Path $Destination $relative
+        Assert-PlainPath $directory
+        [IO.Directory]::CreateDirectory($directory) | Out-Null
+    }
+    foreach ($row in ($inventory.files | Sort-Object @{Expression={ $_.path -ieq 'tes3np.exe' }}, path)) {
+        $target = Resolve-TransactionFile $Destination $row.path
+        if ((Get-TransactionHash $target) -cne $targets[$target]) {
+            throw 'Legacy rollback destination changed before restore.'
+        }
+        if ($targets[$target] -cne $row.hash) {
+            Set-TransactionFile (Resolve-TransactionFile $snapshot $row.path) $target $targets[$target] $row.hash
+        }
+        if ((Get-TransactionHash $target) -cne $row.hash) { throw 'Legacy rollback restore bytes did not verify.' }
+    }
+    foreach ($target in $deleteTargets.Keys) {
+        if ($restoreTargets.ContainsKey($target)) { continue }
+        if ((Get-TransactionHash $target) -cne $targets[$target]) {
+            throw 'Legacy rollback new-file bytes changed before removal.'
+        }
+        if ($targets[$target]) { [IO.File]::Delete($target) }
+        if (Get-TransactionHash $target) { throw 'Legacy rollback new file remains.' }
+    }
+    foreach ($row in $inventory.files) {
+        if ((Get-TransactionHash (Resolve-TransactionFile $Destination $row.path)) -cne $row.hash) {
+            throw 'Legacy rollback final restore bytes did not verify.'
+        }
+    }
+    Write-UpdaterLog 'Rollback restored existing files and preserved unrelated files.'
+}
+
 function Restore-Rollback([string]$Backup, [string]$Destination, [string]$Journal) {
     foreach ($path in @($Backup, $Journal)) {
         $entry = Get-Item -LiteralPath $path -Force
@@ -436,40 +543,7 @@ function Restore-Rollback([string]$Backup, [string]$Destination, [string]$Journa
         Restore-ExactRollback $Backup $Destination $raw.Substring("TES3NP-ROLLBACK-V2`n".Length)
         return
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $Backup 'tes3np.exe') -PathType Leaf)) {
-        throw 'The previous launcher backup is missing.'
-    }
-    $newFiles = @(Get-Content -LiteralPath $Journal -Encoding UTF8)
-    foreach ($relative in $newFiles) {
-        if (!$relative -or [IO.Path]::IsPathRooted($relative) -or
-            $relative.Contains(':') -or $relative -match '(^|[\\/])\.\.([\\/]|$)') {
-            throw 'Invalid path in the update rollback journal.'
-        }
-    }
-    foreach ($relative in $newFiles) { $null = Resolve-TransactionFile $Destination $relative }
-    $directories = New-Object 'System.Collections.Generic.Stack[string]'
-    $directories.Push($Backup)
-    while ($directories.Count) {
-        foreach ($entry in (Get-ChildItem -LiteralPath ($directories.Pop()) -Force)) {
-            Assert-PlainPath $entry.FullName
-            $relative = $entry.FullName.Substring($Backup.Length + 1)
-            if ($entry.PSIsContainer) {
-                $targetDirectory = Join-Path $Destination $relative
-                Assert-PlainPath $targetDirectory
-                if (Test-Path -LiteralPath $targetDirectory -PathType Leaf) { throw 'Legacy backup directory conflicts with a file.' }
-                $directories.Push($entry.FullName)
-            } else { $null = Resolve-TransactionFile $Destination $relative }
-        }
-    }
-    # Legacy journals have no after hashes; retain their historical recovery behavior.
-    foreach ($relative in $newFiles) {
-        $installed = Join-Path $Destination $relative
-        if (Test-Path -LiteralPath $installed -PathType Leaf) {
-            Remove-Item -LiteralPath $installed -Force
-        }
-    }
-    Copy-DirectoryContents $Backup $Destination
-    Write-UpdaterLog 'Rollback restored existing files and preserved unrelated files.'
+    Restore-LegacyRollback $Backup $Destination $Journal
 }
 
 $transaction = $null

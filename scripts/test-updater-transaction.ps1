@@ -293,6 +293,118 @@ try {
         throw 'Startup recovery failed to restore the interrupted transaction without its staging folder.'
     }
     Write-Host 'PASS: startup recovery restores an interrupted installation without its staging folder.'
+
+    # Legacy-only preflight fixtures. All paths and executables are inert
+    # under the disposable test root; no installed program is launched.
+    function New-LegacyPreflightFixture {
+        $fixture = New-Fixture
+        $live = $fixture[0]
+        $recovery = $live + '.tes3np-recovery'
+        $oldBackup = Join-Path $recovery 'backup'
+        $journal = Join-Path $recovery 'pending.txt'
+        Set-Content -LiteralPath (Join-Path $live 'zz-final.txt') 'ORIGINAL FINAL'
+        New-Item -ItemType Directory -Path $recovery | Out-Null
+        [IO.File]::WriteAllText((Join-Path $recovery 'owner.txt'), $key)
+        Copy-Item -LiteralPath $live -Destination $oldBackup -Recurse
+        Set-Content -LiteralPath $journal 'new-only.txt'
+        Set-Content -LiteralPath (Join-Path $live 'tes3np.exe') 'INTERRUPTED EXE'
+        Set-Content -LiteralPath (Join-Path $live 'owned.txt') 'INTERRUPTED OWNED'
+        Set-Content -LiteralPath (Join-Path $live 'zz-final.txt') 'INTERRUPTED FINAL'
+        Set-Content -LiteralPath (Join-Path $live 'new-only.txt') 'KEEP UNTIL FULL PREFLIGHT'
+        Set-Content -LiteralPath (Join-Path $live 'unrelated.txt') 'UNRELATED SENTINEL'
+        return [pscustomobject]@{ Live=$live; Recovery=$recovery; Backup=$oldBackup; Journal=$journal }
+    }
+    function Invoke-LegacyPreflight($Fixture,[string]$Worker=$updater) {
+        $previous = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            & $pwsh -NoProfile -NonInteractive -File $Worker -InstallDir $Fixture.Live -Version '9.9.9-alpha' -RecoverOnly -TestMode *> $null
+            $code = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $previous }
+        $global:LASTEXITCODE = 0
+        return $code
+    }
+    function Assert-LegacyUntouched($Fixture) {
+        $live = $Fixture.Live
+        if (!(Test-Path -LiteralPath $Fixture.Journal -PathType Leaf) -or
+            !(Test-Path -LiteralPath $Fixture.Backup -PathType Container) -or
+            (Get-Content -LiteralPath (Join-Path $live 'tes3np.exe') -Raw).Trim() -ne 'INTERRUPTED EXE' -or
+            (Get-Content -LiteralPath (Join-Path $live 'owned.txt') -Raw).Trim() -ne 'INTERRUPTED OWNED' -or
+            (Get-Content -LiteralPath (Join-Path $live 'zz-final.txt') -Raw).Trim() -ne 'INTERRUPTED FINAL' -or
+            (Get-Content -LiteralPath (Join-Path $live 'new-only.txt') -Raw).Trim() -ne 'KEEP UNTIL FULL PREFLIGHT' -or
+            (Get-Content -LiteralPath (Join-Path $live 'unrelated.txt') -Raw).Trim() -ne 'UNRELATED SENTINEL') {
+            throw 'Legacy preflight failure modified installation or discarded recovery evidence.'
+        }
+    }
+    $legacy = New-LegacyPreflightFixture
+    $finalBackup = Join-Path $legacy.Backup 'zz-final.txt'
+    $locked = [IO.File]::Open($finalBackup,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
+    try {
+        if ((Invoke-LegacyPreflight $legacy) -eq 0) { throw 'Unreadable legacy backup unexpectedly accepted.' }
+        Assert-LegacyUntouched $legacy
+    } finally { $locked.Dispose() }
+    if ((Get-Content -LiteralPath $finalBackup -Raw).Trim() -ne 'ORIGINAL FINAL') {
+        throw 'Locked backup was modified.'
+    }
+    Write-Host 'PASS: locked final legacy backup refuses before any installed file changes.'
+    if ((Invoke-LegacyPreflight $legacy) -ne 0 -or
+        (Test-Path -LiteralPath $legacy.Recovery) -or
+        (Test-Path -LiteralPath (Join-Path $legacy.Live 'new-only.txt')) -or
+        (Get-Content -LiteralPath (Join-Path $legacy.Live 'tes3np.exe') -Raw).Trim() -ne 'OLD' -or
+        (Get-Content -LiteralPath (Join-Path $legacy.Live 'zz-final.txt') -Raw).Trim() -ne 'ORIGINAL FINAL' -or
+        (Get-Content -LiteralPath (Join-Path $legacy.Live 'unrelated.txt') -Raw).Trim() -ne 'UNRELATED SENTINEL') {
+        throw 'Legacy retry failed or touched an unrelated file.'
+    }
+    Write-Host 'PASS: after releasing locked backup, legacy retry restores bytes and preserves unrelated files.'
+
+    foreach ($kind in @('backup','destination')) {
+        $legacy = New-LegacyPreflightFixture
+        $outside = Join-Path $root 'outside-sentinel'
+        New-Item -ItemType Directory -Path $outside | Out-Null
+        $sentinel = Join-Path $outside 'sentinel.txt'
+        Set-Content -LiteralPath $sentinel 'OUTSIDE SENTINEL'
+        $linkBase = if ($kind -eq 'backup') { $legacy.Backup } else { $legacy.Live }
+        $junction = Join-Path $linkBase 'linked'
+        try {
+            New-Item -ItemType Junction -Path $junction -Target $outside -ErrorAction Stop | Out-Null
+        } catch {
+            Write-Host "SKIP: legacy $kind junction unavailable in disposable fixture."
+            continue
+        }
+        try {
+            if ($kind -eq 'destination') { Add-Content -LiteralPath $legacy.Journal 'linked\sentinel.txt' }
+            if ((Invoke-LegacyPreflight $legacy) -eq 0) { throw "Legacy $kind junction unexpectedly accepted." }
+            Assert-LegacyUntouched $legacy
+            if ((Get-Content -LiteralPath $sentinel -Raw).Trim() -ne 'OUTSIDE SENTINEL') {
+                throw 'Legacy recovery changed outside sentinel.'
+            }
+            Write-Host "PASS: legacy $kind junction refused before any installed file changes."
+        } finally { [IO.Directory]::Delete($junction) }
+    }
+
+    # Mutate a disposable copy of the worker after creating the snapshot:
+    # production has no test switch and none of the saved originals are edited.
+    $workerText = [IO.File]::ReadAllText($updater)
+    $anchor = '    # Compare exact captured names and digests again, including new/missing'
+    if (!$workerText.Contains($anchor)) { throw 'Legacy snapshot fixture anchor missing.' }
+    $mutations = @{
+        'backup' = '[IO.File]::AppendAllText((Join-Path $Backup "owned.txt"), "EXTERNAL CHANGE")'
+        'snapshot' = '[IO.File]::AppendAllText((Join-Path $snapshot "owned.txt"), "EXTERNAL CHANGE")'
+        'destination' = '[IO.File]::AppendAllText((Join-Path $Destination "user-note.txt"), "EXTERNAL CHANGE")'
+    }
+    foreach ($kind in $mutations.Keys) {
+        $legacy = New-LegacyPreflightFixture
+        $fixtureWorker = Join-Path $root ('legacy-' + $kind + '-worker.ps1')
+        $injected = $workerText.Replace($anchor, ('    ' + $mutations[$kind] + [Environment]::NewLine + $anchor))
+        [IO.File]::WriteAllText($fixtureWorker,$injected,[Text.Encoding]::UTF8)
+        if ((Invoke-LegacyPreflight $legacy $fixtureWorker) -eq 0) { throw "Modified legacy $kind unexpectedly accepted." }
+        Assert-LegacyUntouched $legacy
+        if ($kind -eq 'destination' -and !(Get-Content -LiteralPath (Join-Path $legacy.Live 'user-note.txt') -Raw).Contains('EXTERNAL CHANGE')) {
+            throw 'Legacy preflight overwrote a concurrent destination edit.'
+        }
+        Write-Host "PASS: changed legacy $kind refused before rollback mutation."
+    }
+
     Write-Host 'All updater transaction tests passed.'
     exit 0
 } finally {
