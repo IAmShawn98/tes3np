@@ -5903,11 +5903,82 @@ CheckNativePanelPresentationChanges()
     FileAppend("PASS: native panel paint gate ignores stable polls and stages real changes" Chr(10), "*")
 }
 
+CheckPR01PendingLoadingPresentation()
+{
+    global ButtonFaces, InterfaceUpdateDepth, InterfaceFrameCover
+    panel := {Loaded: false, PendingAction: "", Waiting: 1, PendingSince: A_TickCount, ListEditor: 0}
+    if NativeMacroPendingLoadingEligible(panel, true, 119)
+        || !NativeMacroPendingLoadingEligible(panel, true, 120)
+        || NativeMacroPendingLoadingEligible(panel, false, 120)
+        || NativeMacroPendingLoadingEligible(panel, true, 10000)
+        throw Error("PR01 pending loading timing or acknowledgment gate is incorrect.")
+    panel.Loaded := true
+    if NativeMacroPendingLoadingEligible(panel, true, 500)
+        throw Error("PR01 idle panel requested a loading card.")
+    for action in ["save", "list-save", "list-save-v2", "extra", "button", "event"]
+    {
+        panel.PendingAction := action
+        if !NativeMacroPendingLoadingEligible(panel, true, 500)
+            || NativeMacroPendingLoadingText(panel) = ""
+            throw Error("PR01 pending action did not request truthful feedback.")
+    }
+    initialDepth := InterfaceUpdateDepth, initialCover := InterfaceFrameCover
+    owner := Gui("-Caption -Border -DPIScale", "PR01 pending loading fixture")
+    panel.Gui := owner
+    loading := 0
+    try
+    {
+        owner.Show("Hide x100 y100 w560 h300")
+        panel.PendingSince := A_TickCount - 500
+        SyncNativeMacroPendingLoading(panel, true)
+        if panel.HasOwnProp("PendingLoading") && IsObject(panel.PendingLoading)
+            throw Error("PR01 hidden owner displayed a pending card.")
+        owner.Show("NA")
+        loading := CreateLoadingCard(owner, 100, 100, 560, 300, "Saving extension settings...", true)
+        panel.PendingLoading := {Key: "fixture", Loading: loading}
+        dim := loading.Dim.Hwnd, card := loading.Card.Hwnd, face := loading.Panel.Hwnd
+        for hwnd in [dim, card]
+        {
+            exStyle := DllCall("GetWindowLongW", "Ptr", hwnd, "Int", -20, "UInt")
+            if (exStyle & 0x08080020) != 0x08080020
+                throw Error("PR01 passive loader is not layered/no-activate/input-transparent.")
+        }
+        alpha := 255, flags := 0, color := 0
+        if !DllCall("GetLayeredWindowAttributes", "Ptr", dim, "UInt*", &color,
+            "UChar*", &alpha, "UInt*", &flags) || alpha != 0 || !(flags & 2)
+            throw Error("PR01 passive loader unexpectedly dimmed the owner.")
+        if DllCall("GetWindow", "Ptr", dim, "UInt", 4, "Ptr") != owner.Hwnd
+            || DllCall("GetWindow", "Ptr", card, "UInt", 4, "Ptr") != dim
+            || !DllCall("IsWindowEnabled", "Ptr", owner.Hwnd)
+            || !DllCall("IsWindowVisible", "Ptr", owner.Hwnd)
+            || DllCall("IsIconic", "Ptr", owner.Hwnd)
+            || DllCall("GetForegroundWindow", "Ptr") = card
+            || !ButtonFaces.Has(face) || ButtonFaces[face].Progress != 0
+            throw Error("PR01 passive loading ownership, input or progress changed unexpectedly.")
+        SyncNativeMacroPendingLoading(panel, false)
+        ReleaseNativeMacroPendingLoading(panel)
+        if IsObject(panel.PendingLoading) || DllCall("IsWindow", "Ptr", dim)
+            || DllCall("IsWindow", "Ptr", card) || ButtonFaces.Has(face)
+            throw Error("PR01 acknowledgment did not dispose the passive loading card.")
+        if InterfaceUpdateDepth != initialDepth || InterfaceFrameCover != initialCover
+            throw Error("PR01 asynchronous loading changed the global interface transaction.")
+    }
+    finally
+    {
+        ReleaseNativeMacroPendingLoading(panel)
+        if IsObject(loading) && LiveInterfaceWindowHwnd(loading.Card)
+            DestroyLoadingCard(loading)
+        owner.Destroy()
+    }
+    FileAppend("PASS: PR01 passive loading gates, input styles, owner visibility and ack cleanup" Chr(10), "*")
+}
+
 CheckDisplaySettingsAndReleaseNotes()
 {
     global LauncherGui, LauncherHeading, LauncherScale, LauncherScaleMode, LauncherRequestedScale, ButtonFaces
     global V016SettingsGuiHwnd, InterfaceFrameCover
     RunMenuSmokeCase("Destroyed owner cleanup", () => CheckDestroyedInterfaceUpdateTarget())
+    RunMenuSmokeCase("PR01 passive loading presentation", () => CheckPR01PendingLoadingPresentation())
     RunMenuSmokeCase("Prepared and replacement prompts", () => CheckPreparedNativePromptPresentation())
     ; The canonical build runs this fixture in its own required process.
     ; A standalone menu check retains the complete original coverage.

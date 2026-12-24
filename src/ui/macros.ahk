@@ -967,7 +967,7 @@ SaveMacroName()
 
 CommitMacroName()
 {
-    global MacroList, MacroItems, MacroNameEdit
+    global MacroPage, MacroList, MacroItems, MacroNameEdit
     item := MacroNameEdit.EditingItem
     if !IsObject(item)
         return
@@ -994,21 +994,26 @@ CommitMacroName()
     metadata := item.Folder "\.tes3np-package.ini"
     try
     {
-        if !FileExist(metadata)
-            throw Error("Macro package metadata is missing.")
-        ; The INI reader strips the outer quotes, preserving quotes in the name.
-        IniWrite(Chr(34) name Chr(34), metadata, "Macro", "Name")
+        BeginInterfaceUpdate(MacroPage, "Saving extension name...", false, 0, true)
+        try
+        {
+            if !FileExist(metadata)
+                throw Error("Macro package metadata is missing.")
+            ; The INI reader strips the outer quotes, preserving quotes in the name.
+            IniWrite(Chr(34) name Chr(34), metadata, "Macro", "Name")
+        }
+        catch
+        {
+            MacroNameEdit.ErrorText := "Could not save the extension name."
+            RefreshMacroButtons()
+            MacroNameEdit.Focus()
+            return
+        }
+        item.Name := name
+        MacroList.Modify(index, , name)
+        FinishMacroNameEdit()
     }
-    catch
-    {
-        MacroNameEdit.ErrorText := "Could not save the extension name."
-        RefreshMacroButtons()
-        MacroNameEdit.Focus()
-        return
-    }
-    item.Name := name
-    MacroList.Modify(index, , name)
-    FinishMacroNameEdit()
+    finally EndInterfaceUpdate()
 }
 
 FinishMacroNameEdit()
@@ -1379,10 +1384,15 @@ RefreshMacroSourceChanges(force := false)
 
 UpdateInstalledMacros(*)
 {
-    global MacroItems, MacroList, MacroImport, MacroNameEdit
+    global MacroPage, MacroItems, MacroList, MacroImport, MacroNameEdit
     if IsObject(MacroImport)
         return
-    RefreshMacroSourceChanges(true)
+    try
+    {
+        BeginInterfaceUpdate(MacroPage, "Checking extension changes...", false, 0, true)
+        RefreshMacroSourceChanges(true)
+    }
+    finally EndInterfaceUpdate()
     updated := 0, blocked := 0
     for row, item in MacroItems
     {
@@ -1410,32 +1420,53 @@ UpdateInstalledMacros(*)
                 blocked += 1
                 continue
             }
-            snapshot := MacroSourceSnapshot(item.Folder)
-            if !IsObject(snapshot)
-                throw Error("Source check failed.")
-            metadata := item.Folder "\.tes3np-package.ini"
-            if !FileExist(metadata) || InStr(FileExist(metadata), "L")
-                throw Error("Missing package metadata.")
-            if entry != item.Entry
-                IniWrite(entry, metadata, "Macro", "Entry")
-            if !SaveMacroSourceSnapshot(item.Folder, snapshot)
+            ; Never retain a loading cover across the interactive review above.
+            try
             {
+                BeginInterfaceUpdate(MacroPage, "Updating extension...", true, 0, true)
+                ; Recheck the existing admission conditions after review/rendering.
+                if IsObject(MacroImport) || !FindInstalledMacroIndex(item)
+                    || MacroProcessMayBeLive(item) || OfficialExtensionRecoveryBlocked(item.Folder)
+                    || (item.HasOwnProp("Launching") && item.Launching)
+                    || (IsObject(MacroNameEdit.EditingItem) && MacroNameEdit.EditingItem = item)
+                {
+                    blocked += 1
+                    continue
+                }
+                row := FindInstalledMacroIndex(item)
+                snapshot := MacroSourceSnapshot(item.Folder)
+                if !IsObject(snapshot)
+                    throw Error("Source check failed.")
+                metadata := item.Folder "\.tes3np-package.ini"
+                if !FileExist(metadata) || InStr(FileExist(metadata), "L")
+                    throw Error("Missing package metadata.")
                 if entry != item.Entry
-                    IniWrite(item.Entry, metadata, "Macro", "Entry")
-                throw Error("Could not save source snapshot.")
+                    IniWrite(entry, metadata, "Macro", "Entry")
+                if !SaveMacroSourceSnapshot(item.Folder, snapshot)
+                {
+                    if entry != item.Entry
+                        IniWrite(item.Entry, metadata, "Macro", "Entry")
+                    throw Error("Could not save source snapshot.")
+                }
+                MarkExtensionPathReviewed(item.Folder, reviewStatus)
+                item.Entry := entry
+                item.SourceChanged := false
+                item.LastError := ""
+                MacroList.Modify(row, , item.Name, "Ready", MacroTypeLabel(item))
+                updated += 1
             }
-            MarkExtensionPathReviewed(item.Folder, reviewStatus)
-            item.Entry := entry
-            item.SourceChanged := false
-            item.LastError := ""
-            MacroList.Modify(row, , item.Name, "Ready", MacroTypeLabel(item))
-            updated += 1
+            finally EndInterfaceUpdate()
         }
         catch
             blocked += 1
     }
-    RefreshMacroSourceChanges(true)
-    RefreshMacroButtons()
+    try
+    {
+        BeginInterfaceUpdate(MacroPage, "Refreshing extension list...", false, 0, true)
+        RefreshMacroSourceChanges(true)
+        RefreshMacroButtons()
+    }
+    finally EndInterfaceUpdate()
     if blocked
         MsgBox("Updated " updated " extension(s). " blocked " could not be updated. Stop running extensions, finish renaming, or correct invalid package files and try again.", "Update Extensions")
     QueueOfficialExtensionUpdates()
@@ -2057,28 +2088,36 @@ RemoveInstalledMacroItem(macro, officialId := "")
         || (officialId != "" && FindOfficialExtension(officialId) != macro)
         || (macro.HasOwnProp("Launching") && macro.Launching)
         return
-    try
-        RemoveOwnedExtensionPackage(macro.Folder)
-    catch
-    {
-        MsgBox("Extension removal could not complete. Some files may remain. Stop related processes and retry; linked paths must be removed manually.", "Remove Extension")
-        return
-    }
-    BeginInterfaceUpdate(MacroPage, "Updating extension list...")
+    removalFailed := false
     try
     {
-        if IsObject(MacroNameEdit.EditingItem) && MacroNameEdit.EditingItem = macro
-            MacroNameEdit.EditingItem := 0
-        if macro.ProcessHandle
-            DllCall("CloseHandle", "Ptr", macro.ProcessHandle)
-        MacroItems.RemoveAt(row)
-        MacroList.Delete(row)
-        if MacroItems.Length
-            MacroList.Modify(Min(row, MacroItems.Length), "Select Focus")
-        MacroScrollOffset := GetMacroPagePlan(GetInstalledMacroIndices().Length, GetMacroVisibleSlots(), MacroScrollOffset).Offset
-        RefreshMacroButtons()
+        BeginInterfaceUpdate(MacroPage, "Removing extension...", true, 0, true)
+        row := FindInstalledMacroIndex(macro)
+        if !row || IsObject(MacroImport) || MacroProcessMayBeLive(macro) || OfficialExtensionRecoveryBlocked(macro.Folder)
+            || (officialId != "" && FindOfficialExtension(officialId) != macro)
+            || (macro.HasOwnProp("Launching") && macro.Launching)
+            return
+        try RemoveOwnedExtensionPackage(macro.Folder)
+        catch
+            removalFailed := true
+        if !removalFailed
+        {
+            SetInterfaceLoadingText("Updating extension list...")
+            if IsObject(MacroNameEdit.EditingItem) && MacroNameEdit.EditingItem = macro
+                MacroNameEdit.EditingItem := 0
+            if macro.ProcessHandle
+                DllCall("CloseHandle", "Ptr", macro.ProcessHandle)
+            MacroItems.RemoveAt(row)
+            MacroList.Delete(row)
+            if MacroItems.Length
+                MacroList.Modify(Min(row, MacroItems.Length), "Select Focus")
+            MacroScrollOffset := GetMacroPagePlan(GetInstalledMacroIndices().Length, GetMacroVisibleSlots(), MacroScrollOffset).Offset
+            RefreshMacroButtons()
+        }
     }
     finally EndInterfaceUpdate()
+    if removalFailed
+        MsgBox("Extension removal could not complete. Some files may remain. Stop related processes and retry; linked paths must be removed manually.", "Remove Extension")
 }
 
 CleanupMacros()
@@ -3378,6 +3417,7 @@ CloseNativeMacroListEditor(panel, *)
 {
     if !panel.HasOwnProp("ListEditor") || !IsObject(panel.ListEditor)
         return
+    ReleaseNativeMacroPendingLoading(panel)
     editor := panel.ListEditor
     panel.ListEditor := 0
     if editor.HasOwnProp("Version") && editor.Version = 2
@@ -4517,6 +4557,7 @@ OpenNativeMacroPanel(item, link)
             && DllCall("GetWindow", "Ptr", NativeMacroPanel.Gui.NativePromptBackdrop.Hwnd, "UInt", 4, "Ptr") = owner
         {
             SetTimer(RefreshNativeMacroPanel, 0)
+            ReleaseNativeMacroPendingLoading(NativeMacroPanel)
             previous := NativeMacroPanel.Gui
             backdrop := previous.NativePromptBackdrop
             DllCall("EnableWindow", "Ptr", previous.Hwnd, "Int", 0)
@@ -4626,6 +4667,7 @@ CloseNativeMacroPanel(*)
     SetTimer(RefreshNativeMacroPanel, 0)
     if !IsObject(NativeMacroPanel)
         return
+    ReleaseNativeMacroPendingLoading(NativeMacroPanel)
     CloseNativeMacroListEditor(NativeMacroPanel)
     panel := NativeMacroPanel.Gui
     NativeMacroPanel := 0
@@ -4645,6 +4687,98 @@ UpdateNativeMacroPanelFeedback(panel, caption)
     UpdateNativeMacroPanelStatus({Gui: panel.Gui, Status: panel.Feedback, Body: following}, caption)
 }
 
+; Asynchronous requests must not keep InterfaceUpdateDepth or a desktop
+; snapshot alive across polls. Use the existing painter in a passive owned
+; card only while the current panel is visible, active and awaiting evidence.
+NativeMacroPendingLoadingText(panel)
+{
+    switch panel.PendingAction
+    {
+        case "save": return "Saving extension settings..."
+        case "list-save", "list-save-v2": return "Applying list changes..."
+        case "extra": return "Opening extension..."
+        case "button", "event": return "Waiting for extension..."
+        default: return "Loading extension settings..."
+    }
+}
+
+NativeMacroPendingLoadingEligible(panel, waiting, elapsed)
+{
+    ; Fast responses never need a card. A timeout leaves the existing
+    ; truthful status/close controls visible, without cancelling the request.
+    return waiting && elapsed >= 120 && elapsed < 10000
+        && (!panel.Loaded || panel.PendingAction != "")
+}
+
+ReleaseNativeMacroPendingLoading(panel)
+{
+    if !panel.HasOwnProp("PendingLoading") || !IsObject(panel.PendingLoading)
+        return
+    pending := panel.PendingLoading
+    panel.PendingLoading := 0
+    DestroyLoadingCard(pending.Loading)
+}
+
+SyncNativeMacroPendingLoading(panel, waiting)
+{
+    ; Prevent close/replacement callbacks interleaving with HWND registration.
+    previousCritical := Critical("On")
+    try UpdateNativeMacroPendingLoading(panel, waiting)
+    finally Critical(previousCritical)
+}
+
+UpdateNativeMacroPendingLoading(panel, waiting)
+{
+    if !NativeMacroPendingLoadingEligible(panel, waiting, A_TickCount - panel.PendingSince)
+    {
+        ReleaseNativeMacroPendingLoading(panel)
+        return
+    }
+    if panel.HasOwnProp("PendingLoadingFailedSerial") && panel.PendingLoadingFailedSerial = panel.Waiting
+        return
+    owner := IsObject(panel.ListEditor) ? panel.ListEditor.Gui : panel.Gui
+    hwnd := LiveInterfaceWindowHwnd(owner)
+    if !hwnd || !DllCall("IsWindowVisible", "Ptr", hwnd) || DllCall("IsIconic", "Ptr", hwnd)
+        || DllCall("GetForegroundWindow", "Ptr") != hwnd || ReadNativeCloakState(hwnd) != 0
+    {
+        ReleaseNativeMacroPendingLoading(panel)
+        return
+    }
+    rect := Buffer(16, 0), origin := Buffer(8, 0)
+    if !DllCall("GetClientRect", "Ptr", hwnd, "Ptr", rect)
+        || !DllCall("ClientToScreen", "Ptr", hwnd, "Ptr", origin)
+    {
+        ReleaseNativeMacroPendingLoading(panel)
+        return
+    }
+    x := NumGet(origin, 0, "Int"), y := NumGet(origin, 4, "Int")
+    w := NumGet(rect, 8, "Int"), h := NumGet(rect, 12, "Int")
+    if w <= 0 || h <= 0
+    {
+        ReleaseNativeMacroPendingLoading(panel)
+        return
+    }
+    key := hwnd ":" x ":" y ":" w ":" h ":" panel.Waiting
+    if panel.HasOwnProp("PendingLoading") && IsObject(panel.PendingLoading)
+    {
+        if panel.PendingLoading.Key = key && LiveInterfaceWindowHwnd(panel.PendingLoading.Loading.Card)
+            return
+        ReleaseNativeMacroPendingLoading(panel)
+    }
+    ; No estimated percentage or fake completion. The empty track and
+    ; truthful caption represent pending work; the ack owns completion.
+    try
+    {
+        loading := CreateLoadingCard(owner, x, y, w, h, NativeMacroPendingLoadingText(panel), true)
+        panel.PendingLoading := {Key: key, Loading: loading}
+    }
+    catch Error as err
+    {
+        panel.PendingLoadingFailedSerial := panel.Waiting
+        try ReportLoadingFailure(err)
+    }
+}
+
 RefreshNativeMacroPanel(*)
 {
     global NativeMacroPanel
@@ -4657,8 +4791,13 @@ RefreshNativeMacroPanel(*)
         return
     }
     view := ReadNativeMacroPanelView(link)
+    if NativeMacroPanel != panel
+        return
     if !IsObject(view)
     {
+        SyncNativeMacroPendingLoading(panel, true)
+        if NativeMacroPanel != panel
+            return
         if A_TickCount - panel.PendingSince > 10000
         {
             if IsObject(panel.ListEditor)
@@ -4670,12 +4809,15 @@ RefreshNativeMacroPanel(*)
         SetNativeMacroPanelFieldsEnabled(panel, false)
         return
     }
+    waiting := view.Ack < panel.Waiting
+    SyncNativeMacroPendingLoading(panel, waiting)
     if NativeMacroPanel != panel
         return
     ; Only capture a real visual change on the foreground panel. A live
     ; poll with identical data must not repeatedly capture the desktop.
     ; Layout replacements and child modals keep their own presentation path.
-    if NativeMacroPanelNeedsPresentation(panel, view)
+    if !(panel.HasOwnProp("PendingLoading") && IsObject(panel.PendingLoading))
+        && NativeMacroPanelNeedsPresentation(panel, view)
         PresentNativeMacroPanelView(panel, view)
     else
         ApplyNativeMacroPanelView(panel, view)

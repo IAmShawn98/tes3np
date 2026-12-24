@@ -1,6 +1,6 @@
 ﻿; Buffered interface updates and loading feedback.
 
-BeginInterfaceUpdate(gui := 0, message := "", showLoading := false, totalSteps := 0)
+BeginInterfaceUpdate(gui := 0, message := "", showLoading := false, totalSteps := 0, foregroundOnly := false)
 {
     global CharacterPage, InterfaceUpdating, InterfaceUpdateDepth, InterfaceFrameCover, InterfaceUpdateGui, InterfaceCompletedSteps, InterfaceTotalSteps
     global InterfaceParentRedrawSuppressed
@@ -29,6 +29,7 @@ BeginInterfaceUpdate(gui := 0, message := "", showLoading := false, totalSteps :
         targetWindow := LiveInterfaceWindowHwnd(target)
         if !targetWindow || !DllCall("IsWindowVisible", "Ptr", targetWindow)
             || DllCall("IsIconic", "Ptr", targetWindow)
+            || (foregroundOnly && DllCall("GetForegroundWindow", "Ptr") != targetWindow)
             return
         InterfaceUpdateGui := target
         InterfaceCompletedSteps := 0
@@ -270,21 +271,24 @@ NativeLoadingCardScale(width, height, enlarged := false)
     return enlarged ? Min(width / 560, height / 90) : width / 960
 }
 
-CreateLoadingCard(owner, x, y, width, height, message := unset)
+CreateLoadingCard(owner, x, y, width, height, message := unset, passive := false)
 {
     global ButtonFaces, InterfaceLoadingText
     dim := 0, card := 0, panel := 0
     try
     {
-        dim := Gui("-Caption -Border -DPIScale +ToolWindow +E0x08000000 +Owner" owner.Hwnd)
+        ; A passive card reports a pending asynchronous request without
+        ; intercepting input (including Close/Escape) or dimming the owner.
+        exStyle := passive ? "+E0x08000020" : "+E0x08000000"
+        dim := Gui("-Caption -Border -DPIScale +ToolWindow " exStyle " +Owner" owner.Hwnd)
         dim.BackColor := "000000"
         dim.Show("Hide x" x " y" y " w" width " h" height)
         PrepareWindowDisplay(dim)
-        card := Gui("-Caption -Border -DPIScale +ToolWindow +E0x08000000 +Owner" dim.Hwnd)
+        card := Gui("-Caption -Border -DPIScale +ToolWindow " exStyle " +Owner" dim.Hwnd)
         card.BackColor := "C5A45C"
         ; Buttons overlay the painted dark panel, not the gold card border.
         card.ThemedButtonBackground := 0xFF161007
-        enlarged := owner.HasOwnProp("NativeMacroLoadingCard") && owner.NativeMacroLoadingCard
+        enlarged := passive || (owner.HasOwnProp("NativeMacroLoadingCard") && owner.NativeMacroLoadingCard)
         scale := NativeLoadingCardScale(width, height, enlarged)
         cw := Max(1, Round(320 * scale))
         ch := Max(1, Round(68 * scale))
@@ -296,7 +300,7 @@ CreateLoadingCard(owner, x, y, width, height, message := unset)
         PrepareWindowDisplay(card)
         PresentPreparedWindow(card,
             "NA x" (x + Round((width - cw) / 2)) " y" (y + Round((height - ch) / 2)) " w" cw " h" ch,
-            dim, FinishPreparedLoadingCard.Bind(dim, card, panel))
+            dim, FinishPreparedLoadingCard.Bind(dim, card, panel, passive))
         DllCall("SetWindowPos", "Ptr", card.Hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x13)
         ; Do not wait synchronously on DWM. The card is already painted and
         ; all three owned windows have been positioned before returning.
@@ -314,12 +318,12 @@ CreateLoadingCard(owner, x, y, width, height, message := unset)
     }
 }
 
-FinishPreparedLoadingCard(dim, card, panel)
+FinishPreparedLoadingCard(dim, card, panel, passive := false)
 {
     ; Preserve specialized paint and opacity inside the presentation transaction.
     DllCall("RedrawWindow", "Ptr", card.Hwnd, "Ptr", 0, "Ptr", 0, "UInt", 0x185)
     PaintButtonNow(panel.Hwnd)
-    DllCall("SetLayeredWindowAttributes", "Ptr", dim.Hwnd, "UInt", 0, "UChar", 130, "UInt", 2)
+    DllCall("SetLayeredWindowAttributes", "Ptr", dim.Hwnd, "UInt", 0, "UChar", passive ? 0 : 130, "UInt", 2)
     DllCall("SetLayeredWindowAttributes", "Ptr", card.Hwnd, "UInt", 0, "UChar", 255, "UInt", 2)
     DllCall("SetWindowPos", "Ptr", dim.Hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x13)
 }
