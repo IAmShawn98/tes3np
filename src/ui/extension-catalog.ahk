@@ -771,7 +771,7 @@ RefreshOfficialCatalogView()
     page := CharacterPage, view := page.CatalogView, state := OfficialExtensionCatalog
     page.InstalledExtensionSearch.Visible := false
     explanation := MacroBookControls[2]
-    copyY := BookHeadingCopyY(MacroBookControls[1], 525, 355, 32, 87)
+    copyY := BookHeadingCopyY(MacroBookControls[1], 525, 355, 30, 80)
     scale := GetCharacterBookScale()
     copyHeight := Max(BookS(48), MeasureAccessibleWrappedText(explanation, explanation.Text, BookS(351)) + BookS(4))
     MoveMacroTextIfChanged(explanation, BookS(525), BookS(copyY), BookS(355), copyHeight)

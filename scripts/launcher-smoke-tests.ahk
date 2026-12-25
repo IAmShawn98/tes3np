@@ -3051,9 +3051,9 @@ CheckMeasuredEmptyMacroBook()
             try
             {
                 SetAccessibleTextFont(testPage, "s19 Norm c241408", LauncherMorrowindFont)
-                heading := testPage.Add("Text", "x525 y45 w355 h32", "Extensions")
+                heading := testPage.Add("Text", "x525 y45 w355 h30", "Extensions")
                 SetAccessibleTextFont(testPage, "s11 Norm c241408", LauncherMorrowindFont)
-                copy := testPage.Add("Text", "x525 y87 w355 h48 +Wrap",
+                copy := testPage.Add("Text", "x525 y80 w355 h48 +Wrap",
                     "Extensions are small programs you can install to the launcher. These can be macros, mods, or launcher add-ons. Browse our list of pre-made extensions or even upload your own.")
                 notice := testPage.Add("Text", "x525 y150 w355 h28 +Wrap",
                     "No extensions were found.")
@@ -3067,7 +3067,8 @@ CheckMeasuredEmptyMacroBook()
                 heading.GetPos(, &headingY, , &headingH)
                 requiredH := MeasureAccessibleWrappedText(copy, copy.Text, 351) + 4
                 if headingH < MeasureAccessibleWrappedText(heading, heading.Text, 351)
-                    || copyY < headingY + headingH + 10
+                    || copyY + 1 < headingY + headingH + BookS(5)
+                    || (mode = "Normal" && copyY != BookS(80))
                     || copyH < requiredH || noticeY < copyY + copyH + 15
                     || noticeH < MeasureAccessibleWrappedText(notice, notice.Text, 351)
                     || uploadY < noticeY + noticeH + 10
@@ -3164,9 +3165,9 @@ CheckMeasuredPopulatedMacroBook()
                 page.BookLayoutFixtureWorkArea := {Width: Round(1920 * A_ScreenDPI / 96), Height: Round(1200 * A_ScreenDPI / 96)}
                 page.BookBackground := page.Add("Picture", "x0 y0 w960 h650", GetBookSmokeArtworkPath())
                 SetAccessibleTextFont(page, "s19 Norm", LauncherMorrowindFont)
-                heading := page.Add("Text", "x525 y45 w355 h32", "Extensions")
+                heading := page.Add("Text", "x525 y45 w355 h30", "Extensions")
                 SetAccessibleTextFont(page, "s11 Norm", LauncherMorrowindFont)
-                copy := page.Add("Text", "x525 y87 w355 h48 +Wrap",
+                copy := page.Add("Text", "x525 y80 w355 h48 +Wrap",
                     "Extensions are small programs you can install to the launcher. These can be macros, mods, or launcher add-ons. Browse our list of pre-made extensions or even upload your own.")
                 MacroBookControls := [heading, copy]
                 MacroBookRows := []
@@ -3291,7 +3292,7 @@ CheckMeasuredPopulatedMacroBook()
                 }
                 if mode = "Normal"
                 {
-                    if copyY != BookS(87) || copyH < MeasureAccessibleWrappedText(copy, copy.Text, BookS(351)) + BookS(4)
+                    if copyY != BookS(80) || copyH < MeasureAccessibleWrappedText(copy, copy.Text, BookS(351)) + BookS(4)
                         || rowY + 1 < copyY + copyH + BookS(10) || pitch < 70
                         throw Error("Normal populated Macro Book introduction clips or overlaps.")
                 }
@@ -10134,9 +10135,9 @@ CheckOfficialCatalogBookLayout()
                 page.BookLayoutFixtureWorkArea := {Width: Round(2400 * A_ScreenDPI / 96), Height: Round(1500 * A_ScreenDPI / 96)}
                 page.BookBackground := page.Add("Picture", "x0 y0 w960 h650", GetBookSmokeArtworkPath())
                 SetAccessibleTextFont(page, "s19 Norm c241408", LauncherMorrowindFont)
-                heading := page.Add("Text", "x525 y45 w355 h32 Center BackgroundTrans", "Extensions")
+                heading := page.Add("Text", "x525 y45 w355 h30 Center BackgroundTrans", "Extensions")
                 SetAccessibleTextFont(page, "s11 Norm c241408", LauncherMorrowindFont)
-                copy := page.Add("Text", "x525 y87 w355 h48 +Wrap BackgroundTrans",
+                copy := page.Add("Text", "x525 y80 w355 h48 +Wrap BackgroundTrans",
                     "Extensions are small programs you can install to the launcher. These can be macros, mods, or launcher add-ons. Browse our list of pre-made extensions or even upload your own.")
                 LaunchSettingsHeading := page.Add("Text", "Hidden", "")
                 MacroBookControls := [heading, copy]
@@ -10178,7 +10179,8 @@ CheckOfficialCatalogBookLayout()
                             throw Error("Catalog inline link overlaps its text.")
                     }
                     page.BookCloseButton.GetPos(, &footerY)
-                    if tabY < copyY + copyH || searchY < Max(tabY + tabH, secondY + secondH)
+                    if (mode = "Normal" && copyY != BookS(80))
+                        || tabY < copyY + copyH || searchY < Max(tabY + tabH, secondY + secondH)
                         || nameY < searchY + searchH || descriptionY < nameY + nameH
                         || installY < descriptionY + descriptionH || installY + installH >= footerY
                         || descriptionH < MeasureAccessibleWrappedText(row.Description, row.Description.Text, descriptionW - BookS(4))
@@ -10257,7 +10259,7 @@ CheckOfficialCatalogBookLayout()
                 installedSearch := page.InstalledExtensionSearch
                 installedSearch.OnEvent("Change", InstalledExtensionSearchChanged, 0)
                 installedSearch.Value := "trainer"
-                searchY := PositionOfficialCatalogTabs(page, BookHeadingCopyY(heading, 525, 355, 32, 87),
+                searchY := PositionOfficialCatalogTabs(page, BookHeadingCopyY(heading, 525, 355, 30, 80),
                     Max(BookS(48), MeasureAccessibleWrappedText(copy, copy.Text, BookS(351)) + BookS(4)))
                 bottom := PositionInstalledExtensionSearch(page, searchY)
                 installedSearch.GetPos(, &actualY, , &actualH)

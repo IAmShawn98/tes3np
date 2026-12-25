@@ -435,7 +435,7 @@ def plan_character_macro_book(
                    if profile_count else left_first + 38)
     left_action_bottom = left_action + (30 if profile_count else 65)
 
-    macro_text_bottom = 87 + max(48, macro_explanation_height)
+    macro_text_bottom = 80 + max(48, macro_explanation_height)
     macro_first = max(140, macro_text_bottom + 10)
     macro_last = (macro_first + (macro_count - 1) * effective_macro_pitch + macro_row_height
                   if macro_count else macro_first)
@@ -451,7 +451,7 @@ def plan_character_macro_book(
         ("character-rows", Rect(70, left_first, 370,
              max(0, last_left - left_first))),
         ("add-character", Rect(70, left_action, 120 if profile_count else 370, 30)),
-        ("macro-explanation", Rect(525, 87, 355, max(48, macro_explanation_height))),
+        ("macro-explanation", Rect(525, 80, 355, max(48, macro_explanation_height))),
         ("macro-rows", Rect(525, macro_first, 355,
              max(0, macro_last - macro_first))),
         ("macro-upload", Rect(525, macro_upload, 150, 29)),

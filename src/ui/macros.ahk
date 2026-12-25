@@ -16,9 +16,9 @@ BuildMacroBookPanel()
     MacroBookRows := []
     MacroScrollOffset := 0
     SetAccessibleTextFont(CharacterPage, "s19 Norm c241408", LauncherMorrowindFont)
-    heading := CharacterPage.Add("Text", "x525 y45 w355 h32 Center BackgroundTrans", "Extensions")
+    heading := CharacterPage.Add("Text", "x525 y45 w355 h30 Center BackgroundTrans", "Extensions")
     SetAccessibleTextFont(CharacterPage, "s11 Norm c241408", LauncherMorrowindFont)
-    explanation := CharacterPage.Add("Text", "x525 y87 w355 h48 BackgroundTrans",
+    explanation := CharacterPage.Add("Text", "x525 y80 w355 h48 BackgroundTrans",
         "Extensions are small programs you can install to the launcher. These can be macros, mods, or launcher add-ons. Browse our list of pre-made extensions or even upload your own.")
     MacroEmptyNotice := CharacterPage.Add("Text", "x525 y150 w355 h28 BackgroundTrans",
         "No extensions were found.")
@@ -455,7 +455,7 @@ ReflowPopulatedMacroBook()
         return 0
     scale := GetCharacterBookScale()
     explanation := MacroBookControls[2]
-    copyY := BookHeadingCopyY(MacroBookControls[1], 525, 355, 32, 87)
+    copyY := BookHeadingCopyY(MacroBookControls[1], 525, 355, 30, 80)
     copyHeight := Max(BookS(48), MeasureAccessibleWrappedText(
         explanation, explanation.Text, Max(1, BookS(355) - BookS(4))) + BookS(4))
     offset := Max(0, copyY + Ceil(copyHeight / scale) + 10 - 140)
@@ -618,7 +618,7 @@ ReflowEmptyMacroBook()
     upload := GetMacroUploadMetrics()
     CharacterPage.MacroUploadMetrics := upload
     explanation := MacroBookControls[2]
-    copyY := BookHeadingCopyY(MacroBookControls[1], 525, 355, 32, 87)
+    copyY := BookHeadingCopyY(MacroBookControls[1], 525, 355, 30, 80)
     CharacterPage.MacroVisibleSlots := 4
     CharacterPage.MacroViewportOffset := 0
     CharacterPage.MacroRowPitch := 70

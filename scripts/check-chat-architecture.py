@@ -2592,7 +2592,7 @@ expect(
 )
 expect(
     "Populated macro rows use shared pagination with measured navigation and compact Upload",
-    'explanation := CharacterPage.Add("Text", "x525 y87 w355 h48 BackgroundTrans"' in macro_menu_ui
+    'explanation := CharacterPage.Add("Text", "x525 y80 w355 h48 BackgroundTrans"' in macro_menu_ui
     and 'y := 140 + (position - 1) * 70' in macro_menu_ui
     and 'emptyUploadY := count = 0 ? ReflowEmptyMacroBook() : 188' in macro_menu_ui
     and 'desiredUploadY := count = 0 ? emptyUploadY' in macro_menu_ui
