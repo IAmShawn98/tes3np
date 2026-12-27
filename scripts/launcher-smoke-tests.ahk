@@ -2359,10 +2359,10 @@ CheckAccessibleLayoutPreflight()
     Loop 10
     {
         count := A_Index
-        if NormalCharacterAddY(count, false) != 164 + Min(count, 6) * 52
+        if NormalCharacterAddY(count, false) != 164 + Min(count, 6) * 56
             throw Error("Add character did not follow the visible row count.")
     }
-    if NormalCharacterAddY(0, false) != 202 || NormalCharacterAddY(10, true) != 476
+    if NormalCharacterAddY(0, false) != 202 || NormalCharacterAddY(10, true) != 500
         throw Error("Empty or full character list Add anchor changed.")
     for count in [0, 1, 6, 10, 1, 0]
         if NormalCharacterAddWidth(count) != (count ? 120 : 370)
@@ -3673,6 +3673,63 @@ CheckSharedBookExpansion()
 ; Run the actual ten-profile row reflow, not just the offline planner.
 ; Use disposable controls and real accessible Windows fonts; no profile
 ; files or user data are loaded or changed.
+CheckCharacterCardPortraitSurface()
+{
+    global BundledResourceRoot
+    assetRoot := A_IsCompiled ? BundledResourceRoot : A_ScriptDir
+    sources := [GetCharacterLoginIconPath("Dark Elf", ""),
+        assetRoot "\assets\controls\update-unread-circle.png"]
+    for path in sources
+    {
+        for size in [40, 60]
+        {
+            bitmap := 0, dc := 0, previous := 0
+            try
+            {
+                bitmap := RenderCharacterCardPortrait(path, size)
+                definition := Buffer(A_PtrSize = 8 ? 32 : 24, 0)
+                if !DllCall("gdi32\GetObjectW", "Ptr", bitmap, "Int", definition.Size, "Ptr", definition)
+                    || NumGet(definition, 18, "UShort") != 24
+                    || NumGet(definition, 4, "Int") != size
+                    || NumGet(definition, 8, "Int") != size
+                    throw Error("Character portrait is not an opaque, correctly sized 24-bit surface.")
+                dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", 0, "Ptr")
+                if !dc
+                    throw Error("Could not inspect character portrait pixels.")
+                previous := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
+                if !previous || previous = -1
+                    throw Error("Could not select character portrait for inspection.")
+                if DllCall("gdi32\GetPixel", "Ptr", dc, "Int", 0, "Int", 0, "UInt") != 0x0B1218
+                    throw Error("Transparent portrait corner did not composite to the row backdrop.")
+                artworkPixels := 0
+                Loop size
+                {
+                    y := A_Index - 1
+                    Loop size
+                    {
+                        pixel := DllCall("gdi32\GetPixel", "Ptr", dc, "Int", A_Index - 1, "Int", y, "UInt")
+                        if pixel = 0x00FF00FF || pixel = 0xFFFFFFFF
+                            throw Error("Character portrait contains a color-key pixel or unreadable pixel.")
+                        if pixel != 0x0B1218
+                            artworkPixels += 1
+                    }
+                }
+                if artworkPixels < 10
+                    throw Error("Character portrait composited without visible artwork.")
+            }
+            finally
+            {
+                if previous && previous != -1
+                    DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
+                if dc
+                    DllCall("gdi32\DeleteDC", "Ptr", dc)
+                if bitmap
+                    DllCall("gdi32\DeleteObject", "Ptr", bitmap)
+            }
+        }
+    }
+}
+
 CheckTenCharacterBookExpansion()
 {
     global CharacterPage, LauncherGui, Profiles, ButtonPaint, CharacterRows, ButtonFaces
@@ -3751,7 +3808,8 @@ CheckTenCharacterBookExpansion()
                 row.Frame.GetPos(&fx, &fy, &fw, &fh)
                 row.Portrait.GetPos(&px, &py, &pw, &ph)
                 row.Name.GetPos(&nx, &ny, &nw, &nh)
-                if fy < previousBottom || nx < px + pw || ny < fy
+                if fy < previousBottom || Abs(pw - BookS(40)) > 1 || Abs(ph - BookS(40)) > 1
+                    || py < fy || py + ph > fy + fh || nx < px + pw || ny < fy
                     || nx + nw > fx + fw || ny + nh > fy + fh
                     throw Error("Framed name or portrait leaves its row.")
                 if row.PortraitPath != GetCharacterLoginIconPath("Dark Elf", "")
@@ -4361,6 +4419,7 @@ CheckInterfaceTextAccessibility()
     try FileAppend("CHECK: CheckSharedBookExpansion (DPI=" A_ScreenDPI ")" Chr(10), "*")
     CheckSharedBookExpansion()
     try FileAppend("CHECK: CheckTenCharacterBookExpansion (DPI=" A_ScreenDPI ")" Chr(10), "*")
+    CheckCharacterCardPortraitSurface()
     CheckTenCharacterBookExpansion()
     try FileAppend("CHECK: CheckAccessibleBookNameWrapping (DPI=" A_ScreenDPI ")" Chr(10), "*")
     CheckAccessibleBookNameWrapping()

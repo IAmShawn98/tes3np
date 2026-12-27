@@ -82,7 +82,7 @@ PlanCharacterBookActionStack(footerY, footer)
 
 NormalCharacterAddY(count, limitReached)
 {
-    return count ? 164 + Min(count, 6) * 52 : 202
+    return count ? 164 + Min(count, 6) * 56 : 202
 }
 
 NormalCharacterAddWidth(count)
@@ -535,8 +535,7 @@ CreateCharacterBookRow(page, position)
     framePath := A_ScriptDir "\assets\controls\map-frame.png"
     frame := CreateGameLoginProgressPicture(page, framePath, 70, 164, 370, 48, "character row")
     tick := AddBookTick(page, 76, 179, ChooseProfile.Bind(position))
-    portrait := page.Add("Picture", "x98 y170 w36 h36 Icon1 +0x100",
-        GetCharacterLoginIconPath("", ""))
+    portrait := page.Add("Picture", "x96 y170 w40 h40 +0x100", framePath)
     portrait.OnEvent("Click", BrowseCharacterRowPortrait.Bind(position))
     name := AddStyledButton(page, 138, 175, 110, 26, "", EditCharacterRowName.Bind(position))
     SetAccessibleTextFont(name, "s12 Bold", LauncherThemeFont())
@@ -554,6 +553,87 @@ CreateCharacterBookRow(page, position)
         control.Visible := false
     return {Frame: frame, Tick: tick, Portrait: portrait, Name: name, Play: play,
         Edit: edit, Remove: remove, PortraitPath: ""}
+}
+
+; The Character Book is a color-keyed (magenta) top-level window.
+; A transparent native Picture over a sibling frame can blend against that
+; color key instead of the dark row. Render to an explicitly opaque 24bpp
+; surface first, preserving the existing icon alpha/mask and custom PNG art.
+; The Picture receives its own bitmap copy, not a transparent icon.
+RenderCharacterCardPortrait(path, size)
+{
+    InitButtonPainter()
+    dc := 0, bitmap := 0, previous := 0, brush := 0, icon := 0
+    image := 0, graphics := 0, result := 0
+    iconType := -1
+    try
+    {
+        dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", 0, "Ptr")
+        if !dc
+            throw Error("Could not allocate the character portrait DC.")
+        info := Buffer(40, 0)
+        NumPut("UInt", 40, "Int", size, "Int", -size,
+            "UShort", 1, "UShort", 24, info)
+        bits := 0
+        bitmap := DllCall("gdi32\CreateDIBSection", "Ptr", dc, "Ptr", info,
+            "UInt", 0, "Ptr*", &bits, "Ptr", 0, "UInt", 0, "Ptr")
+        if !bitmap || !bits
+            throw Error("Could not allocate the opaque character portrait.")
+        previous := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
+        if !previous || previous = -1
+            throw Error("Could not select the character portrait surface.")
+        bounds := Buffer(16, 0)
+        NumPut("Int", size, "Int", size, bounds, 8)
+        brush := DllCall("gdi32\CreateSolidBrush", "UInt", 0x0B1218, "Ptr")
+        if !brush || !DllCall("user32\FillRect", "Ptr", dc, "Ptr", bounds, "Ptr", brush, "Int")
+            throw Error("Could not fill the character portrait backdrop.")
+        if RegExMatch(path, "i)\.ico$")
+        {
+            icon := LoadPicture(path, "Icon1 w" size " h" size, &iconType)
+            if !icon || iconType != 1
+                throw Error("Could not load the character race icon.")
+            ; DrawIconEx respects the ICO alpha/AND mask onto the opaque DIB.
+            if !DllCall("user32\DrawIconEx", "Ptr", dc, "Int", 0, "Int", 0,
+                "Ptr", icon, "Int", size, "Int", size, "UInt", 0, "Ptr", 0, "UInt", 3, "Int")
+                throw Error("Could not composite the character race icon.")
+        }
+        else
+        {
+            if DllCall("gdiplus\GdipLoadImageFromFile", "WStr", path, "Ptr*", &image) || !image
+                throw Error("Could not load the custom character portrait.")
+            if DllCall("gdiplus\GdipCreateFromHDC", "Ptr", dc, "Ptr*", &graphics) || !graphics
+                throw Error("Could not prepare the custom character portrait.")
+            DllCall("gdiplus\GdipSetInterpolationMode", "Ptr", graphics, "Int", 7)
+            DllCall("gdiplus\GdipSetPixelOffsetMode", "Ptr", graphics, "Int", 4)
+            if DllCall("gdiplus\GdipDrawImageRectI", "Ptr", graphics, "Ptr", image,
+                "Int", 0, "Int", 0, "Int", size, "Int", size)
+                throw Error("Could not composite the custom character portrait.")
+        }
+        result := bitmap
+        return result
+    }
+    finally
+    {
+        if graphics
+            DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
+        if image
+            DllCall("gdiplus\GdipDisposeImage", "Ptr", image)
+        if icon
+        {
+            if iconType = 0
+                DllCall("gdi32\DeleteObject", "Ptr", icon)
+            else
+                DllCall("user32\DestroyIcon", "Ptr", icon)
+        }
+        if brush
+            DllCall("gdi32\DeleteObject", "Ptr", brush)
+        if previous && previous != -1
+            DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
+        if dc
+            DllCall("gdi32\DeleteDC", "Ptr", dc)
+        if bitmap && !result
+            DllCall("gdi32\DeleteObject", "Ptr", bitmap)
+    }
 }
 
 ; One measured geometry for ALL names on a page. A long name never affects
@@ -576,7 +656,7 @@ PlanCharacterCardGeometry(row)
         throw Error("Measured character actions exceed the card width.")
     scale := GetCharacterBookScale()
     nameH := Max(26, Ceil((MeasureAccessibleSingleLineText(row.Name, "Ag").Height + BookS(4)) / scale))
-    headerH := Max(36, nameH, stack ? 0 : actionH)
+    headerH := Max(40, nameH, stack ? 0 : actionH)
     return {Widths: widths, ActionX: actionX, ActionH: actionH, NameH: nameH,
         NameW: (stack ? 434 : actionX - 4) - 138, HeaderH: headerH,
         Stacked: stack, Height: headerH + 12 + (stack ? actionH + 4 : 0)}
@@ -664,7 +744,7 @@ ReflowAccessiblePopulatedCharacters()
         headerY := rowY + 6
         middle := headerY + layout.HeaderH / 2
         MoveStyledButton(controls.Tick, 76, Round(middle - 9), 18, 18)
-        controls.Portrait.Move(BookS(98), BookS(Round(middle - 18)), BookS(36), BookS(36))
+        controls.Portrait.Move(BookS(96), BookS(Round(middle - 20)), BookS(40), BookS(40))
         MoveStyledButton(controls.Name, 138, Round(middle - layout.NameH / 2), layout.NameW, layout.NameH)
         face := ButtonFaces[controls.Name.Hwnd]
         extent := MeasureAccessibleSingleLineText(controls.Name, controls.Name.Text)
@@ -759,11 +839,17 @@ BindCharacterBookRows(pages)
                 profile.HasOwnProp("PortraitFile") ? profile.PortraitFile : "")
             if controls.PortraitPath != path
             {
-                size := Max(1, Round(BookS(36) * AccessibleLayoutDpi(controls.Portrait)))
-                options := "*w" size " *h" size " "
-                if RegExMatch(path, "i)\.ico$")
-                    options .= "*Icon1 "
-                controls.Portrait.Value := options path
+                size := Max(1, Round(BookS(40) * AccessibleLayoutDpi(controls.Portrait)))
+                try bitmap := RenderCharacterCardPortrait(path, size)
+                catch
+                {
+                    ; A removed or unreadable custom image falls back to the
+                    ; same race/launcher icon resolver without altering settings.
+                    fallback := GetCharacterLoginIconPath(profile.HasOwnProp("Species") ? profile.Species : "", "")
+                    bitmap := RenderCharacterCardPortrait(fallback, size)
+                }
+                try controls.Portrait.Value := "*w0 *h0 HBITMAP:*" bitmap
+                finally DllCall("gdi32\DeleteObject", "Ptr", bitmap)
                 controls.PortraitPath := path
             }
             if ButtonFaces.Has(controls.Tick.Hwnd)
