@@ -82,24 +82,12 @@ PlanCharacterBookActionStack(footerY, footer)
 
 NormalCharacterAddY(count, limitReached)
 {
-    return count ? Max(164 + Min(count, 10) * 26 + 5, limitReached ? 462 : 0) : 202
+    return count ? 164 + Min(count, 6) * 52 : 202
 }
 
 NormalCharacterAddWidth(count)
 {
     return count ? 120 : 370
-}
-
-PositionNormalCharacterAdd()
-{
-    global Profiles, MaxCharacters, AddCharacterButton, ButtonFaces
-    if !Profiles.Length
-        return
-    if ButtonFaces.Has(AddCharacterButton.Hwnd)
-        ButtonFaces[AddCharacterButton.Hwnd].NoAccessibleDownfit := false
-    MoveStyledButton(AddCharacterButton, 70,
-        NormalCharacterAddY(Profiles.Length, Profiles.Length >= MaxCharacters),
-        NormalCharacterAddWidth(Profiles.Length), 30)
 }
 
 MoveMeasuredBookAction(control, x, y, width, height)
@@ -378,23 +366,12 @@ OpenCharacterPage(*)
         "No characters were found.")
     Loop 10
     {
-        SetAccessibleTextFont(CharacterPage, "s12 Norm c241408", LauncherMorrowindFont)
-        index := A_Index
-        ; Start just below the instructions; retain all ten 26px-spaced
-        ; rows and their aligned painted buttons and hit targets.
-        y := 164 + (index - 1) * 26
-        SetInterfaceLoadingText("Loading character checkbox " index "...")
-        tick := AddBookTick(CharacterPage, 70, y + 2, ChooseProfile.Bind(index))
-        SetInterfaceLoadingText("Loading character name " index "...")
-        name := AddBookLabel(CharacterPage, 95, y, 140, 23, "")
-        SetInterfaceLoadingText("Loading Play button " index "...")
-        play := AddStyledButton(CharacterPage, 240, y, 55, 22, "Play", PlayVisibleProfile.Bind(index))
-        SetInterfaceLoadingText("Loading Edit button " index "...")
-        edit := AddStyledButton(CharacterPage, 300, y, 60, 22, "Edit", EditVisibleProfile.Bind(index))
-        SetInterfaceLoadingText("Loading Remove button " index "...")
-        remove := AddStyledButton(CharacterPage, 365, y, 75, 22, "Remove", RemoveVisibleProfile.Bind(index))
-        CharacterRows.Push({Tick: tick, Name: name, Play: play, Edit: edit, Remove: remove})
+        SetInterfaceLoadingText("Building character row " A_Index "...")
+        CharacterRows.Push(CreateCharacterBookRow(CharacterPage, A_Index))
     }
+    SetAccessibleTextFont(CharacterPage, "s12 Norm c382314", LauncherThemeFont())
+    CharacterPage.CharacterNameEdit := AddThemedEdit(CharacterPage, "x132 y164 w112 h26 Hidden -Multi")
+    CharacterPage.CharacterNameEdit.EditingProfile := 0
     SetAccessibleTextFont(CharacterPage, "s12 Norm c241408", LauncherMorrowindFont)
     CharacterLimitNotice := AddBookLabel(CharacterPage, 70, 429, 370, 25, "* You have reached the server character limit.")
     ButtonFaces[CharacterLimitNotice.Hwnd].TextColor := 0x0000FF
@@ -422,7 +399,6 @@ OpenCharacterPage(*)
     ; Apply the canonical Character Book positions once after controls exist;
     ; this preserves the compact two-button action stack.
     ApplyV016CharacterLayout()
-    RefreshProfiles()
     CharacterPage.InterfaceFontMode := AccessibilityTextSize
     PrepareWindowDisplay(CharacterPage)
     backdropStage := PrepareCharacterBookBackdrop(CharacterPage, LauncherGui)
@@ -432,11 +408,9 @@ OpenCharacterPage(*)
         bookScale := GetOwnedMenuScale()
         scaleChanged := Abs(GetCharacterBookScale() - bookScale) >= 0.001
         ApplyCharacterBookScale(bookScale)
+        RefreshProfiles()
         if scaleChanged
-        {
-            RefreshProfiles()
             RefreshMacroProcesses()
-        }
         CharacterPage.Show("Hide w" Round(960 * bookScale)
             " h" Round((650 + GetCharacterBookExtra()) * bookScale))
         ; The initial 100% path does not trigger ApplyCharacterBookScale.
@@ -468,6 +442,7 @@ OpenCharacterPage(*)
 RefreshProfiles()
 {
     global CharacterRows, Profiles, SelectedProfile, CharacterListPage, ButtonFaces, DataTransferButton, WipeCharacterButton, CharacterDescription, AddCharacterButton, MaxCharacters, CharacterLimitNotice
+    CancelCharacterRowNameEdit()
     BeginInterfaceUpdate(0, "Refreshing character list...")
     try
     {
@@ -546,16 +521,94 @@ RefreshProfiles()
         ; A populated book needs coordinated text/row/action geometry.
         ; This keeps the fixed 960x650 art and all macro/editor controls intact.
         if !ReflowAccessiblePopulatedCharacters()
-            BindCharacterBookRows(PlanCharacterBookPages([], 0, 10))
+            throw Error("Character card geometry could not fit the available Character Book.")
     }
     finally EndInterfaceUpdate()
 }
 
-; The original character rows remain the immutable Normal baseline. For
-; larger text, use a two-line row: full name above accessible-width buttons.
-; Preflight the entire visible page and request additional parent height
-; when needed. If the monitor cannot fit the complete arrangement, preserve
-; the previous baseline; never partially move a row or distort the parchment.
+; Reuse the login strip's texture, native frame renderer and stock/custom
+; portrait resolver. Each row is a fixed set of native controls, recycled
+; through the existing Character Book pagination rather than recreated.
+CreateCharacterBookRow(page, position)
+{
+    global ButtonFaces
+    framePath := A_ScriptDir "\assets\controls\map-frame.png"
+    frame := CreateGameLoginProgressPicture(page, framePath, 70, 164, 370, 48, "character row")
+    tick := AddBookTick(page, 76, 179, ChooseProfile.Bind(position))
+    portrait := page.Add("Picture", "x98 y170 w36 h36 Icon1 +0x100",
+        GetCharacterLoginIconPath("", ""))
+    portrait.OnEvent("Click", BrowseCharacterRowPortrait.Bind(position))
+    name := AddStyledButton(page, 138, 175, 110, 26, "", EditCharacterRowName.Bind(position))
+    SetAccessibleTextFont(name, "s12 Bold", LauncherThemeFont())
+    ButtonFaces[name.Hwnd].CharacterName := true
+    ButtonFaces[name.Hwnd].CharacterNameOffset := 0
+    ButtonFaces[name.Hwnd].CharacterNameStart := 0
+    ButtonFaces[name.Hwnd].CharacterNameOverflow := 0
+    ButtonFaces[name.Hwnd].TextColor := 0xD0E4F2
+    play := AddStyledButton(page, 250, 175, 52, 26, "Play", PlayVisibleProfile.Bind(position))
+    edit := AddStyledButton(page, 306, 175, 54, 26, "Edit", EditVisibleProfile.Bind(position))
+    remove := AddStyledButton(page, 364, 175, 70, 26, "Remove", RemoveVisibleProfile.Bind(position))
+    for control in [tick, name, play, edit, remove]
+        ButtonFaces[control.Hwnd].SolidBackground := 0xFF18120B
+    for control in [frame, tick, portrait, name, play, edit, remove]
+        control.Visible := false
+    return {Frame: frame, Tick: tick, Portrait: portrait, Name: name, Play: play,
+        Edit: edit, Remove: remove, PortraitPath: ""}
+}
+
+; One measured geometry for ALL names on a page. A long name never affects
+; action positions or row height. At unusually large text sizes, keep the
+; requested font and move the entire action lane to a second line uniformly.
+PlanCharacterCardGeometry(row)
+{
+    global AccessibilityTextSize
+    widths := [], actionH := 26
+    for index, button in [row.Play, row.Edit, row.Remove]
+    {
+        minimum := [52, 54, 70][index]
+        metrics := BookActionMetrics(button, button.Text, minimum, 26)
+        widths.Push(metrics.Width)
+        actionH := Max(actionH, metrics.Height)
+    }
+    actionX := 434 - widths[1] - widths[2] - widths[3] - 8
+    stack := actionX < 198
+    if actionX < 76
+        throw Error("Measured character actions exceed the card width.")
+    scale := GetCharacterBookScale()
+    nameH := Max(26, Ceil((MeasureAccessibleSingleLineText(row.Name, "Ag").Height + BookS(4)) / scale))
+    headerH := Max(36, nameH, stack ? 0 : actionH)
+    return {Widths: widths, ActionX: actionX, ActionH: actionH, NameH: nameH,
+        NameW: (stack ? 434 : actionX - 4) - 138, HeaderH: headerH,
+        Stacked: stack, Height: headerH + 12 + (stack ? actionH + 4 : 0)}
+}
+
+; Generate the same frame as the login strip, at a compact texture scale.
+; A single temporary HBITMAP supplies the identical row Pictures; each
+; Picture owns its copy. Rebuild only when actual DPI/geometry changes.
+RefreshCharacterCardFrames(rows, height)
+{
+    global CharacterPage
+    width := BookS(370), logicalHeight := BookS(height)
+    dpi := AccessibleLayoutDpi(rows[1].Frame)
+    pixelW := Max(1, Round(width * dpi)), pixelH := Max(1, Round(logicalHeight * dpi))
+    key := pixelW "x" pixelH
+    if CharacterPage.HasOwnProp("CharacterCardFrameKey") && CharacterPage.CharacterCardFrameKey = key
+        return
+    bitmap := RenderLauncherMapFrame(A_ScriptDir "\assets\controls\map-frame.png",
+        pixelW, pixelH, 0.38 * GetCharacterBookScale() * dpi, 13, 0xFF18120B)
+    try
+    {
+        for row in rows
+        {
+            row.Frame.Value := "*w0 *h0 HBITMAP:*" bitmap
+            row.Frame.Move(, , width, logicalHeight)
+            row.PortraitPath := ""
+        }
+        CharacterPage.CharacterCardFrameKey := key
+    }
+    finally DllCall("gdi32\DeleteObject", "Ptr", bitmap)
+}
+
 ReflowAccessiblePopulatedCharacters()
 {
     global CharacterPage, CharacterRows, CharacterDescription, Profiles
@@ -563,152 +616,81 @@ ReflowAccessiblePopulatedCharacters()
     global CharacterLimitNotice, MaxCharacters, CharacterListPage
     if !IsObject(CharacterPage) || !CharacterRows.Length
         return false
+    if !Profiles.Length
+    {
+        SetCharacterBookLayoutExtra("Characters", 0)
+        BindCharacterBookRows(PlanFixedBookPages(0, 1))
+        return true
+    }
     scale := GetCharacterBookScale()
-    if AccessibilityTextSize = "Normal" || !Profiles.Length
-    {
-        RestoreAccessibleCharacterRowBaseline()
-        BindCharacterBookRows(PlanCharacterBookPages([], 0, 10))
-        return false
-    }
     copyY := CharacterBookDescriptionY()
-    paragraph := CharacterDescription.Text
-    paragraphHeight := Max(BookS(81),
-        MeasureAccessibleWrappedText(CharacterDescription, paragraph,
-            Max(1, BookS(390) - BookS(4))) + BookS(4))
-    firstY := Max(164, Ceil((BookS(copyY) + paragraphHeight + BookS(5)) / scale))
-    ; Every profile is measured against the same full-width name lane.
-    ; Use all names, not just the current page, for a stable page partition.
-    controls := CharacterRows[1]
-    widths := [], buttonHeight := 23
-    for button in [controls.Play, controls.Edit, controls.Remove]
-    {
-        extent := MeasureAccessibleSingleLineText(button, button.Text)
-        widths.Push(Max(84, Ceil((extent.Width + BookS(12)) / scale)))
-        buttonHeight := Max(buttonHeight, Ceil((extent.Height + BookS(6)) / scale))
-    }
-    if widths[1] + widths[2] + widths[3] + 12 > 345
-    {
-        CharacterPage.BookExpansionFailure := "Character actions exceed the full name lane."
-        RestoreAccessibleCharacterRowBaseline()
-        return false
-    }
-    metrics := [], pitches := []
-    for profile in Profiles
-    {
-        name := profile.Name
-        displayName := PrepareAccessibleBookName(controls.Name, name, BookS(338))
-        nameHeight := Max(23, Ceil((
-            MeasureAccessibleWrappedText(controls.Name, displayName, BookS(338))
-            + BookS(4)) / scale))
-        pitch := nameHeight + 4 + buttonHeight + 8
-        metrics.Push({DisplayName: displayName, NameHeight: nameHeight, Pitch: pitch})
-        pitches.Push(pitch)
-    }
+    paragraphHeight := Max(BookS(81), MeasureAccessibleWrappedText(CharacterDescription,
+        CharacterDescription.Text, Max(1, BookS(390) - BookS(4))) + BookS(4))
+    firstY := Max(164, Ceil((BookS(copyY) + paragraphHeight + BookS(3)) / scale))
+    layout := PlanCharacterCardGeometry(CharacterRows[1])
+    pitch := layout.Height + 4
     noticeVisible := Profiles.Length >= MaxCharacters
-    noticeHeight := noticeVisible ? Max(25, Ceil((
-        MeasureAccessibleWrappedText(CharacterLimitNotice,
-            CharacterLimitNotice.Text, BookS(362)) + BookS(4)) / scale)) : 0
+    noticeHeight := noticeVisible ? Max(25, Ceil((MeasureAccessibleWrappedText(CharacterLimitNotice,
+        CharacterLimitNotice.Text, BookS(362)) + BookS(4)) / scale)) : 0
     footer := GetBookFooterMetrics(CharacterPage)
     transferY := PlanCharacterBookActionStack(575, footer).TransferY
-    navHeight := 30
-    if CharacterPage.HasOwnProp("BookPreviousPage")
-    {
-        navHeight := Max(navHeight,
-            BookActionMetrics(CharacterPage.BookPreviousPage, "Previous", 112, 30).Height,
-            BookActionMetrics(CharacterPage.BookNextPage, "Next", 112, 30).Height,
-            Ceil((MeasureAccessibleWrappedText(CharacterPage.BookPageLabel,
-                "Page 10 of 10", BookS(138)) + BookS(4)) / scale))
-    }
-    ; Prefer the approved 650px book, reserving the complete footer/notice.
-    ; Reserve navigation only if the first no-navigation plan needs pages.
+    navHeight := Max(30, BookActionMetrics(CharacterPage.BookPreviousPage, "Previous", 112, 30).Height,
+        BookActionMetrics(CharacterPage.BookNextPage, "Next", 112, 30).Height,
+        Ceil((MeasureAccessibleWrappedText(CharacterPage.BookPageLabel,
+            "Page 10 of 10", BookS(138)) + BookS(4)) / scale))
     limitY := transferY - 8 - footer.AddHeight - (noticeVisible ? noticeHeight + 8 : 0)
+    pitches := []
+    Loop Profiles.Length
+        pitches.Push(pitch)
     pages := PlanCharacterBookPages(pitches, limitY - firstY)
     if pages.Length > 1
     {
         limitY -= navHeight + 8
         pages := PlanCharacterBookPages(pitches, limitY - firstY)
     }
-    ; Exceptional single rows may need the existing reversible expansion.
-    required := 0
-    for pitch in pitches
-        required := Max(required, firstY + pitch - limitY)
+    required := Max(0, firstY + pitch - limitY)
     CharacterPage.BookRequiredCharacterExtra := required
     if !SetCharacterBookLayoutExtra("Characters", required)
-    {
-        RestoreAccessibleCharacterRowBaseline()
         return false
-    }
+    RefreshCharacterCardFrames(CharacterRows, layout.Height)
+    CharacterDescription.Move(BookS(70), BookS(copyY), BookS(390), paragraphHeight)
     BindCharacterBookRows(pages)
     current := pages[CharacterListPage]
-    layouts := [], rowY := firstY
+    rowY := firstY
     Loop current.Count
     {
-        position := A_Index
-        item := metrics[current.First + position - 1]
-        layouts.Push({Controls: CharacterRows[position], Y: rowY, NameWidth: 345,
-            NameHeight: item.NameHeight, DisplayName: item.DisplayName,
-            ButtonX: 95, ButtonY: rowY + item.NameHeight + 4,
-            ButtonHeight: buttonHeight, Widths: widths, Gap: 6})
-        rowY += item.Pitch
+        controls := CharacterRows[A_Index]
+        controls.Frame.Move(BookS(70), BookS(rowY), BookS(370), BookS(layout.Height))
+        headerY := rowY + 6
+        middle := headerY + layout.HeaderH / 2
+        MoveStyledButton(controls.Tick, 76, Round(middle - 9), 18, 18)
+        controls.Portrait.Move(BookS(98), BookS(Round(middle - 18)), BookS(36), BookS(36))
+        MoveStyledButton(controls.Name, 138, Round(middle - layout.NameH / 2), layout.NameW, layout.NameH)
+        face := ButtonFaces[controls.Name.Hwnd]
+        extent := MeasureAccessibleSingleLineText(controls.Name, controls.Name.Text)
+        face.CharacterNameOverflow := Max(0, extent.Width - BookS(layout.NameW) + 4)
+        face.CharacterNameOffset := 0
+        face.CharacterNameStart := 0
+        x := layout.ActionX
+        actionY := layout.Stacked ? headerY + layout.HeaderH + 4 : Round(middle - layout.ActionH / 2)
+        for index, button in [controls.Play, controls.Edit, controls.Remove]
+        {
+            MoveStyledButton(button, x, actionY, layout.Widths[index], layout.ActionH)
+            ButtonFaces[button.Hwnd].NoAccessibleDownfit := AccessibilityTextSize != "Normal"
+            x += layout.Widths[index] + 4
+        }
+        rowY += pitch
     }
-    ; rowY is the end of the last actual row plus its existing 8px gap.
-    ; Keep Add next to the visible rows, not at the maximum page budget.
-    noticeY := rowY
+    if noticeVisible
+    {
+        MoveStyledButton(CharacterLimitNotice, 70, rowY, 370, noticeHeight)
+        ButtonFaces[CharacterLimitNotice.Hwnd].AccessibleWrappedName := true
+    }
     addY := rowY + (noticeVisible ? noticeHeight + 8 : 0)
-    ; Grouped update: all coordinates are newly calculated from approved
-    ; anchors, never accumulated from the previously scaled/reflowed positions.
-    ; Mark rollback as armed *before* the first move: if a native HWND fails
-    ; halfway through, restore all row faces/hitboxes and Add's original slot.
-    CharacterPage.AccessibleRowsReflowed := true
-    try
-    {
-        CharacterDescription.Move(BookS(70), BookS(copyY),
-            BookS(390), paragraphHeight)
-        for layout in layouts
-        {
-            controls := layout.Controls
-            y := layout.Y
-            MoveStyledButton(controls.Tick, 70, y + 2, 18, 18)
-            MoveStyledButton(controls.Name, 95, y,
-                layout.NameWidth, layout.NameHeight)
-            if ButtonFaces.Has(controls.Name.Hwnd)
-            {
-                ButtonFaces[controls.Name.Hwnd].AccessibleWrappedName := true
-                ButtonFaces[controls.Name.Hwnd].AccessibleNameText := layout.DisplayName
-            }
-            x := layout.ButtonX
-            for index, button in [controls.Play, controls.Edit, controls.Remove]
-            {
-                width := layout.Widths[index]
-                MoveStyledButton(button, x, layout.ButtonY, width,
-                    layout.ButtonHeight)
-                ; Text is already measured at its requested accessible font.
-                ; The GDI painter must not independently shrink that font.
-                if ButtonFaces.Has(button.Hwnd)
-                    ButtonFaces[button.Hwnd].NoAccessibleDownfit := true
-                x += width + layout.Gap
-            }
-        }
-        if noticeVisible
-        {
-            MoveStyledButton(CharacterLimitNotice, 70, noticeY, 370,
-                noticeHeight)
-            if ButtonFaces.Has(CharacterLimitNotice.Hwnd)
-                ButtonFaces[CharacterLimitNotice.Hwnd].AccessibleWrappedName := true
-        }
-        MoveMeasuredBookAction(AddCharacterButton, 70, addY, footer.AddWidth, footer.AddHeight)
-        if pages.Length > 1
-            PositionCharacterBookNavigation(addY + footer.AddHeight + 8, navHeight)
-        ; The shared parent has already committed Export/Reset/Close.
-        return true
-    }
-    catch Error as err
-    {
-        RestoreAccessibleCharacterRowBaseline()
-        CharacterDescription.Move(BookS(70), BookS(80),
-            BookS(390), BookS(81))
-        throw err
-    }
+    MoveMeasuredBookAction(AddCharacterButton, 70, addY, footer.AddWidth, footer.AddHeight)
+    if pages.Length > 1
+        PositionCharacterBookNavigation(addY + footer.AddHeight + 8, navHeight)
+    return true
 }
 
 ; Shared fixed-capacity pagination for both halves of the Character Book.
@@ -765,12 +747,25 @@ BindCharacterBookRows(pages)
     {
         visible := position <= current.Count
         index := current.First + position - 1
-        for control in [controls.Tick, controls.Name, controls.Play, controls.Edit, controls.Remove]
+        for control in [controls.Frame, controls.Tick, controls.Portrait, controls.Name,
+            controls.Play, controls.Edit, controls.Remove]
             control.Visible := visible
         if visible
         {
-            if controls.Name.Text != Profiles[index].Name
-                controls.Name.Text := Profiles[index].Name
+            profile := Profiles[index]
+            if controls.Name.Text != profile.Name
+                SetPaintedLabelText(controls.Name, profile.Name)
+            path := GetCharacterLoginIconPath(profile.HasOwnProp("Species") ? profile.Species : "",
+                profile.HasOwnProp("PortraitFile") ? profile.PortraitFile : "")
+            if controls.PortraitPath != path
+            {
+                size := Max(1, Round(BookS(36) * AccessibleLayoutDpi(controls.Portrait)))
+                options := "*w" size " *h" size " "
+                if RegExMatch(path, "i)\.ico$")
+                    options .= "*Icon1 "
+                controls.Portrait.Value := options path
+                controls.PortraitPath := path
+            }
             if ButtonFaces.Has(controls.Tick.Hwnd)
                 SetBookTick(controls.Tick, SelectedProfile = index)
         }
@@ -816,52 +811,11 @@ VisibleCharacterProfileIndex(position)
     {
         if position < 1 || position > CharacterPage.BookVisibleCount
             return 0
-        return CharacterPage.BookVisibleFirst + position - 1
+        index := CharacterPage.BookVisibleFirst + position - 1
+        return index <= Profiles.Length ? index : 0
     }
     index := (CharacterListPage - 1) * 10 + position
     return index >= 1 && index <= Profiles.Length ? index : 0
-}
-
-RestoreAccessibleCharacterRowBaseline()
-{
-    global CharacterPage, CharacterRows, ButtonFaces, CharacterLimitNotice
-    SetCharacterBookLayoutExtra("Characters", 0)
-    PositionNormalCharacterAdd()
-    if !IsObject(CharacterPage)
-        || !CharacterPage.HasOwnProp("AccessibleRowsReflowed")
-        || !CharacterPage.AccessibleRowsReflowed
-        return
-    for index, controls in CharacterRows
-    {
-        y := 164 + (index - 1) * 26
-        MoveStyledButton(controls.Tick, 70, y + 2, 18, 18)
-        MoveStyledButton(controls.Name, 95, y, 140, 23)
-        if ButtonFaces.Has(controls.Name.Hwnd)
-        {
-            nameFace := ButtonFaces[controls.Name.Hwnd]
-            if nameFace.HasOwnProp("AccessibleWrappedName")
-                nameFace.DeleteProp("AccessibleWrappedName")
-            if nameFace.HasOwnProp("AccessibleNameText")
-                nameFace.DeleteProp("AccessibleNameText")
-        }
-        for entry in [{Control: controls.Play, X: 240, Width: 55},
-            {Control: controls.Edit, X: 300, Width: 60},
-            {Control: controls.Remove, X: 365, Width: 75}]
-        {
-            button := entry.Control
-            MoveStyledButton(button, entry.X, y, entry.Width, 22)
-            if ButtonFaces.Has(button.Hwnd)
-            {
-                face := ButtonFaces[button.Hwnd]
-                if face.HasOwnProp("NoAccessibleDownfit")
-                    face.DeleteProp("NoAccessibleDownfit")
-            }
-        }
-    }
-    MoveStyledButton(CharacterLimitNotice, 70, 429, 370, 25)
-    if ButtonFaces.Has(CharacterLimitNotice.Hwnd)
-        ButtonFaces[CharacterLimitNotice.Hwnd].AccessibleWrappedName := false
-    CharacterPage.AccessibleRowsReflowed := false
 }
 
 MoveStyledButton(control, x, y, width, height)
@@ -886,6 +840,189 @@ MoveStyledButton(control, x, y, width, height)
             face.Control.Move(x, y, width, height)
     }
 }
+
+; Keep an open full editor's draft from being overwritten by a row shortcut.
+CharacterRowShortcutAllowed()
+{
+    global CharacterPage, LaunchSettingsHeading
+    if IsObject(LaunchSettingsHeading) && LaunchSettingsHeading.Visible
+    {
+        CharacterPage.Opt("+OwnDialogs")
+        MsgBox("Save or close the character editor first.", "Manage Characters")
+        return false
+    }
+    return true
+}
+
+; Object identity survives pagination but not replacement/removal/reset.
+FindCharacterRowProfile(profile)
+{
+    global Profiles
+    for index, current in Profiles
+        if current = profile
+            return index
+    return 0
+}
+
+SaveCharacterRowReplacement(original, replacement)
+{
+    global Profiles
+    previous := Critical("On")
+    try
+    {
+        index := FindCharacterRowProfile(original)
+        if !index
+            throw Error("The character changed. Reopen the list and try again.")
+        Profiles[index] := replacement
+        try SaveProfiles()
+        catch Error as err
+        {
+            Profiles[index] := original
+            throw err
+        }
+    }
+    finally Critical(previous)
+}
+
+BrowseCharacterRowPortrait(position, *)
+{
+    global CharacterPage, Profiles
+    index := VisibleCharacterProfileIndex(position)
+    if !index || !CharacterRowShortcutAllowed()
+        return
+    CancelCharacterRowNameEdit()
+    original := Profiles[index]
+    source := BrowseOriginalCharacterPortrait(CharacterPage)
+    if source = "" || !FindCharacterRowProfile(original)
+        return
+    species := NormalizeCharacterSpecies(original.Species)
+    if species = ""
+        species := PromptOriginalCharacterSpecies()
+    if species = "" || !FindCharacterRowProfile(original)
+        return
+    filename := "", saved := false
+    BeginInterfaceUpdate(CharacterPage, "Saving character portrait...", true)
+    try
+    {
+        filename := InstallOriginalCharacterPortrait(source)
+        replacement := original.Clone()
+        replacement.Species := species
+        replacement.PortraitFile := filename
+        SaveCharacterRowReplacement(original, replacement)
+        saved := true
+        RefreshProfiles()
+    }
+    catch
+    {
+        if !saved && filename != ""
+            try FileDelete(GetCustomPortraitPath(filename))
+        CharacterPage.Opt("+OwnDialogs")
+        MsgBox(saved ? "The portrait was saved. Reopen Manage Characters to refresh its display."
+            : "Could not save the portrait. The previous portrait was preserved.", "Manage Characters", "Icon!")
+    }
+    finally EndInterfaceUpdate()
+}
+
+EditCharacterRowName(position, *)
+{
+    global CharacterPage, CharacterRows, Profiles
+    index := VisibleCharacterProfileIndex(position)
+    if !index || !CharacterRowShortcutAllowed()
+        return
+    CancelCharacterRowNameEdit()
+    field := CharacterPage.CharacterNameEdit
+    name := CharacterRows[position].Name
+    name.GetPos(&x, &y, &w, &h)
+    BeginInterfaceUpdate(CharacterPage)
+    try
+    {
+        field.EditingProfile := Profiles[index]
+        field.EditingControl := name
+        field.Value := Profiles[index].Name
+        field.Move(x, y, w, h)
+        name.Visible := false
+        field.Visible := true
+    }
+    finally EndInterfaceUpdate()
+    FocusBookInlineEdit(field)
+}
+
+CancelCharacterRowNameEdit()
+{
+    global CharacterPage, ButtonFaces
+    if !IsObject(CharacterPage) || !CharacterPage.HasOwnProp("CharacterNameEdit")
+        return
+    field := CharacterPage.CharacterNameEdit
+    if !IsObject(field.EditingProfile)
+        return
+    field.EditingProfile := 0
+    field.Visible := false
+    name := field.EditingControl
+    field.EditingControl := 0
+    if DllCall("IsWindow", "Ptr", name.Hwnd)
+    {
+        name.Visible := true
+        face := ButtonFaces[name.Hwnd]
+        face.CharacterNameOffset := 0
+        face.CharacterNameStart := 0
+        DllCall("InvalidateRect", "Ptr", name.Hwnd, "Ptr", 0, "Int", 0)
+    }
+}
+
+SaveCharacterRowName()
+{
+    global CharacterPage
+    field := CharacterPage.CharacterNameEdit
+    original := field.EditingProfile
+    if !IsObject(original) || !FindCharacterRowProfile(original)
+        return CancelCharacterRowNameEdit()
+    name := Trim(field.Value)
+    if name = "" || InStr(name, "`n") || InStr(name, "`r")
+    {
+        CharacterPage.Opt("+OwnDialogs")
+        MsgBox("Enter a player name.", "Manage Characters")
+        field.Focus()
+        return
+    }
+    if name == original.Name
+        return CancelCharacterRowNameEdit()
+    replacement := original.Clone()
+    replacement.Name := name
+    saved := false
+    BeginInterfaceUpdate(CharacterPage, "Saving character name...", true)
+    try
+    {
+        SaveCharacterRowReplacement(original, replacement)
+        saved := true
+        CancelCharacterRowNameEdit()
+        UpdateCharacterMenuLabel()
+        RefreshProfiles()
+    }
+    catch
+    {
+        CharacterPage.Opt("+OwnDialogs")
+        MsgBox(saved ? "The username was saved. Reopen Manage Characters to refresh its display."
+            : "Could not save the username. The previous username was preserved.", "Manage Characters", "Icon!")
+        if !saved
+            field.Focus()
+    }
+    finally EndInterfaceUpdate()
+}
+
+CharacterRowNameEditorFocused()
+{
+    global CharacterPage
+    return IsObject(CharacterPage) && CharacterPage.HasOwnProp("CharacterNameEdit")
+        && IsObject(CharacterPage.CharacterNameEdit.EditingProfile)
+        && CharacterPage.CharacterNameEdit.Visible && CharacterPage.CharacterNameEdit.Focused
+        && WinActive("ahk_id " CharacterPage.Hwnd)
+}
+
+#HotIf CharacterRowNameEditorFocused()
+Enter::SaveCharacterRowName()
+NumpadEnter::SaveCharacterRowName()
+Escape::CancelCharacterRowNameEdit()
+#HotIf
 
 EditVisibleProfile(position, *)
 {
@@ -942,6 +1079,7 @@ CloseCharacterPage(*)
     ; The visible parent is already painted behind this owned book. Use the
     ; cached launcher's no-repaint return, then hide the book immediately.
     ; A real scale/layout change still uses the existing protected rebuild.
+    CancelCharacterRowNameEdit()
     startedAt := A_TickCount
     ShowLauncherWindow(true)
     preparedMs := A_TickCount - startedAt
@@ -968,6 +1106,7 @@ EditProfile(index, *)
         MsgBox("You can save up to 10 characters. Remove one before adding another.", "tes3np")
         return
     }
+    CancelCharacterRowNameEdit()
     layoutReady := false
     BeginInterfaceUpdate(0, "Loading character settings...", true)
     try
@@ -1319,19 +1458,9 @@ ChooseOriginalCharacterPortrait(control, replaceOC := false)
     ; File picker cancellation or rejection leaves the previous selection
     ; and any previously saved picture untouched.
     oldChoice := EditorPreviousSpeciesChoice
-    control.Gui.Opt("+OwnDialogs")
-    source := FileSelect(1, , "Choose an original character portrait",
-        "Images (*.png; *.jpg; *.jpeg; *.bmp)")
+    source := BrowseOriginalCharacterPortrait(control.Gui)
     if source = ""
     {
-        control.Choose(oldChoice)
-        return
-    }
-    if !IsValidOriginalCharacterImage(source)
-    {
-        MsgBox("This image could not be used. Choose a readable PNG, JPG, JPEG, "
-            "or BMP image under 10 MB. Very large image dimensions are not supported.",
-            "Portrait rejected", "Icon!")
         control.Choose(oldChoice)
         return
     }
@@ -1357,6 +1486,24 @@ ChooseOriginalCharacterPortrait(control, replaceOC := false)
             break
         }
     ApplyEditorPortraitHint(control, previous)
+}
+
+; Same owned browser and validation for the existing editor and row shortcut.
+BrowseOriginalCharacterPortrait(owner)
+{
+    owner.Opt("+OwnDialogs")
+    source := FileSelect(1, , "Choose an original character portrait",
+        "Images (*.png; *.jpg; *.jpeg; *.bmp)")
+    if source = ""
+        return ""
+    if !IsValidOriginalCharacterImage(source)
+    {
+        MsgBox("This image could not be used. Choose a readable PNG, JPG, JPEG, "
+            "or BMP image under 10 MB. Very large image dimensions are not supported.",
+            "Portrait rejected", "Icon!")
+        return ""
+    }
+    return source
 }
 
 IsValidOriginalCharacterImage(source)

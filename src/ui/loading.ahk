@@ -559,6 +559,8 @@ ButtonNeedsRenderCover(face)
     ; route it through the character editor cover by matching a shared caption.
     if face.Gui.HasOwnProp("SettingsAction") && face.Control = face.Gui.SettingsAction
         return false
+    if face.HasOwnProp("CharacterName")
+        return false
     text := face.Control.Text
     return text = "Manage Characters" || text = "Returning Fetcher" || text = "Edit"
         || text = "Add character" || text = "Save changes"

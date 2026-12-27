@@ -953,8 +953,7 @@ EditMacroBookRow(position, *)
         SelectMacroBookRow(position)
     }
     finally EndInterfaceUpdate()
-    MacroNameEdit.Focus()
-    DllCall("SendMessageW", "Ptr", MacroNameEdit.Hwnd, "UInt", 0x00B1, "Ptr", 0, "Ptr", -1)
+    FocusBookInlineEdit(MacroNameEdit)
 }
 
 SaveMacroName()

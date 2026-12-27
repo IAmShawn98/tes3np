@@ -1583,8 +1583,33 @@ CheckLauncherSettingsIntegrity()
             || IniRead(DataFile, "Patch", "Fixture") != "preserved"
             || IniRead(DataFile, "Updates", "Fixture") != "1"
             throw Error("Unrelated save did not preserve data.")
+        ; PR03 row actions use the same transaction and must leave the
+        ; original object (possibly referenced by an active session) unchanged.
+        original := Profiles[2]
+        renamed := original.Clone()
+        renamed.Name := "Synthetic inline username"
+        SaveCharacterRowReplacement(original, renamed)
+        if Profiles[2] != renamed || original.Name != "Synthetic edited"
+            || IniRead(DataFile, "Character2", "Name") != renamed.Name
+            || SelectedProfile != 2 || Profiles[2].Password != original.Password
+            || Profiles[2].UsernameDelay != original.UsernameDelay
+            || Profiles[2].PasswordDelay != original.PasswordDelay
+            || Profiles[2].LoadDelay != original.LoadDelay
+            || Profiles[2].AutoReconnect != original.AutoReconnect
+            || IniRead(DataFile, "Character1", "Password") != opaque
+            throw Error("Inline username replacement lost profile state.")
+        original := Profiles[2]
+        replacement := original.Clone()
+        replacement.Name := "Synthetic refused"
         ; A changed external profile generation must not be overwritten.
         IniWrite("Synthetic outside edit", DataFile, "Character2", "Name")
+        refused := false
+        try SaveCharacterRowReplacement(original, replacement)
+        catch
+            refused := true
+        if !refused || Profiles[2] != original
+            || IniRead(DataFile, "Character2", "Name") != "Synthetic outside edit"
+            throw Error("Inline username save did not roll back on stale data.")
         refused := false
         try SaveProfiles()
         catch
@@ -2334,10 +2359,10 @@ CheckAccessibleLayoutPreflight()
     Loop 10
     {
         count := A_Index
-        if NormalCharacterAddY(count, false) != 164 + count * 26 + 5
+        if NormalCharacterAddY(count, false) != 164 + Min(count, 6) * 52
             throw Error("Add character did not follow the visible row count.")
     }
-    if NormalCharacterAddY(0, false) != 202 || NormalCharacterAddY(10, true) != 462
+    if NormalCharacterAddY(0, false) != 202 || NormalCharacterAddY(10, true) != 476
         throw Error("Empty or full character list Add anchor changed.")
     for count in [0, 1, 6, 10, 1, 0]
         if NormalCharacterAddWidth(count) != (count ? 120 : 370)
@@ -3650,7 +3675,7 @@ CheckSharedBookExpansion()
 ; files or user data are loaded or changed.
 CheckTenCharacterBookExpansion()
 {
-    global CharacterPage, LauncherGui, Profiles, ButtonPaint, CharacterRows
+    global CharacterPage, LauncherGui, Profiles, ButtonPaint, CharacterRows, ButtonFaces
     global CharacterDescription, AddCharacterButton, WipeCharacterButton
     global DataTransferButton, CharacterLimitNotice, MaxCharacters
     global CharacterListPage, AccessibilityTextSize, LauncherMorrowindFont
@@ -3684,20 +3709,15 @@ CheckTenCharacterBookExpansion()
             "This is a list of all your characters. You can add, edit, or delete your character details at any time. Please note that adding, editing, and deleting characters on this list does not impact them in-game!")
         Loop 10
         {
-            y := 164 + (A_Index - 1) * 26
             name := A_Index = 1 ? "UnbrokenBalmoraCharacterNameWithoutAnySpaces" : "A Long Character Name From Balmora " A_Index
-            Profiles.Push({Name: name})
-            SetAccessibleTextFont(page, "s12 Norm", LauncherMorrowindFont)
-            tick := page.Add("Text", "x70 y" (y + 2) " w18 h18", "")
-            label := page.Add("Text", "x95 y" y " w140 h23", name)
-            SetAccessibleTextFont(page, "s10 Bold", LauncherThemeFont())
-            play := page.Add("Text", "x240 y" y " w55 h22", "Play")
-            edit := page.Add("Text", "x300 y" y " w60 h22", "Edit")
-            remove := page.Add("Text", "x365 y" y " w75 h22", "Remove")
-            CharacterRows.Push({Tick: tick, Name: label, Play: play, Edit: edit, Remove: remove})
+            Profiles.Push({Name: name, Species: "Dark Elf", PortraitFile: ""})
+            CharacterRows.Push(CreateCharacterBookRow(page, A_Index))
         }
+        page.BookPreviousPage := AddStyledButton(page, 70, 490, 112, 30, "Previous", (*) => 0)
+        page.BookNextPage := AddStyledButton(page, 328, 490, 112, 30, "Next", (*) => 0)
+        page.BookPageLabel := page.Add("Text", "x184 y490 w142 h30", "")
         SetAccessibleTextFont(page, "s12 Norm", LauncherMorrowindFont)
-        CharacterLimitNotice := page.Add("Text", "x70 y429 w370 h25",
+        CharacterLimitNotice := AddBookLabel(page, 70, 429, 370, 25,
             "* You have reached the server character limit.")
         SetAccessibleTextFont(page, "s10 Bold", LauncherThemeFont())
         AddCharacterButton := page.Add("Text", "x70 y462 w120 h30", "Add character")
@@ -3713,7 +3733,7 @@ CheckTenCharacterBookExpansion()
             throw Error("Measured stacked character pages rejected.")
         if page.BookPages.Length < 2
             throw Error("Ten enlarged names did not create additional pages.")
-        expectedIndex := 1
+        expectedIndex := 1, sharedActions := []
         for pageNumber, range in page.BookPages
         {
             CharacterListPage := pageNumber
@@ -3728,24 +3748,33 @@ CheckTenCharacterBookExpansion()
                 if VisibleCharacterProfileIndex(position) != expectedIndex
                     || row.Name.Text != Profiles[expectedIndex].Name
                     throw Error("Character page action mapping is incorrect.")
+                row.Frame.GetPos(&fx, &fy, &fw, &fh)
+                row.Portrait.GetPos(&px, &py, &pw, &ph)
                 row.Name.GetPos(&nx, &ny, &nw, &nh)
-                display := PrepareAccessibleBookName(row.Name, row.Name.Text, BookS(338))
-                if ny < previousBottom || nw != BookS(345)
-                    || nh < MeasureAccessibleWrappedText(row.Name, display, BookS(338))
-                    throw Error("Full-width character name clips or overlaps.")
-                rowBottom := ny + nh
+                if fy < previousBottom || nx < px + pw || ny < fy
+                    || nx + nw > fx + fw || ny + nh > fy + fh
+                    throw Error("Framed name or portrait leaves its row.")
+                if row.PortraitPath != GetCharacterLoginIconPath("Dark Elf", "")
+                    throw Error("The race image was not resolved through the login portrait system.")
+                if !ButtonFaces[row.Name.Hwnd].CharacterNameOverflow
+                    throw Error("Long name has no scrollable overflow.")
                 previousRight := 0
-                for action in [row.Play, row.Edit, row.Remove]
+                for actionIndex, action in [row.Play, row.Edit, row.Remove]
                 {
                     action.GetPos(&bx, &by, &bw, &bh)
                     extent := MeasureAccessibleSingleLineText(action, action.Text)
-                    if by < ny + nh || bw < extent.Width || bh < extent.Height
-                        || bx < previousRight || bx + bw > BookS(440) + 1
-                        throw Error("Stacked character actions clip or overlap.")
+                    if bw < extent.Width || bh < extent.Height || bx < previousRight
+                        || bx + bw > fx + fw || by < fy || by + bh > fy + fh
+                        || (by < ny + nh && bx < nx + nw)
+                        throw Error("Fixed character actions clip or overlap.")
+                    if expectedIndex = 1
+                        sharedActions.Push({X: bx, W: bw, RelativeY: by - fy})
+                    else if bx != sharedActions[actionIndex].X || bw != sharedActions[actionIndex].W
+                        || by - fy != sharedActions[actionIndex].RelativeY
+                        throw Error("Action geometry changes with name or page.")
                     previousRight := bx + bw
-                    rowBottom := Max(rowBottom, by + bh)
                 }
-                previousBottom := rowBottom
+                previousBottom := fy + fh
                 expectedIndex += 1
             }
             if VisibleCharacterProfileIndex(range.Count + 1)
@@ -3757,7 +3786,7 @@ CheckTenCharacterBookExpansion()
             if addX != exportX || exportX != resetX || exportW != resetW
                 || addW > exportW || exportY < addY + addH || resetY < exportY + exportH
                 throw Error("Character actions overlap or leave the left lane.")
-            if Abs(noticeY - previousBottom - BookS(8)) > 2
+            if Abs(noticeY - previousBottom - BookS(4)) > 2
                 || Abs(addY - noticeY - noticeH - BookS(8)) > 2
                 throw Error("Add character no longer follows the measured rows and notice.")
             for action in [AddCharacterButton, DataTransferButton, WipeCharacterButton]
@@ -3775,22 +3804,22 @@ CheckTenCharacterBookExpansion()
         }
         if expectedIndex != Profiles.Length + 1
             throw Error("Measured pages skipped or duplicated characters.")
+        page.InterfaceFontMode := AccessibilityTextSize
         AccessibilityTextSize := "Normal"
-        ReflowAccessiblePopulatedCharacters()
-        if GetCharacterBookExtra() || page.AccessibleRowsReflowed
-            throw Error("Ten-character Normal restoration left expanded state.")
-        CharacterRows[10].Name.GetPos(, &lastY)
-        AddCharacterButton.GetPos(&addX, &addY, &addW)
+        RefreshCachedBookTextPreference(page)
+        CharacterListPage := 1
+        if !ReflowAccessiblePopulatedCharacters() || GetCharacterBookExtra()
+            throw Error("Normal card layout did not restore the base Book.")
+        if page.BookPages.Length < 2 || page.BookVisibleCount >= 10
+            throw Error("Normal framed rows failed to paginate.")
         DataTransferButton.GetPos(&exportX, &exportY, &exportW)
         WipeCharacterButton.GetPos(&resetX, &resetY, &resetW)
         page.BookCloseButton.GetPos(&closeX, &closeY, &closeW)
         if closeX != BookS(795) || closeY != BookS(575) || closeW != BookS(90)
-            throw Error("Close did not restore its Normal footer position.")
-        if lastY != BookS(164 + 9 * 26) || addY != BookS(462)
-            || addX != BookS(70) || addW != BookS(120)
             || exportX != BookS(70) || exportY != BookS(540) || exportW != BookS(370)
             || resetX != BookS(70) || resetY != BookS(575) || resetW != BookS(370)
-            throw Error("Ten-character Normal anchors were not restored.")
+            throw Error("Normal footer anchors were not restored.")
+
     }
     finally
     {

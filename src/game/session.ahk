@@ -125,7 +125,10 @@ PlayVisibleProfile(position, *)
     global CharacterListPage
     index := VisibleCharacterProfileIndex(position)
     if index
+    {
+        CancelCharacterRowNameEdit()
         LaunchProfileIndex(index)
+    }
 }
 
 ValidateLaunch(profile, executable)

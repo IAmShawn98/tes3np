@@ -2436,7 +2436,8 @@ expect(
     and 'MoveStyledButton(control, x, y, width, height)' in characters_ui
     and 'x := BookS(x), y := BookS(y)' in characters_ui
     and 'CharacterDescription.Move(BookS(70), BookS(copyY), BookS(390), BookS(81))' in characters_ui
-    and 'y := 164 + (index - 1) * 26' in characters_ui
+    and 'controls.Frame.Move(BookS(70), BookS(rowY), BookS(370), BookS(layout.Height))' in characters_ui
+    and 'MoveStyledButton(controls.Name, 138,' in characters_ui
     and 'GetCharacterBookScale()' in characters_ui
     and 'BookS(value)' in characters_ui
     and 'GetCharacterBookScale()' in macro_menu_ui

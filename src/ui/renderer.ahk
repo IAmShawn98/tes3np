@@ -489,7 +489,7 @@ CharacterBookFaceCacheEligible(face)
 LauncherFaceCacheEligible(face)
 {
     global LauncherGui
-    if face.HasOwnProp("NativeDialogButton")
+    if face.HasOwnProp("NativeDialogButton") || face.HasOwnProp("CharacterName")
         return false
     if CharacterBookFaceCacheEligible(face)
         return true
@@ -788,6 +788,7 @@ RenderButtonFace(wParam, lParam, *)
         if face.HasOwnProp("IsLoading")
             return PaintLoadingPanel(handle, target, width, height)
         isLabel := face.HasOwnProp("IsLabel")
+        isCharacterName := face.HasOwnProp("CharacterName")
         isSquareSlot := face.HasOwnProp("SquareSlot")
         isChatTab := face.HasOwnProp("IsChatTab")
         isDiscordName := face.HasOwnProp("IsDiscordName")
@@ -882,7 +883,7 @@ RenderButtonFace(wParam, lParam, *)
         shift := !disabled && face.State = "down" ? 2 : 0
         if isDiscordPortrait
             PaintLauncherDiscordPortrait(graphics, face, width, height)
-        else if !isDiscordName && !isLabel
+        else if !isDiscordName && !isLabel && !isCharacterName
             PaintButtonArtwork(graphics, face, width, height, shift)
         DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
         font := DllCall("SendMessageW", "Ptr", handle, "UInt", 0x31, "Ptr", 0, "Ptr", 0, "Ptr")
@@ -891,7 +892,7 @@ RenderButtonFace(wParam, lParam, *)
         fitLabel := isDiscordName ? LauncherDiscordStatus = 0 : !isLabel && !isChatTab && !isDiscordPortrait
         ; When the actual Character Book row has reflowed to its measured
         ; accessible button widths, never shrink the requested font back down.
-        if face.HasOwnProp("NoAccessibleDownfit") && face.NoAccessibleDownfit
+        if isCharacterName || (face.HasOwnProp("NoAccessibleDownfit") && face.NoAccessibleDownfit)
             fitLabel := false
         fittedFont := fitLabel && labelText != "" && font
             ? FitButtonLabelFont(dc, font, labelText, Max(1, width - 4), Max(1, height - 2)) : 0
@@ -947,6 +948,18 @@ RenderButtonFace(wParam, lParam, *)
             ; Reflowed long names must actually WRAP at the measured width,
             ; never use DT_SINGLELINE/DT_END_ELLIPSIS in their taller bounds.
             drawFlags := isLabel ? 0x8820 : 0x8825
+            if isCharacterName
+            {
+                drawFlags := 0x8824 ; left, vertically centered, single-line end ellipsis
+                if face.CharacterNameOffset
+                {
+                    logicalWidth := 1
+                    face.Control.GetPos(, , &logicalWidth)
+                    offset := Round(face.CharacterNameOffset * width / Max(1, logicalWidth))
+                    NumPut("Int", 2 - offset, bounds, 0)
+                    drawFlags := 0x0824 ; full text, clipped by the fixed bitmap
+                }
+            }
             if isLabel && face.HasOwnProp("AccessibleWrappedName")
                 && face.AccessibleWrappedName
                 drawFlags := 0x0810 ; DT_NOPREFIX | DT_WORDBREAK

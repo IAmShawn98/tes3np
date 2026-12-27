@@ -60,6 +60,12 @@ StyleNativeDialogButton(gui, button, background)
     return button
 }
 
+FocusBookInlineEdit(field)
+{
+    field.Focus()
+    DllCall("SendMessageW", "Ptr", field.Hwnd, "UInt", 0x00B1, "Ptr", 0, "Ptr", -1)
+}
+
 AddBookLabel(gui, x, y, width, height, text)
 {
     global ButtonFaces
@@ -211,6 +217,7 @@ ResetThemedPointerState()
     ; Controls can be destroyed/recreated under a loading cover. Never carry a
     ; press, hover, capture, or keyboard-focus handle across that transition.
     oldHover := HoverButton
+    UpdateCharacterNameHover(oldHover, 0)
     oldPress := PressedButton
     oldFocus := KeyboardFocusButton
     PressedButton := 0
@@ -267,6 +274,38 @@ UpdateButtonHover()
     for handle in [previous, nextHover, previousPress, KeyboardFocusButton]
         if handle
             ShowButtonFace(handle)
+    UpdateCharacterNameHover(previous, nextHover)
+}
+
+; The existing 30 ms pointer poll drives only the currently hovered
+; overflowing character name; no separate timer or moving HWND is needed.
+UpdateCharacterNameHover(previous, nextHover)
+{
+    global ButtonFaces
+    if previous != nextHover && ButtonFaces.Has(previous)
+    {
+        face := ButtonFaces[previous]
+        if face.HasOwnProp("CharacterName")
+        {
+            face.CharacterNameStart := 0
+            face.CharacterNameOffset := 0
+            DllCall("InvalidateRect", "Ptr", previous, "Ptr", 0, "Int", 0)
+        }
+    }
+    if !ButtonFaces.Has(nextHover)
+        return
+    face := ButtonFaces[nextHover]
+    if !face.HasOwnProp("CharacterName") || !face.CharacterNameOverflow
+        return
+    if !face.CharacterNameStart
+        face.CharacterNameStart := A_TickCount
+    elapsed := Max(0, A_TickCount - face.CharacterNameStart - 350)
+    offset := Min(face.CharacterNameOverflow, Floor(elapsed * 0.045))
+    if offset != face.CharacterNameOffset
+    {
+        face.CharacterNameOffset := offset
+        DllCall("InvalidateRect", "Ptr", nextHover, "Ptr", 0, "Int", 0)
+    }
 }
 
 PressButton(wParam, lParam, msg, hwnd)

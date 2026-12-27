@@ -415,13 +415,13 @@ def check(allow_missing_payload: bool = False) -> None:
             and 'if result != "Yes"\n            return' in character_ui
             and 0 <= favorite_notice < save_notice < save_favorite
         ),
-        "favorite description and newly approved compact layout stay aligned": (
+        "favorite description and approved framed layout stay aligned": (
             'descriptionText := "This is a list of all your characters.' in character_ui
             and 'does not impact them in-game!"' in character_ui
             and 'CharacterDescription.Move(BookS(70), BookS(copyY), BookS(390), BookS(81))' in character_ui
-            and 'y := 164 + (index - 1) * 26' in character_ui
+            and 'CharacterRows.Push(CreateCharacterBookRow(CharacterPage, A_Index))' in character_ui
             and 'actionY := NormalCharacterAddY(Profiles.Length, Profiles.Length >= MaxCharacters)' in character_ui
-            and '164 + Min(count, 10) * 26 + 5' in character_ui
+            and 'pitch := layout.Height + 4' in character_ui
             and 'return count ? 120 : 370' in character_ui
             and '"No characters were found."' in character_ui
             and 'emptyNotice.Visible := !Profiles.Length' in character_ui
