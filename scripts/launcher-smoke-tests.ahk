@@ -3673,6 +3673,59 @@ CheckSharedBookExpansion()
 ; Run the actual ten-profile row reflow, not just the offline planner.
 ; Use disposable controls and real accessible Windows fonts; no profile
 ; files or user data are loaded or changed.
+CheckCharacterCardFrameSurface()
+{
+    global BundledResourceRoot
+    assetRoot := A_IsCompiled ? BundledResourceRoot : A_ScriptDir
+    for scale in [0.19, 0.38, 0.57]
+    {
+        width := Round(370 * scale / 0.38), height := Round(52 * scale / 0.38)
+        rim := Max(3, Round(13 * scale))
+        bitmap := 0, dc := 0, previous := 0
+        try
+        {
+            bitmap := RenderLauncherMapFrame(assetRoot "\assets\controls\map-frame.png",
+                width, height, scale, 13, 0xFF211A12, true)
+            dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", 0, "Ptr")
+            if !dc
+                throw Error("Could not inspect compact card frame.")
+            previous := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
+            if !previous || previous = -1
+                throw Error("Could not select compact card frame.")
+            for band in [{Inset: 0, Color: 0x2E5776}, {Inset: 1, Color: 0x75B6D6},
+                {Inset: rim - 1, Color: 0x518FB4}]
+            {
+                i := band.Inset
+                Loop width - 2 * i
+                {
+                    x := i + A_Index - 1
+                    if DllCall("gdi32\GetPixel", "Ptr", dc, "Int", x, "Int", i, "UInt") != band.Color
+                        || DllCall("gdi32\GetPixel", "Ptr", dc, "Int", x, "Int", height - 1 - i, "UInt") != band.Color
+                        throw Error("Compact character frame horizontal rail has a break.")
+                }
+                Loop height - 2 * i
+                {
+                    y := i + A_Index - 1
+                    if DllCall("gdi32\GetPixel", "Ptr", dc, "Int", i, "Int", y, "UInt") != band.Color
+                        || DllCall("gdi32\GetPixel", "Ptr", dc, "Int", width - 1 - i, "Int", y, "UInt") != band.Color
+                        throw Error("Compact character frame vertical rail has a break.")
+                }
+            }
+            if DllCall("gdi32\GetPixel", "Ptr", dc, "Int", width // 2, "Int", height // 2, "UInt") != 0x121A21
+                throw Error("Compact card background is not the approved row color.")
+        }
+        finally
+        {
+            if previous && previous != -1
+                DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
+            if dc
+                DllCall("gdi32\DeleteDC", "Ptr", dc)
+            if bitmap
+                DllCall("gdi32\DeleteObject", "Ptr", bitmap)
+        }
+    }
+}
+
 CheckCharacterCardPortraitSurface()
 {
     global BundledResourceRoot
@@ -3699,7 +3752,7 @@ CheckCharacterCardPortraitSurface()
                 previous := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
                 if !previous || previous = -1
                     throw Error("Could not select character portrait for inspection.")
-                if DllCall("gdi32\GetPixel", "Ptr", dc, "Int", 0, "Int", 0, "UInt") != 0x0B1218
+                if DllCall("gdi32\GetPixel", "Ptr", dc, "Int", 0, "Int", 0, "UInt") != 0x121A21
                     throw Error("Transparent portrait corner did not composite to the row backdrop.")
                 artworkPixels := 0
                 Loop size
@@ -3710,8 +3763,17 @@ CheckCharacterCardPortraitSurface()
                         pixel := DllCall("gdi32\GetPixel", "Ptr", dc, "Int", A_Index - 1, "Int", y, "UInt")
                         if pixel = 0x00FF00FF || pixel = 0xFFFFFFFF
                             throw Error("Character portrait contains a color-key pixel or unreadable pixel.")
-                        if pixel != 0x0B1218
+                        if pixel != 0x121A21
+                        {
                             artworkPixels += 1
+                            if RegExMatch(path, "i)\.png$")
+                            {
+                                inset := Max(1, Round(size * 0.05))
+                                x := A_Index - 1
+                                if x < inset || x >= size - inset || y < inset || y >= size - inset
+                                    throw Error("Custom portrait artwork exceeds the stock-size inset.")
+                            }
+                        }
                     }
                 }
                 if artworkPixels < 10
@@ -3764,6 +3826,15 @@ CheckTenCharacterBookExpansion()
         SetAccessibleTextFont(page, "s11 Norm", LauncherMorrowindFont)
         CharacterDescription := page.Add("Text", "x70 y80 w390 h81 +Wrap",
             "This is a list of all your characters. You can add, edit, or delete your character details at any time. Please note that adding, editing, and deleting characters on this list does not impact them in-game!")
+        page.BookCharacterDescription := CharacterDescription
+        SetAccessibleTextFont(page, "s19 Norm", LauncherMorrowindFont)
+        page.BookCharacterHeading := page.Add("Text", "x70 y45 w380 h30 Center", "Manage Characters")
+        page.BookExtensionHeading := page.Add("Text", "x525 y45 w355 h30 Center", "Extensions")
+        SetAccessibleTextFont(page, "s11 Norm", LauncherMorrowindFont)
+        page.BookExtensionDescription := page.Add("Text", "x525 y80 w355 h48 +Wrap",
+            "Extensions are small programs you can install to the launcher. These can be macros, mods, or launcher add-ons. Browse our list of pre-made extensions or even upload your own.")
+        page.ExtensionTabs := [AddStyledButton(page, 525, 144, 175, 29, "Installed Extensions", (*) => 0),
+            AddStyledButton(page, 705, 144, 175, 29, "Browse Extensions", (*) => 0)]
         Loop 10
         {
             name := A_Index = 1 ? "UnbrokenBalmoraCharacterNameWithoutAnySpaces" : "A Long Character Name From Balmora " A_Index
@@ -3796,6 +3867,14 @@ CheckTenCharacterBookExpansion()
             CharacterListPage := pageNumber
             if !ReflowAccessiblePopulatedCharacters()
                 throw Error("Could not reflow a measured character page.")
+            rightY := BookHeadingCopyY(page.BookExtensionHeading, 525, 355, 30, 80)
+            rightH := Max(BookS(48), MeasureAccessibleWrappedText(page.BookExtensionDescription,
+                page.BookExtensionDescription.Text, BookS(351)) + BookS(4))
+            PositionOfficialCatalogTabs(page, rightY, rightH)
+            page.ExtensionTabs[1].GetPos(, &tabY)
+            CharacterRows[1].Frame.GetPos(, &firstY)
+            if tabY != firstY
+                throw Error("Character frames and Extension tabs do not share the top anchor.")
             CharacterDescription.GetPos(, &copyY, , &copyH)
             previousBottom := copyY + copyH
             Loop range.Count
@@ -3870,6 +3949,14 @@ CheckTenCharacterBookExpansion()
             throw Error("Normal card layout did not restore the base Book.")
         if page.BookPages.Length < 2 || page.BookVisibleCount >= 10
             throw Error("Normal framed rows failed to paginate.")
+        rightY := BookHeadingCopyY(page.BookExtensionHeading, 525, 355, 30, 80)
+        rightH := Max(BookS(48), MeasureAccessibleWrappedText(page.BookExtensionDescription,
+            page.BookExtensionDescription.Text, BookS(351)) + BookS(4))
+        PositionOfficialCatalogTabs(page, rightY, rightH)
+        page.ExtensionTabs[1].GetPos(, &tabY)
+        CharacterRows[1].Frame.GetPos(, &firstY)
+        if tabY != firstY
+            throw Error("Normal character frames and Extension tabs do not align.")
         DataTransferButton.GetPos(&exportX, &exportY, &exportW)
         WipeCharacterButton.GetPos(&resetX, &resetY, &resetW)
         page.BookCloseButton.GetPos(&closeX, &closeY, &closeW)
@@ -4419,6 +4506,7 @@ CheckInterfaceTextAccessibility()
     try FileAppend("CHECK: CheckSharedBookExpansion (DPI=" A_ScreenDPI ")" Chr(10), "*")
     CheckSharedBookExpansion()
     try FileAppend("CHECK: CheckTenCharacterBookExpansion (DPI=" A_ScreenDPI ")" Chr(10), "*")
+    CheckCharacterCardFrameSurface()
     CheckCharacterCardPortraitSurface()
     CheckTenCharacterBookExpansion()
     try FileAppend("CHECK: CheckAccessibleBookNameWrapping (DPI=" A_ScreenDPI ")" Chr(10), "*")

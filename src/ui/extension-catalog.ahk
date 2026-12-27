@@ -521,7 +521,7 @@ PositionOfficialCatalogTabs(page, copyY, copyHeight)
 {
     if !page.HasOwnProp("ExtensionTabs")
         return 0
-    y := copyY + Ceil(copyHeight / GetCharacterBookScale()) + 10
+    y := Max(copyY + Ceil(copyHeight / GetCharacterBookScale()) + 10, CharacterBookAlignedActionY(page))
     first := BookActionMetrics(page.ExtensionTabs[1], "Installed Extensions", 175, 29)
     second := BookActionMetrics(page.ExtensionTabs[2], "Browse Extensions", 175, 29)
     if first.Width + second.Width + 5 <= 355

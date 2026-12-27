@@ -28,6 +28,8 @@ BuildMacroBookPanel()
         ["Name", "Status", "Type"])
     MacroList.OnEvent("ItemSelect", RefreshMacroButtons)
     MacroBookControls.Push(heading, explanation, MacroEmptyNotice, MacroList)
+    CharacterPage.BookExtensionHeading := heading
+    CharacterPage.BookExtensionDescription := explanation
     Loop 4
     {
         position := A_Index

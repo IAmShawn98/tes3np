@@ -222,6 +222,30 @@ CharacterBookDescriptionY()
     return BookHeadingCopyY(CharacterPage.BookCharacterHeading, 70, 380, 30, 80)
 }
 
+; Align the two content lanes using their actual measured paragraphs.
+; A longer accessible-text paragraph can move both lanes down, never overlap.
+; Empty character state keeps its approved independent empty layout.
+CharacterBookAlignedActionY(page)
+{
+    scale := GetCharacterBookScale()
+    top := 0
+    if page.HasOwnProp("BookCharacterDescription")
+    {
+        copy := page.BookCharacterDescription
+        copyY := CharacterBookDescriptionY()
+        h := Max(BookS(48), MeasureAccessibleWrappedText(copy, copy.Text, BookS(386)) + BookS(4))
+        top := copyY + Ceil(h / scale) + 10
+    }
+    if page.HasOwnProp("BookExtensionHeading") && page.HasOwnProp("BookExtensionDescription")
+    {
+        copy := page.BookExtensionDescription
+        copyY := BookHeadingCopyY(page.BookExtensionHeading, 525, 355, 30, 80)
+        h := Max(BookS(48), MeasureAccessibleWrappedText(copy, copy.Text, BookS(351)) + BookS(4))
+        top := Max(top, copyY + Ceil(h / scale) + 10)
+    }
+    return top
+}
+
 ; The cached Book and its dimmer share a native owner chain. Retaining both
 ; HWNDs preserves the existing fast reopen and automatic owner restoration.
 CreateCharacterBookWindow(owner)
@@ -362,6 +386,7 @@ OpenCharacterPage(*)
     ; a full extra paragraph of empty control space above the first row.
     SetAccessibleTextFont(CharacterPage, "s11 Norm c241408", LauncherMorrowindFont)
     CharacterDescription := CharacterPage.Add("Text", "x70 y80 w390 h81 BackgroundTrans", "")
+    CharacterPage.BookCharacterDescription := CharacterDescription
     CharacterPage.BookEmptyNotice := CharacterPage.Add("Text", "x70 y164 w370 h28 BackgroundTrans Hidden",
         "No characters were found.")
     Loop 10
@@ -548,7 +573,7 @@ CreateCharacterBookRow(page, position)
     edit := AddStyledButton(page, 306, 175, 54, 26, "Edit", EditVisibleProfile.Bind(position))
     remove := AddStyledButton(page, 364, 175, 70, 26, "Remove", RemoveVisibleProfile.Bind(position))
     for control in [tick, name, play, edit, remove]
-        ButtonFaces[control.Hwnd].SolidBackground := 0xFF18120B
+        ButtonFaces[control.Hwnd].SolidBackground := 0xFF211A12
     for control in [frame, tick, portrait, name, play, edit, remove]
         control.Visible := false
     return {Frame: frame, Tick: tick, Portrait: portrait, Name: name, Play: play,
@@ -584,7 +609,7 @@ RenderCharacterCardPortrait(path, size)
             throw Error("Could not select the character portrait surface.")
         bounds := Buffer(16, 0)
         NumPut("Int", size, "Int", size, bounds, 8)
-        brush := DllCall("gdi32\CreateSolidBrush", "UInt", 0x0B1218, "Ptr")
+        brush := DllCall("gdi32\CreateSolidBrush", "UInt", 0x121A21, "Ptr")
         if !brush || !DllCall("user32\FillRect", "Ptr", dc, "Ptr", bounds, "Ptr", brush, "Int")
             throw Error("Could not fill the character portrait backdrop.")
         if RegExMatch(path, "i)\.ico$")
@@ -605,8 +630,11 @@ RenderCharacterCardPortrait(path, size)
                 throw Error("Could not prepare the custom character portrait.")
             DllCall("gdiplus\GdipSetInterpolationMode", "Ptr", graphics, "Int", 7)
             DllCall("gdiplus\GdipSetPixelOffsetMode", "Ptr", graphics, "Int", 4)
+            ; The bundled icons have transparent margins. Inset custom art
+            ; by the equivalent 5% on each edge, keeping the same hit target.
+            inset := Max(1, Round(size * 0.05))
             if DllCall("gdiplus\GdipDrawImageRectI", "Ptr", graphics, "Ptr", image,
-                "Int", 0, "Int", 0, "Int", size, "Int", size)
+                "Int", inset, "Int", inset, "Int", size - 2 * inset, "Int", size - 2 * inset)
                 throw Error("Could not composite the custom character portrait.")
         }
         result := bitmap
@@ -675,7 +703,7 @@ RefreshCharacterCardFrames(rows, height)
     if CharacterPage.HasOwnProp("CharacterCardFrameKey") && CharacterPage.CharacterCardFrameKey = key
         return
     bitmap := RenderLauncherMapFrame(A_ScriptDir "\assets\controls\map-frame.png",
-        pixelW, pixelH, 0.38 * GetCharacterBookScale() * dpi, 13, 0xFF18120B)
+        pixelW, pixelH, 0.38 * GetCharacterBookScale() * dpi, 13, 0xFF211A12, true)
     try
     {
         for row in rows
@@ -704,9 +732,9 @@ ReflowAccessiblePopulatedCharacters()
     }
     scale := GetCharacterBookScale()
     copyY := CharacterBookDescriptionY()
-    paragraphHeight := Max(BookS(81), MeasureAccessibleWrappedText(CharacterDescription,
-        CharacterDescription.Text, Max(1, BookS(390) - BookS(4))) + BookS(4))
-    firstY := Max(164, Ceil((BookS(copyY) + paragraphHeight + BookS(3)) / scale))
+    paragraphHeight := Max(BookS(48), MeasureAccessibleWrappedText(CharacterDescription,
+        CharacterDescription.Text, BookS(386)) + BookS(4))
+    firstY := Max(copyY + Ceil(paragraphHeight / scale) + 10, CharacterBookAlignedActionY(CharacterPage))
     layout := PlanCharacterCardGeometry(CharacterRows[1])
     pitch := layout.Height + 4
     noticeVisible := Profiles.Length >= MaxCharacters

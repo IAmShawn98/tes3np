@@ -175,7 +175,35 @@ MapFrameNoise(&seed, limit)
     return Mod(seed >> 16, Max(1, limit))
 }
 
-RenderLauncherMapFrame(texturePath, width, height, scale, headerBottom, bodyColor := 0xFF132725)
+; At small sizes the full map's random grain and subpixel pen widths
+; obscure the gold bands. Retain its original tiled texture, but finish
+; compact frames with complete, integer-device-pixel edge bands.
+PaintCompactMapFrameTrim(graphics, width, height, scale, bodyColor, brushes)
+{
+    MapFrameCheck(DllCall("gdiplus\GdipResetWorldTransform", "Ptr", graphics))
+    rim := Max(3, Round(13 * scale))
+    ; Keep a sliver of the original texture between the continuous rails.
+    outer := MapFrameBrush(0xFF76572E, brushes)
+    highlight := MapFrameBrush(0xFFD6B675, brushes)
+    shade := MapFrameBrush(0xFF4D351C, brushes)
+    inner := MapFrameBrush(0xFFB48F51, brushes)
+    body := MapFrameBrush(bodyColor, brushes)
+    for layer in [{Inset: 0, Brush: outer}, {Inset: 1, Brush: highlight},
+        {Inset: rim - 2, Brush: shade}, {Inset: rim - 1, Brush: inner}]
+    {
+        ; With a three-pixel rim the highlight and shade would coincide.
+        if rim = 3 && layer.Brush = shade
+            continue
+        i := layer.Inset
+        MapFrameFill(graphics, layer.Brush, i, i, width - 2 * i, 1)
+        MapFrameFill(graphics, layer.Brush, i, height - 1 - i, width - 2 * i, 1)
+        MapFrameFill(graphics, layer.Brush, i, i, 1, height - 2 * i)
+        MapFrameFill(graphics, layer.Brush, width - 1 - i, i, 1, height - 2 * i)
+    }
+    MapFrameFill(graphics, body, rim, rim, width - 2 * rim, height - 2 * rim)
+}
+
+RenderLauncherMapFrame(texturePath, width, height, scale, headerBottom, bodyColor := 0xFF132725, compactTrim := false)
 {
     InitButtonPainter()
     bitmap := 0, graphics := 0, texture := 0, vertical := 0, handle := 0
@@ -205,46 +233,51 @@ RenderLauncherMapFrame(texturePath, width, height, scale, headerBottom, bodyColo
         MapFrameFill(graphics, verticalBrush, 0, 0, 13, h)
         MapFrameFill(graphics, verticalBrush, w - 13, 0, 13, h)
 
-        headerBase := MapFrameBrush(0xFF8F6D3C, brushes)
-        darkMottle := MapFrameBrush(0xFF70532D, brushes)
-        lightMottle := MapFrameBrush(0xFFB8975C, brushes)
-        midMottle := MapFrameBrush(0xFFA58148, brushes)
-        MapFrameFill(graphics, headerBase, 13, 13, w - 26, headerBottom - 12)
-        seed := 4108
-        Loop w * 10
+        if compactTrim
+            PaintCompactMapFrameTrim(graphics, width, height, scale, bodyColor, brushes)
+        else
         {
-            n := A_Index - 1
-            x := 13 + MapFrameNoise(&seed, w - 26)
-            y := 13 + MapFrameNoise(&seed, headerBottom - 12)
-            fw := 1 + MapFrameNoise(&seed, 3), fh := 1 + MapFrameNoise(&seed, 2)
-            MapFrameFill(graphics, Mod(n, 5) = 0 ? lightMottle : (Mod(n, 3) = 0 ? midMottle : darkMottle),
-                x, y, fw, fh)
-        }
-        headerGold := MapFramePen(0xFFCFA962, 1, pens)
-        headerShade := MapFramePen(0xFF382714, 1, pens)
-        MapFrameLine(graphics, headerGold, 13, 14, w - 14, 14)
-        MapFrameLine(graphics, headerShade, 13, headerBottom - 3, w - 14, headerBottom - 3)
+            headerBase := MapFrameBrush(0xFF8F6D3C, brushes)
+            darkMottle := MapFrameBrush(0xFF70532D, brushes)
+            lightMottle := MapFrameBrush(0xFFB8975C, brushes)
+            midMottle := MapFrameBrush(0xFFA58148, brushes)
+            MapFrameFill(graphics, headerBase, 13, 13, w - 26, headerBottom - 12)
+            seed := 4108
+            Loop w * 10
+            {
+                n := A_Index - 1
+                x := 13 + MapFrameNoise(&seed, w - 26)
+                y := 13 + MapFrameNoise(&seed, headerBottom - 12)
+                fw := 1 + MapFrameNoise(&seed, 3), fh := 1 + MapFrameNoise(&seed, 2)
+                MapFrameFill(graphics, Mod(n, 5) = 0 ? lightMottle : (Mod(n, 3) = 0 ? midMottle : darkMottle),
+                    x, y, fw, fh)
+            }
+            headerGold := MapFramePen(0xFFCFA962, 1, pens)
+            headerShade := MapFramePen(0xFF382714, 1, pens)
+            MapFrameLine(graphics, headerGold, 13, 14, w - 14, 14)
+            MapFrameLine(graphics, headerShade, 13, headerBottom - 3, w - 14, headerBottom - 3)
 
-        bright := MapFrameBrush(0xFFD3B16E, brushes)
-        dark := MapFrameBrush(0xFF392715, brushes)
-        seed := 4108
-        Loop w * 9
-        {
-            n := A_Index - 1
-            x := MapFrameNoise(&seed, w), y := MapFrameNoise(&seed, h)
-            if y < headerBottom + 2
-                continue
-            MapFrameFill(graphics, Mod(n, 3) = 0 ? bright : dark, x, y, 1 + MapFrameNoise(&seed, 3), 1)
+            bright := MapFrameBrush(0xFFD3B16E, brushes)
+            dark := MapFrameBrush(0xFF392715, brushes)
+            seed := 4108
+            Loop w * 9
+            {
+                n := A_Index - 1
+                x := MapFrameNoise(&seed, w), y := MapFrameNoise(&seed, h)
+                if y < headerBottom + 2
+                    continue
+                MapFrameFill(graphics, Mod(n, 3) = 0 ? bright : dark, x, y, 1 + MapFrameNoise(&seed, 3), 1)
+            }
+            goldPen := MapFramePen(0xFFE0BE77, 2, pens)
+            darkPen := MapFramePen(0xFF2D1D0E, 3, pens)
+            MapFrameCheck(DllCall("gdiplus\GdipDrawRectangleI", "Ptr", graphics, "Ptr", goldPen,
+                "Int", 2, "Int", 2, "Int", w - 5, "Int", h - 5))
+            MapFrameCheck(DllCall("gdiplus\GdipDrawRectangleI", "Ptr", graphics, "Ptr", darkPen,
+                "Int", 8, "Int", 8, "Int", w - 17, "Int", h - 17))
+            body := MapFrameBrush(bodyColor, brushes)
+            MapFrameFill(graphics, body, 13, headerBottom + 1, w - 26, h - headerBottom - 14)
+            MapFrameLine(graphics, goldPen, 12, headerBottom, w - 13, headerBottom)
         }
-        goldPen := MapFramePen(0xFFE0BE77, 2, pens)
-        darkPen := MapFramePen(0xFF2D1D0E, 3, pens)
-        MapFrameCheck(DllCall("gdiplus\GdipDrawRectangleI", "Ptr", graphics, "Ptr", goldPen,
-            "Int", 2, "Int", 2, "Int", w - 5, "Int", h - 5))
-        MapFrameCheck(DllCall("gdiplus\GdipDrawRectangleI", "Ptr", graphics, "Ptr", darkPen,
-            "Int", 8, "Int", 8, "Int", w - 17, "Int", h - 17))
-        body := MapFrameBrush(bodyColor, brushes)
-        MapFrameFill(graphics, body, 13, headerBottom + 1, w - 26, h - headerBottom - 14)
-        MapFrameLine(graphics, goldPen, 12, headerBottom, w - 13, headerBottom)
 
         MapFrameCheck(DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics))
         graphics := 0
