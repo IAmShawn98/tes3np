@@ -31,6 +31,21 @@ def require(condition, message):
         raise AssertionError(message)
 
 
+# Owner-confirmed Altmer/Bosmer artwork identities. Both the editable master
+# and the runtime ICO must stay under the correct race name; a deliberate
+# artwork replacement must update these reviewed identities.
+portrait_artwork = {
+    "high-elf.ico": "bb27b0a7bd03347d4cc244da349a0b2c4250ab4fe9bec4a028aa22ccca8a1c10",
+    "high-elf.png": "96244fa7fa966481846c47737f3ab6c680317077fd13d41d1355e17412e60982",
+    "wood-elf.ico": "d0ae266721d39427bda52faab5a341812a8015c14e37a0c578f3280790d9f27a",
+    "wood-elf.png": "ac8904162cba7c410a1fc77326ccbcc315102140a5c55b8dc844c0cc585b806f",
+}
+for name, expected in portrait_artwork.items():
+    asset = GENERATOR.parent.parent / "assets/icons/species" / name
+    require(asset.is_file() and hashlib.sha256(asset.read_bytes()).hexdigest() == expected,
+            f"reviewed elf portrait artwork mismatch: {name}")
+
+
 def generate(root, success=True):
     process = subprocess.run([sys.executable, str(GENERATOR), str(root)],
                              capture_output=True, text=True, check=False)
@@ -104,4 +119,4 @@ with tempfile.TemporaryDirectory(prefix="tes3np-resource-generator-") as temp:
     verify(root, (REQUIRED | SPECIES) - {"assets/icons/species/nord.ico"}, generate(root))
     worker.unlink()
     generate(root, success=False)
-print("PASS | Bundled resource manifest, exact allowlist, deterministic generation, byte mutation and missing inputs")
+print("PASS | Bundled resource manifest, exact allowlist, deterministic generation, byte mutation, missing inputs and elf portrait artwork")
