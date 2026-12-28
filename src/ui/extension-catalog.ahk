@@ -407,7 +407,7 @@ BuildOfficialCatalogControls(page)
     page.ExtensionBrowseActive := false
     page.ExtensionTabs := [
         AddStyledButton(page, 525, 144, 175, 29, "Installed Extensions", SwitchOfficialCatalogTab.Bind(false)),
-        AddStyledButton(page, 705, 144, 175, 29, "Browse Extensions", SwitchOfficialCatalogTab.Bind(true))]
+        AddStyledButton(page, 705, 144, 175, 29, "Extension Browser", SwitchOfficialCatalogTab.Bind(true))]
     page.InstalledExtensionSearch := BuildExtensionSearch(page, InstalledExtensionSearchChanged)
     search := BuildExtensionSearch(page, OfficialCatalogSearchChanged)
     controls := [search], rows := []
@@ -523,7 +523,7 @@ PositionOfficialCatalogTabs(page, copyY, copyHeight)
         return 0
     y := Max(copyY + Ceil(copyHeight / GetCharacterBookScale()) + 10, CharacterBookAlignedActionY(page))
     first := BookActionMetrics(page.ExtensionTabs[1], "Installed Extensions", 175, 29)
-    second := BookActionMetrics(page.ExtensionTabs[2], "Browse Extensions", 175, 29)
+    second := BookActionMetrics(page.ExtensionTabs[2], "Extension Browser", 175, 29)
     if first.Width + second.Width + 5 <= 355
     {
         height := Max(first.Height, second.Height)
