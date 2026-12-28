@@ -27,6 +27,8 @@ required = (
 )
 required += (
     "assets/carousel/clean.png",
+    "assets/christmas/background.png", "assets/christmas/jiub.png",
+    "assets/christmas/jiub-happy-hour.png",
 )
 resources = []
 for name in required:

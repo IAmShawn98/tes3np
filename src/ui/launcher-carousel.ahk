@@ -20,7 +20,9 @@ CreateLauncherCarousel(background, parchment)
         Frames: Map(), Snapshot: 0, Width: 0, Height: 0, Active: false, Failed: false,
         DustComposited: false, DustLayer: 0, DustWidth: 0, DustHeight: 0,
         TransparentRepair: false, Transparent: Map(), Attached: [],
-        Shade: 0, ShadeWidth: 0, ShadeHeight: 0, ShadeScale: 0, ShadeFailed: false}
+        Shade: 0, ShadeWidth: 0, ShadeHeight: 0, ShadeScale: 0, ShadeFailed: false,
+        EventKey: "", EventTarget: false, EventProgress: 0.0, EventFailed: false, EventTimerFast: false,
+        EventFrame: 0, EventWidth: 0, EventHeight: 0, EventFrameHappy: false}
 }
 
 StartLauncherCarousel(*)
@@ -67,7 +69,20 @@ TickLauncherCarousel(*)
     try
     {
         state.Elapsed += delta
-        refresh := false
+        eventChanged := AdvanceLauncherFullPageEvent(state, delta)
+        refresh := eventChanged
+        if eventChanged && state.EventProgress > 0
+        {
+            AttachLauncherCarouselPainter(state)
+            state.TransparentRepair := true
+        }
+        ; Return to the native default path only when both independent
+        ; artwork systems are idle. Restore original dust even if HH is live.
+        if eventChanged && !state.EventProgress && !state.Next && state.Current = 1
+        {
+            ResetLauncherCarousel(state, false, true)
+            return
+        }
         desired := SelectLauncherArtworkTrack()
         if state.Track = ""
         {
@@ -123,7 +138,7 @@ TickLauncherCarousel(*)
                     state.Frames.Delete(old)
                 }
                 SetTimer(TickLauncherCarousel, 250)
-                if state.Current = 1 && !HappyHourBannerVisible
+                if state.Current = 1 && !HappyHourBannerVisible && !state.EventProgress && !state.EventTarget
                 {
                     ResetLauncherCarousel(state, false)
                     return
@@ -131,7 +146,13 @@ TickLauncherCarousel(*)
             }
             refresh := true
         }
-        if !state.Next && state.Current = 1 && !state.Active
+        ; Keep checking the local month even on the ordinary single slide.
+        ; A transition uses the existing compositor's bounded frame cadence.
+        eventFast := LauncherFullPageEventTransitioning(state)
+        if eventFast || state.EventTimerFast
+            SetTimer(TickLauncherCarousel, state.Next || eventFast ? 40 : 250)
+        state.EventTimerFast := eventFast
+        if !state.Next && state.Current = 1 && !state.Active && !state.EventProgress
             return
         rect := Buffer(16, 0)
         if !DllCall("GetClientRect", "Ptr", state.Background.Hwnd, "Ptr", rect)
@@ -139,11 +160,21 @@ TickLauncherCarousel(*)
         w := NumGet(rect, 8, "Int"), h := NumGet(rect, 12, "Int")
         if refresh || w != state.Width || h != state.Height || !state.Active
         {
+            eventFull := eventChanged || state.EventProgress > 0
             GetLauncherCarouselFrames(state, w, h)
             ComposeLauncherCarouselSnapshot(state)
+            ; A missing/invalid optional seasonal asset must not leave a
+            ; default-only snapshot intercepting the original native painter.
+            if state.EventFailed && !state.EventProgress && !state.Next && state.Current = 1
+            {
+                ResetLauncherCarousel(state, false, true)
+                return
+            }
             state.Active := true
+            if state.EventProgress > 0
+                state.TransparentRepair := true
             dustChanged := UpdateLauncherCarouselDustMode(state)
-            RepaintLauncherCarouselRegion(state, dustChanged)
+            RepaintLauncherCarouselRegion(state, dustChanged || eventFull)
         }
     }
     catch Error as err
@@ -293,6 +324,7 @@ ComposeLauncherCarouselSnapshot(state)
         CheckLauncherCarouselGdi(DllCall("gdiplus\GdipGetImageGraphicsContext", "Ptr", frame, "Ptr*", &graphics))
         CheckLauncherCarouselGdi(DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0xFF272722))
         DrawLauncherCarouselFrames(state, graphics, 0, 0, state.Width, state.Height)
+        PaintLauncherFullPageEvent(state, graphics)
         DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
         graphics := 0
         previous := state.Snapshot
@@ -413,11 +445,13 @@ PaintLauncherCarouselPicture(state, handle, target)
             if state.DustLayer
                 DrawLauncherCarouselSnapshot(state, graphics, handle, state.DustLayer)
         }
-        if role = "jiub"
+        if role = "jiub" && state.EventProgress < 1
         {
+            ; The seasonal frame already owns its matching Santa/HH face.
+            ; Fade the original HH face out/in without changing the banner.
             CheckLauncherCarouselGdi(DllCall("gdiplus\GdipLoadImageFromFile", "WStr", A_ScriptDir "\assets\happy-hour\jiub-happy-hour.png", "Ptr*", &faceImage))
-            CheckLauncherCarouselGdi(DllCall("gdiplus\GdipDrawImageRectI", "Ptr", graphics, "Ptr", faceImage,
-                "Int", 0, "Int", 0, "Int", w, "Int", h))
+            DrawLauncherFullPageImageAlpha(graphics, faceImage, 0, 0, w, h,
+                1 - LauncherFullPageEventOpacity(state.EventProgress))
         }
         if role = "drag"
             PaintLauncherStatusShade(graphics, handle, w, h)
@@ -544,7 +578,14 @@ RepaintLauncherCarouselRegion(state, full := false)
     ; Only a real dust-mode change needs the whole backing picture. Fades
     ; keep the proven v4 clipped region, not a full parent-window redraw.
     if full
+    {
         region := {L: bx, T: by, R: bx + w, B: by + h}
+        ; All launcher cache entries may sample the seasonal backdrop, even
+        ; hidden children which are not in the immediate repaint region.
+        for control in LauncherGui
+            if ButtonFaces.Has(control.Hwnd)
+                ReleaseLauncherFaceCache(control.Hwnd)
+    }
     ; Reset uses the original native painter, then refresh every visible child.
     if !state.Active
     {
@@ -742,7 +783,17 @@ SyncLauncherCarouselHappyHour(visible)
     Critical("On")
     try
     {
-        if UpdateLauncherCarouselDustMode(state)
+        ; Recompose Santa's face from the real banner state. Snow and scene
+        ; never depend on Happy Hour, and the original dust layer is reused.
+        eventActive := state.EventProgress > 0
+        if eventActive
+            ComposeLauncherCarouselSnapshot(state)
+        if eventActive && state.EventFailed && !state.EventProgress && !state.Next && state.Current = 1
+        {
+            ResetLauncherCarousel(state, false, true)
+            return
+        }
+        if UpdateLauncherCarouselDustMode(state) || eventActive
             RepaintLauncherCarouselRegion(state, true)
     }
     catch Error as err
@@ -831,8 +882,14 @@ ReleaseLauncherCarouselDustLayer(state)
     state.DustLayer := 0, state.DustWidth := 0, state.DustHeight := 0
 }
 
-ResetLauncherCarousel(state, resetElapsed := true)
+ResetLauncherCarousel(state, resetElapsed := true, full := false)
 {
+    full := full || state.EventProgress > 0
+    state.EventProgress := 0.0
+    state.EventKey := ""
+    state.EventTarget := false
+    state.EventTimerFast := false
+    ReleaseLauncherFullPageEventFrame(state)
     state.Active := false
     UpdateLauncherCarouselDustMode(state)
     state.TransparentRepair := false
@@ -845,7 +902,7 @@ ResetLauncherCarousel(state, resetElapsed := true)
     ReleaseLauncherCarouselShade(state)
     ReleaseLauncherCarouselFrames(state)
     SetTimer(TickLauncherCarousel, 250)
-    RepaintLauncherCarouselRegion(state)
+    RepaintLauncherCarouselRegion(state, full)
 }
 
 DisableLauncherCarousel(*)
@@ -881,5 +938,6 @@ DisposeLauncherCarousel(*)
         DllCall("gdiplus\GdipDisposeImage", "Ptr", state.Snapshot)
     ReleaseLauncherCarouselShade(state)
     ReleaseLauncherCarouselDustLayer(state)
+    ReleaseLauncherFullPageEventFrame(state)
     ReleaseLauncherCarouselFrames(state)
 }

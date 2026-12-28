@@ -9,6 +9,8 @@ import tempfile
 
 GENERATOR = Path(__file__).with_name("generate-bundled-resources.py")
 REQUIRED = {
+    "assets/christmas/background.png", "assets/christmas/jiub.png",
+    "assets/christmas/jiub-happy-hour.png",
     "assets/backgrounds/launcher.png", "assets/backgrounds/character-book.png",
     "assets/controls/button.png", "assets/controls/scroll-panel.png",
     "assets/controls/update-badge.png", "assets/controls/map-frame.png",

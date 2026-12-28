@@ -499,6 +499,7 @@ try {
     $launcherCheckNames = @{
         226 = 'Expansion recovery and session lease reset gate'
         236 = 'Tracked game process dispatch and client capacity'
+        239 = 'Full-page event date and fade state'
         240 = 'Official extension catalog and transaction'
         241 = 'Macro panel text validation'
         242 = 'Native macro panel protocol'
@@ -707,7 +708,7 @@ RunLauncherChecks(A_Args)
         throw "Bundled carousel backdrop differs from source."
     }
     # Verify the active default artwork and shared Book against source bytes.
-    foreach ($relative in @('assets\backgrounds\launcher.png', 'assets\backgrounds\character-book.png', 'assets\controls\map-frame.png')) {
+    foreach ($relative in @('assets\backgrounds\launcher.png', 'assets\backgrounds\character-book.png', 'assets\controls\map-frame.png', 'assets\christmas\background.png', 'assets\christmas\jiub.png', 'assets\christmas\jiub-happy-hour.png')) {
         $sourceArtwork = Join-Path $projectRoot $relative
         $extractedArtwork = Join-Path $resourceRoot $relative
         if (!(Test-Path -LiteralPath $extractedArtwork -PathType Leaf) -or

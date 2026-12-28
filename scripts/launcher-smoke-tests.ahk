@@ -54,6 +54,8 @@ RunLauncherChecks(args)
                 ExitApp(237)
             if !CheckResetRestartHandoffFixture()
                 ExitApp(238)
+            if !CheckLauncherFullPageEventState()
+                ExitApp(239)
             CheckCrashRecoveryProfiles()
         case "--check-expansion-ui":
             CheckExpansionProgressBindings()
@@ -80,6 +82,59 @@ ReleaseLauncherCheckFontOnExit(*)
     return 0
 }
 
+
+; Pure month/transition assertions do not change the Windows clock, read
+; user data or activate a fake Happy Hour.
+CheckLauncherFullPageEventState()
+{
+    for month in ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]
+        if SelectLauncherFullPageEvent(month) != (month = "12" ? "christmas" : "")
+            return false
+    if SelectLauncherArtworkTrack() != "default"
+        return false
+    p := StepLauncherFullPageEvent(0, true, 600)
+    if p != 0.5 || LauncherFullPageEventOpacity(p) != 0.5
+        return false
+    if StepLauncherFullPageEvent(p, true, 10000) != 1
+        || StepLauncherFullPageEvent(p, false, 10000) != 0
+        || StepLauncherFullPageEvent(p, false, 300) != 0.25
+        || StepLauncherFullPageEvent(p, true, -1) != p
+        return false
+    return LauncherFullPageEventOpacity(0) = 0 && LauncherFullPageEventOpacity(1) = 1
+}
+
+; Native GDI memory fixture: actual extracted artwork, both face variants,
+; scale changes, separate cache ownership and explicit cleanup. No visible
+; window, live event or production timer is created by this check.
+CheckLauncherFullPageEventArtwork()
+{
+    InitButtonPainter()
+    state := {EventKey: "christmas", EventFrame: 0, EventWidth: 0, EventHeight: 0,
+        EventFrameHappy: false, Width: 480, Height: 360}
+    try
+    {
+        EnsureLauncherFullPageEventFrame(state, false)
+        if !state.EventFrame || state.EventFrameHappy
+            throw Error("Seasonal normal face frame missing.")
+        first := state.EventFrame
+        EnsureLauncherFullPageEventFrame(state, false)
+        if first != state.EventFrame
+            throw Error("Seasonal stable frame was unnecessarily replaced.")
+        EnsureLauncherFullPageEventFrame(state, true)
+        if !state.EventFrame || !state.EventFrameHappy
+            throw Error("Seasonal Happy Hour face frame missing.")
+        state.Width := 600, state.Height := 450
+        EnsureLauncherFullPageEventFrame(state, true)
+        if state.EventWidth != 600 || state.EventHeight != 450
+            throw Error("Seasonal frame did not follow dimensions.")
+        EnsureLauncherFullPageEventFrame(state, false)
+        if state.EventFrameHappy
+            throw Error("Seasonal face did not restore.")
+    }
+    finally ReleaseLauncherFullPageEventFrame(state)
+    if state.EventFrame || state.EventWidth || state.EventHeight
+        throw Error("Seasonal frame was not released.")
+}
 
 CheckGameVideoModePlanning()
 {
@@ -2199,6 +2254,7 @@ CheckOwnedMenuScaling()
         RunMenuSmokeCase("Launcher button state rendering", () => CheckLauncherButtonStateRendering())
         RunMenuSmokeCase("Character Book face reuse", () => CheckCharacterBookFaceReuse())
         RunMenuSmokeCase("Information card fit", () => CheckPlayTogetherInfoCardFit())
+        RunMenuSmokeCase("Full-page event artwork", () => CheckLauncherFullPageEventArtwork())
         RunMenuSmokeCase("Accessibility and measured layout", () => CheckInterfaceTextAccessibility())
         RunMenuSmokeCase("Official extension catalog layout", () => CheckOfficialCatalogBookLayout())
         RunMenuSmokeCase("Parchment and feedback pixels", () => CheckLiveControlPresentation())
