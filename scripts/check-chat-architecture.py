@@ -2428,11 +2428,14 @@ expect(
     "Launcher Data diagnostics uses warning-first layout and compact measured rows",
     'layout := BuildV016LauncherDataRows(settings)' in settings_ui
     and 'V016S(110)' in section_between(settings_ui, '\nBuildV016LauncherDataRows(', '\nOpenAppDataSettingsV016(')
-    and 'data" Chr(0xA0) "loss.' in settings_ui
-    and 'data" Chr(0xA0) "loss.' in launcher_smoke_tests
+    and 'Your backup contains sensitive personal and character information.' in settings_ui
+    and 'Your backup contains sensitive personal and character information.' in launcher_smoke_tests
+    and 'PortableLauncherDataAction.Bind("export", settings)' in settings_ui
+    and 'PortableLauncherDataAction.Bind("import", settings)' in settings_ui
     and 'V016S(162) + copyHeight' in settings_ui
     and 'V016S(203) + copyHeight' in settings_ui
-    and 'V016S(411) + copyHeight' in settings_ui
+    and 'V016S(452) + copyHeight' in settings_ui
+    and 'V016S(502) + copyHeight' in settings_ui
     and 'Max(0, backY + backHeight - V016S(513))' in settings_ui
     and 'Diagnostics labels or reading order changed.' in launcher_smoke_tests
     and 'layout := BuildV016LauncherDataRows(panel)' in launcher_smoke_tests

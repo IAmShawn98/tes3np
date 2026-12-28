@@ -4,9 +4,8 @@ TransferLauncherData(*)
 {
     global Profiles, CharacterPage
     CharacterPage.Opt("+OwnDialogs")
-    if Profiles.Length
-        ExportLauncherData()
-    else
+    ; Character Book keeps only the legacy empty-list INI import.
+    if !Profiles.Length
         ImportLauncherData()
 }
 

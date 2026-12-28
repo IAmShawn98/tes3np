@@ -139,7 +139,8 @@ class InventoryCoverageTests(unittest.TestCase):
         refinements = (SOURCE.parents[1] / "src/ui/v016-refinements.ahk").read_text(encoding="utf-8-sig")
         self.assertIn('NormalCharacterAddWidth(Profiles.Length), 30)', refinements)
         self.assertIn(": actionY + addMetrics.Height + 5", refresh)
-        self.assertIn('DataTransferButton.Text := Profiles.Length ? "Export Character List" : "Import Data"', refresh)
+        self.assertIn('DataTransferButton.Text := "Import Data"', refresh)
+        self.assertIn('SetBookControlVisible(DataTransferButton, !Profiles.Length)', refresh)
         self.assertIn("MoveMeasuredBookAction(DataTransferButton, 70, transferY, 370, transferMetrics.Height)", refresh)
         self.assertNotIn("CharacterDescription.Text := StrReplace", refresh)
         # Cached books must remeasure only when the font choice changed.
@@ -273,7 +274,7 @@ class InventoryCoverageTests(unittest.TestCase):
             encoding="utf-8-sig")
         reset = source[source.index("WipeCharacterData(*)\n{"):]
         expected = (
-            "This action will remove all registered characters from the launcher and disable auto-login until you add at least one character to the list. Your actual in-game characters will NOT be deleted. You can back up your character list by selecting 'Export Character List' in Manage Characters and import it again at any time.`n`n"
+            "This action will remove all registered characters from the launcher and disable auto-login until you add at least one character to the list. Your actual in-game characters will NOT be deleted. You can back up your character list using 'Export Launcher Data' in Launcher Settings > Launcher Data and import it again at any time.`n`n"
             "Are you sure you want to reset your character list?"
         )
         confirmation = 'if MsgBox("' + expected + '", "Reset Character List", 0x124) != "Yes"'
@@ -366,9 +367,12 @@ class InventoryCoverageTests(unittest.TestCase):
         self.assertIn("SetV016SettingsScroll(settings)", settings)
         data = settings[settings.index("BuildV016LauncherDataRows(settings)\n{"):
                         settings.index("\nOpenAppDataSettingsV016(settings, *)")]
-        self.assertIn("ApplyV016MeasuredRows([[rows[1]], [rows[2]], [rows[3]],\n"
-                      "        [rows[4], rows[5]], [rows[6]], [rows[7]], [rows[8]], [rows[9], rows[10]], [rows[11]]])", data)
-        self.assertIn("rows[11].GetPos(, &backY, , &backHeight)", data)
+        self.assertIn("ApplyV016MeasuredRows([[rows[1]], [rows[2]], [rows[3]], [rows[4]],\n"
+                      "        [rows[5], rows[6]], [rows[7]], [rows[8]], [rows[9]], [rows[10], rows[11]], [rows[12]], [rows[13]]])", data)
+        self.assertIn("rows[13].GetPos(, &backY, , &backHeight)", data)
+        self.assertIn('PortableLauncherDataAction.Bind("export", settings)', data)
+        self.assertIn('PortableLauncherDataAction.Bind("import", settings)', data)
+        self.assertLess(data.index('"Go Back"'), data.index('"Report A Bug"'))
         self.assertIn("return {Rows: rows, Extra: Max(0, backY + backHeight - V016S(513))}", data)
         self.assertIn("layout := BuildV016LauncherDataRows(settings)", settings)
         self.assertIn("copyExtra := layout.Extra", settings)

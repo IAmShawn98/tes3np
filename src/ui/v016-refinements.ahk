@@ -787,31 +787,33 @@ BuildV016LauncherDataRows(settings)
         before[control.Hwnd] := true
     SetAccessibleTextFont(settings, "s" V016Font(17) " Norm c241408", LauncherMorrowindFont)
     settings.Add("Text", "x" V016S(32) " y" V016S(110) " w" V016S(448) " h" V016S(32) " Center BackgroundTrans", "Launcher Data")
-    ; Measure the complete warning rather than reserving a fixed paragraph box.
-    ; Keep the final phrase together with a nonbreaking space (U+00A0).
+    ; Measure the complete owner-approved warning, including its second paragraph.
     SetAccessibleTextFont(settings, "s" V016Font(12) " Norm c382314", LauncherMorrowindFont)
-    copyHeight := AddV016SettingsCopy(settings, 32, V016S(150), 448, 0,
-        "The launcher's AppData files contain all saved data for the entire program. This includes saved characters, game logs, and log files for error reporting. Please, before resetting or deleting files, ensure you have exported your character data or made a backup of AppData to avoid corruption and data" Chr(0xA0) "loss.")
+    description := "The launcher stores most of its important data, including your saved characters, personal settings, extension data, and game logs, within %AppData%\TES3NP. Before modifying or deleting these files, use 'Export Launcher Data' to create a backup and store it somewhere safe."
+        . Chr(10) Chr(10) "Your backup contains sensitive personal and character information. Do not share it or upload it anywhere that could compromise your data."
+    copyHeight := AddV016SettingsCopy(settings, 32, V016S(150), 448, 0, description)
     AddStyledButton(settings, V016S(32), V016S(162) + copyHeight, V016S(448), V016S(30), "Open Launcher AppData Folder", OpenLauncherDataFolder)
-    AddStyledButton(settings, V016S(32), V016S(203) + copyHeight, V016S(214), V016S(30), "Reset Launcher AppData", ShowResetAppDataActions)
-    settings.ReportPageButton := AddStyledButton(settings, V016S(266), V016S(203) + copyHeight, V016S(214), V016S(30),
-        "Report A Bug", OpenBugReportPage.Bind(settings))
+    AddStyledButton(settings, V016S(32), V016S(203) + copyHeight, V016S(448), V016S(30), "Reset Launcher AppData", ShowResetAppDataActions)
+    AddStyledButton(settings, V016S(32), V016S(244) + copyHeight, V016S(214), V016S(30), "Export Launcher Data", PortableLauncherDataAction.Bind("export", settings))
+    AddStyledButton(settings, V016S(266), V016S(244) + copyHeight, V016S(214), V016S(30), "Import Launcher Data", PortableLauncherDataAction.Bind("import", settings))
     SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherMorrowindFont)
-    settings.Add("Text", "x" V016S(32) " y" (V016S(245) + copyHeight) " w" V016S(448) " h" V016S(24) " BackgroundTrans", "Diagnostic Logs")
-    AddStyledButton(settings, V016S(32), V016S(279) + copyHeight, V016S(448), V016S(30), "Copy All Diagnostic Logs", CopySelectedDiagnosticLogs.Bind("All"))
-    AddStyledButton(settings, V016S(32), V016S(320) + copyHeight, V016S(448), V016S(30), "Copy Launcher Logs", CopySelectedDiagnosticLogs.Bind("Launcher"))
-    AddStyledButton(settings, V016S(32), V016S(361) + copyHeight, V016S(214), V016S(30), "Copy Expansion Pack Logs", CopySelectedDiagnosticLogs.Bind("Expansion"))
-    AddStyledButton(settings, V016S(266), V016S(361) + copyHeight, V016S(214), V016S(30), "Copy Rendering Logs", CopySelectedDiagnosticLogs.Bind("Rendering"))
-    AddStyledButton(settings, V016S(32), V016S(411) + copyHeight, V016S(448), V016S(30), "Go Back", CloseLauncherDataV016.Bind(settings))
+    settings.Add("Text", "x" V016S(32) " y" (V016S(286) + copyHeight) " w" V016S(448) " h" V016S(24) " BackgroundTrans", "Diagnostic Logs")
+    AddStyledButton(settings, V016S(32), V016S(320) + copyHeight, V016S(448), V016S(30), "Copy All Diagnostic Logs", CopySelectedDiagnosticLogs.Bind("All"))
+    AddStyledButton(settings, V016S(32), V016S(361) + copyHeight, V016S(448), V016S(30), "Copy Launcher Logs", CopySelectedDiagnosticLogs.Bind("Launcher"))
+    AddStyledButton(settings, V016S(32), V016S(402) + copyHeight, V016S(214), V016S(30), "Copy Expansion Pack Logs", CopySelectedDiagnosticLogs.Bind("Expansion"))
+    AddStyledButton(settings, V016S(266), V016S(402) + copyHeight, V016S(214), V016S(30), "Copy Rendering Logs", CopySelectedDiagnosticLogs.Bind("Rendering"))
+    AddStyledButton(settings, V016S(32), V016S(452) + copyHeight, V016S(448), V016S(30), "Go Back", CloseLauncherDataV016.Bind(settings))
+    settings.ReportPageButton := AddStyledButton(settings, V016S(32), V016S(502) + copyHeight, V016S(150), V016S(30),
+        "Report A Bug", OpenBugReportPage.Bind(settings))
     rows := []
     for control in settings
         if !before.Has(control.Hwnd)
             rows.Push(control)
-    ApplyV016MeasuredRows([[rows[1]], [rows[2]], [rows[3]],
-        [rows[4], rows[5]], [rows[6]], [rows[7]], [rows[8]], [rows[9], rows[10]], [rows[11]]])
+    ApplyV016MeasuredRows([[rows[1]], [rows[2]], [rows[3]], [rows[4]],
+        [rows[5], rows[6]], [rows[7]], [rows[8]], [rows[9]], [rows[10], rows[11]], [rows[12]], [rows[13]]])
     ; Grow only when the finished content exceeds the existing safe bottom.
     ; This avoids stretching the shared parchment for space already available.
-    rows[11].GetPos(, &backY, , &backHeight)
+    rows[13].GetPos(, &backY, , &backHeight)
     return {Rows: rows, Extra: Max(0, backY + backHeight - V016S(513))}
 }
 
@@ -1014,7 +1016,7 @@ ShowResetAppDataActions(*)
         return OpenLauncherDataFolder()
     if choice != "No" || !CanResetLauncherAppData()
         return
-    warning := "This will delete all information inside tes3np AppData, including your saved characters and launcher settings.`n`nYou should export your character data before doing this.`n`nTES3NP will restart automatically after a successful reset.`n`nAre you sure you want to continue?"
+    warning := "This will delete all information inside tes3np AppData, including your saved characters and launcher settings.`n`nYou should use Export Launcher Data before doing this.`n`nTES3NP will restart automatically after a successful reset.`n`nAre you sure you want to continue?"
     if MsgBox(warning, "tes3np — Reset AppData", "YesNo Icon!") != "Yes"
         return
     if MsgBox("This cannot be undone. Permanently reset tes3np AppData and restart now?", "tes3np — Final Confirmation", "YesNo Icon!") != "Yes"

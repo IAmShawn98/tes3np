@@ -66,7 +66,7 @@ GetBookFooterMetrics(page)
     {
         add := BookActionMetrics(AddCharacterButton, "Add character", 120, 30)
         wipe := BookActionMetrics(WipeCharacterButton, "Reset Character List", 370, 30)
-        transfer := BookActionMetrics(DataTransferButton, "Export Character List", 370, 30)
+        transfer := BookActionMetrics(DataTransferButton, "Import Data", 370, 30)
     }
     return {CloseWidth: close.Width, TransferHeight: transfer.Height,
         AddWidth: add.Width, AddHeight: add.Height, FooterHeight: Max(close.Height, wipe.Height),
@@ -413,7 +413,7 @@ OpenCharacterPage(*)
     SetAccessibleTextFont(CharacterPage, "s12 Norm c241408", LauncherMorrowindFont)
     WipeCharacterButton := AddStyledButton(CharacterPage, 70, 577, 370, 25, "Reset Character List", WipeCharacterData)
     CharacterPage.BookCloseButton := AddStyledButton(CharacterPage, 795, 575, 90, 30, "Close", CloseCharacterPage)
-    DataTransferButton := AddStyledButton(CharacterPage, 70, 540, 370, 30, "Export Character List", TransferLauncherData)
+    DataTransferButton := AddStyledButton(CharacterPage, 70, 540, 370, 30, "Import Data", TransferLauncherData)
     CharacterPage.OnEvent("Close", CloseCharacterPage)
     CharacterPage.OnEvent("Escape", CloseCharacterPage)
     SetInterfaceLoadingText("Loading character editor... ")
@@ -485,7 +485,7 @@ RefreshProfiles()
             NormalCharacterAddWidth(Profiles.Length), 30)
         importMetrics := BookActionMetrics(DataTransferButton, "Import Data", 370, 30)
         transferMetrics := Profiles.Length
-            ? BookActionMetrics(DataTransferButton, "Export Character List", 370, 30) : importMetrics
+            ? BookActionMetrics(DataTransferButton, "Import Data", 370, 30) : importMetrics
         copyY := CharacterBookDescriptionY()
         CharacterDescription.Move(BookS(70), BookS(copyY), BookS(390), BookS(81))
         emptyNotice := CharacterPage.BookEmptyNotice
@@ -530,15 +530,16 @@ RefreshProfiles()
         if ButtonFaces.Has(DataTransferButton.Hwnd)
         {
             transferFace := ButtonFaces[DataTransferButton.Hwnd]
-            try transferFace.Control.Visible := true
-            try transferFace.Label.Visible := true
+            try transferFace.Control.Visible := !Profiles.Length
+            try transferFace.Label.Visible := !Profiles.Length
         }
         ; EndInterfaceUpdate repaints the old and new button positions together.
         WipeCharacterButton.Visible := Profiles.Length > 0
         if Profiles.Length > 0
             MoveStyledButton(WipeCharacterButton, 70, 575, 370, 30)
         CharacterLimitNotice.Visible := Profiles.Length >= MaxCharacters
-        DataTransferButton.Text := Profiles.Length ? "Export Character List" : "Import Data"
+        DataTransferButton.Text := "Import Data"
+        SetBookControlVisible(DataTransferButton, !Profiles.Length)
         ; Changing the native control text does not update the separately painted
         ; Morrowind button face. Keep both layers synchronized after Import Data.
         if ButtonFaces.Has(DataTransferButton.Hwnd)
@@ -1749,16 +1750,27 @@ ConfirmOriginalCharacterSpecies(dialog, selected, outcome, *)
 
 ; Copy the accepted image only when Save/Add is confirmed. Original paths are
 ; not stored in settings; a private, generated filename survives app updates.
-InstallOriginalCharacterPortrait(source)
+InstallOriginalCharacterPortrait(source, destination := "")
 {
     ; Save every new OC portrait as a centered, high-quality 512x512 PNG.
     ; Cropping/resizing is silent; only unreadable files raise an error.
     if !IsValidOriginalCharacterImage(source)
         throw Error("The selected image is not readable or exceeds the image limits.")
     filename := NewLauncherFileId() ".png"
-    target := GetCustomPortraitPath(filename)
-    DirCreate(AppDataDirectory "\portraits")
+    if destination = ""
+    {
+        target := GetCustomPortraitPath(filename)
+        DirCreate(AppDataDirectory "\portraits")
+    }
+    else
+    {
+        if !ResourcePlainDirectory(destination)
+            throw Error("Invalid portrait staging directory.")
+        target := destination "\" filename
+    }
     temporary := target ".tmp"
+    if FileExist(target) || FileExist(temporary)
+        throw Error("Unexpected portrait collision.")
 
     image := 0, resized := 0, graphics := 0
     try
@@ -2035,7 +2047,7 @@ WipeCharacterData(*)
     if !Profiles.Length
         return
     CharacterPage.Opt("+OwnDialogs")
-    if MsgBox("This action will remove all registered characters from the launcher and disable auto-login until you add at least one character to the list. Your actual in-game characters will NOT be deleted. You can back up your character list by selecting 'Export Character List' in Manage Characters and import it again at any time.`n`nAre you sure you want to reset your character list?", "Reset Character List", 0x124) != "Yes"
+    if MsgBox("This action will remove all registered characters from the launcher and disable auto-login until you add at least one character to the list. Your actual in-game characters will NOT be deleted. You can back up your character list using 'Export Launcher Data' in Launcher Settings > Launcher Data and import it again at any time.`n`nAre you sure you want to reset your character list?", "Reset Character List", 0x124) != "Yes"
     {
         MsgBox("Character list reset cancelled. No changes were made.", "Character List Reset", "Iconi")
         return

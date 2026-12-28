@@ -7,6 +7,7 @@
 #Include src\data\settings-transaction.ahk
 #Include src\data\settings.ahk
 #Include src\data\backup.ahk
+#Include src\data\portable-backup.ahk
 #Include src\game\session.ahk
 #Include src\game\expansion-mismatch.ahk
 #Include src\ui\renderer.ahk

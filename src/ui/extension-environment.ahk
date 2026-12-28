@@ -720,7 +720,12 @@ PrepareExtensionData(item)
     data := ExtensionDataDirectory(item.Folder)
     transfer := ExtensionDataTransferSpec(item.Folder)
     if IsObject(transfer)
+    {
+        pending := PortablePendingExtensionSource(item, transfer)
+        if IsObject(pending) && !(item.HasOwnProp("PortableBackupDeclined") && item.PortableBackupDeclined = pending.PortableKey)
+            return PreparePendingPortableExtension(item, transfer)
         return DirExist(data) ? true : RequestExtensionDataTransfer(item, true)
+    }
     spec := ExtensionLegacyDataSpec(item.Folder)
     if !IsObject(spec) || DirExist(data)
         return true
@@ -847,7 +852,25 @@ ExtensionDataTransferSpec(folder)
     family := IniRead(manifest, "Data", "Family", "")
     list := IniRead(manifest, "Data", "Files", "")
     if family = "" && list = ""
-        return 0
+    {
+        ; Character Trainer catalog revision 1 predates explicit Data Family /
+        ; Files declarations. Source audited from the pinned official package.
+        ; Only the exact verified release or exact local entry is eligible.
+        ; Do not infer compatibility from a display name or arbitrary file.
+        entry := folder "\CharacterTrainer.ahk"
+        if !FileExist(entry) || InStr(FileExist(entry), "D") || InStr(FileExist(entry), "L")
+            || FileGetSize(entry) != 209004
+            || SHA256File(entry) != "798f8c3ab1d9cc93bfc0eb8cfe292fb1b0445c8b6bb64c2a2a884795002f4c4b"
+            || SHA256File(manifest) != "04713355eb17ad297edbf4bd9769f3343ddc623a532945c7886e1190e44d24e8"
+            return 0
+        official := ReadOfficialPackageIdentity(folder)
+        if IsObject(official) && (official.Id != "character-trainer" || official.Revision != 1
+            || official.Sha256 != "d7b1f014804db7d21872c0c79dba2e36c29dc38c493e40dfb6f31d9a97e3bddf"
+            || !OfficialPackageMatches(folder, official))
+            return 0
+        family := "character-trainer-v1"
+        list := "settings.ini|trainers-v1.txt"
+    }
     if !RegExMatch(family, "\A[a-z][a-z0-9-]{0,47}\z") || list = ""
         throw Error("Invalid compatible data declaration.")
     names := [], allowed := Map(), hashes := Map()
@@ -948,6 +971,9 @@ ExtensionTransferSources(item, spec)
 {
     global MacroItems
     sources := []
+    pending := PortablePendingExtensionSource(item, spec)
+    if IsObject(pending)
+        sources.Push(pending)
     if IsObject(spec.Legacy) && IsPlainLauncherFolder(spec.Legacy.Root)
     {
         try
@@ -1304,6 +1330,8 @@ RequestExtensionDataTransfer(item, firstRun := false)
             if !IsObject(selected)
                 throw Error("Selected data changed before copying.")
             backup := CopyCompatibleExtensionData(item.Folder, selected.Root, selected.Names, selected.Hashes)
+            if selected.HasOwnProp("PortableKey")
+                ArchiveAppliedPortableExtension(selected)
         }
         finally Critical(previous)
         if !firstRun

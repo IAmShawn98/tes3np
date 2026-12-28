@@ -34,6 +34,8 @@ RunLauncherChecks(args)
         case "--check":
             if !CheckBackupExecutablePaths()
                 ExitApp(225)
+            if !CheckPortableLauncherSnapshot()
+                ExitApp(240)
             if !CheckExpansionRecoveryLaunchGate()
                 ExitApp(226)
             if !CheckFirstRunOpenMWConfiguration()
@@ -600,6 +602,67 @@ CheckExpansionRecoveryLaunchGate()
         ExpansionAutoDownloadActive := saved[5], ExpansionAutoInstallLocked := saved[6], ExpansionAutoImportStarting := saved[7]
         if lease
             DllCall("CloseHandle", "Ptr", lease)
+    }
+}
+
+
+; Synthetic snapshot verifies only portable data enters staging. All paths
+; redirect to a disposable root; never read or change actual player settings.
+CheckPortableLauncherSnapshot()
+{
+    global AppDataDirectory, DataFile, MacroRoot
+    oldRoot := AppDataDirectory, oldData := DataFile, oldMacros := MacroRoot
+    root := A_Temp "\tes3np-portable-fixture-" NewLauncherFileId()
+    try
+    {
+        ResourceEnsureDirectory(root, true)
+        AppDataDirectory := root, DataFile := root "\settings.ini", MacroRoot := root "\macros"
+        PortableBackupIni(DataFile)
+        IniWrite("1", DataFile, "Profiles", "Count")
+        IniWrite("1", DataFile, "Profiles", "Selected")
+        IniWrite("Fixture Character", DataFile, "Character1", "Name")
+        IniWrite("Dunmer", DataFile, "Ignored", "Unrelated")
+        IniWrite("Dark Elf", DataFile, "Character1", "Species")
+        secret := "synthetic secret " Chr(0x2603)
+        encrypted := ProtectPassword(secret)
+        IniWrite(encrypted, DataFile, "Character1", "Password")
+        IniWrite("Large", DataFile, "Accessibility", "TextSize")
+        FileAppend("Always Hidden", root "\chat-display-mode.txt", "UTF-8-RAW")
+        FileAppend("private fixture log", root "\launcher.log", "UTF-8-RAW")
+        stage := CreatePortableBackupStage()
+        result := CapturePortableLauncherSnapshot(stage)
+        data := stage "\payload\settings.ini"
+        if result.Count != 0 || result.Unsupported != 0
+            || IniRead(data, "Profiles", "Count", "") != "1"
+            || IniRead(data, "Character1", "Name", "") != "Fixture Character"
+            || IniRead(data, "Character1", "Password", "") != encrypted
+            || IniRead(data, "Accessibility", "TextSize", "") != "Large"
+            || IniRead(data, "Ignored", "Unrelated", "missing") != "missing"
+            || FileExist(stage "\payload\launcher.log")
+            || FileRead(stage "\payload\preferences\chat-display-mode.txt") != "Always Hidden"
+            throw Error("Portable launcher snapshot contract failed.")
+        ; Synthetic source is already local DPAPI, like the archive helper's
+        ; post-decryption staging output on this Windows account.
+        before := LauncherSettingsIdentity(DataFile)
+        restored := NormalizePortableLauncherRestore(stage)
+        proposed := stage "\normalized\settings.ini"
+        if restored.Count != 1 || restored.Expected != before
+            || IniRead(proposed, "Character1", "Name", "") != "Fixture Character"
+            || ProtectPassword(IniRead(proposed, "Character1", "Password", ""), false) != secret
+            || IniRead(proposed, "Ignored", "Unrelated", "") != "Dunmer"
+            || LauncherSettingsIdentity(DataFile) != before
+            || !FileExist(stage "\normalized\portable-local-intent.ini")
+            || FileRead(stage "\normalized\chat-display-mode.txt") != "Always Hidden"
+            throw Error("Portable restore semantic normalization failed.")
+        return true
+    }
+    catch
+        return false
+    finally
+    {
+        AppDataDirectory := oldRoot, DataFile := oldData, MacroRoot := oldMacros
+        if DirExist(root)
+            try DeleteLauncherStagingTree(root)
     }
 }
 
@@ -2796,18 +2859,21 @@ CheckV016DiagnosticsSpacing()
                 {
                     layout := BuildV016LauncherDataRows(panel)
                     rows := layout.Rows
-                    if rows.Length != 11
+                    if rows.Length != 13
                         throw Error("Diagnostics layout lost a control.")
-                    if rows[1].Text != "Launcher Data" || rows[6].Text != "Diagnostic Logs"
+                    if rows[1].Text != "Launcher Data" || rows[7].Text != "Diagnostic Logs"
                         || rows[3].Text != "Open Launcher AppData Folder"
-                        || rows[4].Text != "Reset Launcher AppData" || rows[5].Text != "Report A Bug"
-                        || rows[7].Text != "Copy All Diagnostic Logs" || rows[8].Text != "Copy Launcher Logs"
-                        || rows[9].Text != "Copy Expansion Pack Logs" || rows[10].Text != "Copy Rendering Logs"
-                        || rows[2].Text != ("The launcher's AppData files contain all saved data for the entire program. This includes saved characters, game logs, and log files for error reporting. Please, before resetting or deleting files, ensure you have exported your character data or made a backup of AppData to avoid corruption and data" Chr(0xA0) "loss.")
+                        || rows[4].Text != "Reset Launcher AppData" || rows[5].Text != "Export Launcher Data"
+                        || rows[6].Text != "Import Launcher Data" || rows[13].Text != "Report A Bug"
+                        || rows[8].Text != "Copy All Diagnostic Logs" || rows[9].Text != "Copy Launcher Logs"
+                        || rows[10].Text != "Copy Expansion Pack Logs" || rows[11].Text != "Copy Rendering Logs"
+                        || rows[12].Text != "Go Back"
+                        || rows[2].Text != ("The launcher stores most of its important data, including your saved characters, personal settings, extension data, and game logs, within %AppData%\TES3NP. Before modifying or deleting these files, use 'Export Launcher Data' to create a backup and store it somewhere safe."
+                            . Chr(10) Chr(10) "Your backup contains sensitive personal and character information. Do not share it or upload it anywhere that could compromise your data.")
                         throw Error("Diagnostics labels or reading order changed.")
                     previousBottom := 0
-                    for group in [[rows[1]], [rows[2]], [rows[3]], [rows[4], rows[5]],
-                        [rows[6]], [rows[7]], [rows[8]], [rows[9], rows[10]], [rows[11]]]
+                    for group in [[rows[1]], [rows[2]], [rows[3]], [rows[4]], [rows[5], rows[6]],
+                        [rows[7]], [rows[8]], [rows[9]], [rows[10], rows[11]], [rows[12]], [rows[13]]]
                     {
                         rowBottom := 0, previousRight := 0, top := -1
                         for control in group
@@ -2827,16 +2893,16 @@ CheckV016DiagnosticsSpacing()
                         previousBottom := rowBottom
                     }
                     rows[1].GetPos(, &titleY)
-                    rows[11].GetPos(, &backY)
+                    rows[12].GetPos(, &backY)
                     rows[2].GetPos(, &copyY, , &copyH)
                     rows[3].GetPos(, &openY)
                     rows[4].GetPos(, &resetY)
-                    rows[6].GetPos(, &logsY)
+                    rows[7].GetPos(, &logsY)
                     if titleY != V016S(110) || layout.Extra != Max(0, previousBottom - V016S(513))
                         throw Error("Diagnostics parchment growth must follow actual content bounds.")
                     if mode = "Normal" && (copyY != V016S(150)
                         || openY != V016S(162) + copyH || resetY != V016S(203) + copyH
-                        || logsY != V016S(245) + copyH || backY != V016S(411) + copyH)
+                        || logsY != V016S(286) + copyH || backY != V016S(452) + copyH)
                         throw Error("Diagnostics log and Go Back spacing must follow the measured warning.")
                 }
                 finally

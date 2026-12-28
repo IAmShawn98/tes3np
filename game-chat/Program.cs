@@ -3,6 +3,23 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--check-launcher-backup")
+        {
+            Environment.ExitCode = LauncherBackupArchive.Check() && LauncherBackupHost.CheckCredentials() &&
+                LauncherBackupRestoreTransaction.Check() ? 0 : 1;
+            return;
+        }
+        if (args.Length > 0 && args[0] == "--launcher-backup-recover")
+        {
+            Environment.ExitCode = LauncherBackupHost.Recover(args);
+            return;
+        }
+        if (args.Length > 0 && args[0] == "--launcher-backup")
+        {
+            ApplicationConfiguration.Initialize();
+            Environment.ExitCode = LauncherBackupHost.Run(args);
+            return;
+        }
         if (args.Length > 0 && args[0] == "--server-map")
         {
             Environment.ExitCode = ServerMapHost.Run(args);

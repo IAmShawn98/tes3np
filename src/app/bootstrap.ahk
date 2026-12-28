@@ -6,6 +6,11 @@ StartLauncher()
 {
     global HoverTimer, LauncherGui
 
+    if !RecoverPortableLauncherRestores()
+    {
+        MsgBox("Launcher data restore recovery could not complete safely. Close other launcher instances and extensions, then reopen TES3NP. Recovery files have been retained.", "Launcher Data", "Icon!")
+        ExitApp()
+    }
     LogLauncherEvent("Launcher startup beginning.")
     RequireLauncherAssets()
     ConfigureLauncherTrayMenu()
