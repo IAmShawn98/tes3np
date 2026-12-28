@@ -724,7 +724,7 @@ PaintLauncherCarouselInfoShade(graphics, width, height, scale)
             CheckLauncherCarouselGdi(DllCall("gdiplus\GdipGraphicsClear", "Ptr", layerGraphics, "UInt", 0))
             ; SourceCopy preserves the exact per-tile alpha on this empty layer.
             CheckLauncherCarouselGdi(DllCall("gdiplus\GdipSetCompositingMode", "Ptr", layerGraphics, "Int", 1))
-            PaintLauncherFeatheredShade(layerGraphics, width, height, scale, 0, 190, 28, 22, 38, true)
+            PaintLauncherTogetherInfoShade(layerGraphics, width, height, scale, true)
             DllCall("gdiplus\GdipDeleteGraphics", "Ptr", layerGraphics)
             layerGraphics := 0
             ReleaseLauncherCarouselShade(state)

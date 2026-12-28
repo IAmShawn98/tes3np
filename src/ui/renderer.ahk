@@ -2055,6 +2055,15 @@ GetInfoCardShadeHeight(face, dc, label, rect, height, scale)
     return Min(height, Max(1, NumGet(measured, 12, "Int") + Max(1, Round(scale))))
 }
 
+PaintLauncherTogetherInfoShade(graphics, width, height, scale, strict := false)
+{
+    ; The fitted height already ends at the last text line. The legacy
+    ; 38-unit bottom feather would fade across several lines of the copy.
+    ; Keep the same color, peak and side/top feather, but soften only the
+    ; final four logical pixels so the last line stays backed by shade.
+    PaintLauncherFeatheredShade(graphics, width, height, scale, 0, 190, 28, 22, 4, strict)
+}
+
 PaintInfoCard(handle, target, width, height)
 {
     global ButtonFaces, ButtonPaint
@@ -2078,7 +2087,12 @@ PaintInfoCard(handle, target, width, height)
     DllCall("gdiplus\GdipCreateFromHDC", "Ptr", dc, "Ptr*", &graphics)
     DllCall("gdiplus\GdipSetInterpolationMode", "Ptr", graphics, "Int", 7)
     PaintLauncherBackgroundSlice(graphics, face.X, face.Y, scale, handle)
-    if face.Heading != "Together" || !PaintLauncherCarouselInfoShade(graphics, width, shadeHeight, scale)
+    if face.Heading = "Together"
+    {
+        if !PaintLauncherCarouselInfoShade(graphics, width, shadeHeight, scale)
+            PaintLauncherTogetherInfoShade(graphics, width, shadeHeight, scale)
+    }
+    else
         PaintLauncherFeatheredShade(graphics, width, shadeHeight, scale)
     DllCall("gdiplus\GdipDrawImageRectI", "Ptr", graphics, "Ptr", ButtonPaint.Headings[face.Heading], "Int", Round(8 * scale), "Int", Round(3 * scale), "Int", Round(264 * scale), "Int", Round(85 * scale))
     DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)

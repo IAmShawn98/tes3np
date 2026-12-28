@@ -5472,6 +5472,38 @@ CheckPlayTogetherInfoCardFit()
     CheckLauncherInfoCardFit(false)
 }
 
+CheckTogetherShadeRaster(width, shadeHeight, scale)
+{
+    ; Render the shared cache/fallback shade into transparent pixels, then
+    ; verify visible coverage near the last line and no overshoot.
+    image := 0, graphics := 0, inner := 0, edge := 0, outside := 0
+    try
+    {
+        CheckLauncherCarouselGdi(DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", width, "Int", shadeHeight + 1,
+            "Int", 0, "Int", 0x26200A, "Ptr", 0, "Ptr*", &image))
+        CheckLauncherCarouselGdi(DllCall("gdiplus\GdipGetImageGraphicsContext", "Ptr", image, "Ptr*", &graphics))
+        CheckLauncherCarouselGdi(DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0))
+        CheckLauncherCarouselGdi(DllCall("gdiplus\GdipSetCompositingMode", "Ptr", graphics, "Int", 1))
+        PaintLauncherTogetherInfoShade(graphics, width, shadeHeight, scale, true)
+        DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
+        graphics := 0
+        x := Floor(width / 2)
+        y := Max(0, shadeHeight - Max(2, Round(8 * scale)))
+        CheckLauncherCarouselGdi(DllCall("gdiplus\GdipBitmapGetPixel", "Ptr", image, "Int", x, "Int", y, "UInt*", &inner))
+        CheckLauncherCarouselGdi(DllCall("gdiplus\GdipBitmapGetPixel", "Ptr", image, "Int", x, "Int", shadeHeight - 1, "UInt*", &edge))
+        CheckLauncherCarouselGdi(DllCall("gdiplus\GdipBitmapGetPixel", "Ptr", image, "Int", x, "Int", shadeHeight, "UInt*", &outside))
+        if (inner >> 24) < 170 || (edge >> 24) >= (inner >> 24) || (outside >> 24)
+            throw Error("Play Together shade must retain near-end opacity, feather and stop at the measured boundary.")
+    }
+    finally
+    {
+        if graphics
+            DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
+        if image
+            DllCall("gdiplus\GdipDisposeImage", "Ptr", image)
+    }
+}
+
 CheckLauncherInfoCardFit(together)
 {
     global LauncherGui, LauncherScale, AccessibilityTextSize, ButtonFaces
@@ -5542,6 +5574,8 @@ CheckLauncherInfoCardFit(together)
                     expectedShade := together ? Min(h, Max(1, NumGet(measured, 12, "Int") + Max(1, Round(shadeScale)))) : h
                     if GetInfoCardShadeHeight(face, dc, card.Text, rect, h, shadeScale) != expectedShade
                         throw Error(face.Heading " shade exceeds fitted copy bounds at " percent "% / " mode ".")
+                    if together && mode = "Normal" && (percent = 30 || percent = 70 || percent = 100)
+                        CheckTogetherShadeRaster(w, expectedShade, shadeScale)
                 }
                 finally
                 {
