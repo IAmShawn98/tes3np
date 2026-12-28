@@ -2041,6 +2041,20 @@ GetInfoCardBodyRect(face, width, height)
     return rect
 }
 
+GetInfoCardShadeHeight(face, dc, label, rect, height, scale)
+{
+    ; The Together shade covers the actual wrapped copy, not unused card space.
+    ; Keep Quest's existing shade and preserve a full-card fallback on failure.
+    if face.Heading != "Together"
+        return height
+    measured := Buffer(16, 0)
+    Loop 4
+        NumPut("Int", NumGet(rect, (A_Index - 1) * 4, "Int"), measured, (A_Index - 1) * 4)
+    if !DllCall("DrawTextW", "Ptr", dc, "WStr", label, "Int", -1, "Ptr", measured, "UInt", 0xC10)
+        return height
+    return Min(height, Max(1, NumGet(measured, 12, "Int") + Max(1, Round(scale))))
+}
+
 PaintInfoCard(handle, target, width, height)
 {
     global ButtonFaces, ButtonPaint
@@ -2052,13 +2066,6 @@ PaintInfoCard(handle, target, width, height)
     ; Render from the card's original 96-DPI dimensions so the physical
     ; paint scale includes both Windows DPI and tes3np's launcher scale.
     scale := width / face.BaseWidth
-    DllCall("gdiplus\GdipCreateFromHDC", "Ptr", dc, "Ptr*", &graphics)
-    DllCall("gdiplus\GdipSetInterpolationMode", "Ptr", graphics, "Int", 7)
-    PaintLauncherBackgroundSlice(graphics, face.X, face.Y, scale, handle)
-    if face.Heading != "Together" || !PaintLauncherCarouselInfoShade(graphics, width, height, scale)
-        PaintLauncherFeatheredShade(graphics, width, height, scale)
-    DllCall("gdiplus\GdipDrawImageRectI", "Ptr", graphics, "Ptr", ButtonPaint.Headings[face.Heading], "Int", Round(8 * scale), "Int", Round(3 * scale), "Int", Round(264 * scale), "Int", Round(85 * scale))
-    DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
     font := DllCall("SendMessageW", "Ptr", handle, "UInt", 0x31, "Ptr", 0, "Ptr", 0, "Ptr")
     oldFont := DllCall("SelectObject", "Ptr", dc, "Ptr", font, "Ptr")
     DllCall("SetBkMode", "Ptr", dc, "Int", 1)
@@ -2067,6 +2074,14 @@ PaintInfoCard(handle, target, width, height)
     fittedFont := FitWrappedLabelFont(dc, font, label, rect)
     if fittedFont
         DllCall("SelectObject", "Ptr", dc, "Ptr", fittedFont, "Ptr")
+    shadeHeight := GetInfoCardShadeHeight(face, dc, label, rect, height, scale)
+    DllCall("gdiplus\GdipCreateFromHDC", "Ptr", dc, "Ptr*", &graphics)
+    DllCall("gdiplus\GdipSetInterpolationMode", "Ptr", graphics, "Int", 7)
+    PaintLauncherBackgroundSlice(graphics, face.X, face.Y, scale, handle)
+    if face.Heading != "Together" || !PaintLauncherCarouselInfoShade(graphics, width, shadeHeight, scale)
+        PaintLauncherFeatheredShade(graphics, width, shadeHeight, scale)
+    DllCall("gdiplus\GdipDrawImageRectI", "Ptr", graphics, "Ptr", ButtonPaint.Headings[face.Heading], "Int", Round(8 * scale), "Int", Round(3 * scale), "Int", Round(264 * scale), "Int", Round(85 * scale))
+    DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
     shadowRect := Buffer(16, 0)
     Loop 4
         NumPut("Int", NumGet(rect, (A_Index - 1) * 4, "Int") + Max(1, Round(scale)), shadowRect, (A_Index - 1) * 4)
@@ -2083,3 +2098,4 @@ PaintInfoCard(handle, target, width, height)
     DllCall("DeleteDC", "Ptr", dc)
     return true
 }
+

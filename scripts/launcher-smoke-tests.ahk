@@ -5538,6 +5538,10 @@ CheckLauncherInfoCardFit(together)
                     if NumGet(measured, 8, "Int") > NumGet(rect, 8, "Int")
                         || NumGet(measured, 12, "Int") > NumGet(rect, 12, "Int")
                         throw Error(face.Heading " copy clips at " percent "% / " mode ".")
+                    shadeScale := w / face.BaseWidth
+                    expectedShade := together ? Min(h, Max(1, NumGet(measured, 12, "Int") + Max(1, Round(shadeScale)))) : h
+                    if GetInfoCardShadeHeight(face, dc, card.Text, rect, h, shadeScale) != expectedShade
+                        throw Error(face.Heading " shade exceeds fitted copy bounds at " percent "% / " mode ".")
                 }
                 finally
                 {
@@ -12822,3 +12826,4 @@ CheckLauncherButtonStateRendering()
         LauncherGui := savedGui, LauncherScale := savedScale, EnhancedReadability := savedContrast
     }
 }
+
