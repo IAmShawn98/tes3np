@@ -44,7 +44,11 @@ foreach ($entry in $manifest.files) {
     }
     $expected[$relative] = $entry
 }
-if ($expected.Count -lt 23 -or $expected.Count -gt 33) { throw 'Unexpected bundled resource inventory count.' }
+# Three required PR02 resources extend the original 23 mandatory / 10 optional inventory.
+if ($expected.Count -lt 26 -or $expected.Count -gt 36) { throw 'Unexpected bundled resource inventory count.' }
+foreach ($seasonal in @('background.png','jiub.png','jiub-happy-hour.png')) {
+    if (!$expected.ContainsKey('assets\christmas\' + $seasonal)) { throw 'Missing required Christmas bundled artwork.' }
+}
 $expectedWorkers = @('import-macro.ps1','extension-catalog.ps1','toggle-expansion-pack.ps1',
     'import-expansion-pack.ps1','select-expansion-package.ps1','tes3np-updater.ps1','fetch-release-notes.ps1')
 foreach ($worker in $expectedWorkers) {
