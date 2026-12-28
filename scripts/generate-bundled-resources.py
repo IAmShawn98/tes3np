@@ -14,6 +14,7 @@ output = root / "src" / "app" / "bundled-resources.generated.ahk"
 # Keep editable PNG masters and checkout-only files out of the executable.
 required = (
     "assets/backgrounds/launcher.png", "assets/backgrounds/character-book.png",
+    "assets/backgrounds/character-book-editor.png",
     "assets/controls/button.png", "assets/controls/scroll-panel.png",
     "assets/controls/update-badge.png", "assets/controls/map-frame.png",
     "assets/controls/update-unread-circle.png",

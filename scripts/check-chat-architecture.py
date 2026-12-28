@@ -2432,7 +2432,7 @@ expect(
     and 'data" Chr(0xA0) "loss.' in launcher_smoke_tests
     and 'V016S(162) + copyHeight' in settings_ui
     and 'V016S(203) + copyHeight' in settings_ui
-    and 'V016S(370) + copyHeight' in settings_ui
+    and 'V016S(411) + copyHeight' in settings_ui
     and 'Max(0, backY + backHeight - V016S(513))' in settings_ui
     and 'Diagnostics labels or reading order changed.' in launcher_smoke_tests
     and 'layout := BuildV016LauncherDataRows(panel)' in launcher_smoke_tests
@@ -2443,7 +2443,7 @@ expect(
     characters_open.count('ApplyCharacterBookScale(bookScale)') == 2
     and characters_open.count('PositionOwnedMenuAtParent(CharacterPage, LauncherGui)') == 2
     and characters_open.count('CharacterPage.Show("Hide w" Round(960 * bookScale)') == 2
-    and 'CharacterPage.BookBackground.Value := A_ScriptDir' in characters_ui
+    and 'CharacterPage.BookBackground.Value := BookArtworkPath(CharacterPage)' in characters_ui
     and 'MoveStyledButton(control, x, y, width, height)' in characters_ui
     and 'x := BookS(x), y := BookS(y)' in characters_ui
     and 'CharacterDescription.Move(BookS(70), BookS(copyY), BookS(390), BookS(81))' in characters_ui

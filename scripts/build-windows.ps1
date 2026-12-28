@@ -694,7 +694,7 @@ RunLauncherChecks(A_Args)
     if ($markerText -cne $resourceIdentity.Substring(2)) {
         throw 'Compiled resource version marker mismatch.'
     }
-    foreach ($asset in @('assets\backgrounds\character-book.png', 'assets\icons\tes3np.ico')) {
+    foreach ($asset in @('assets\backgrounds\character-book.png', 'assets\backgrounds\character-book-editor.png', 'assets\icons\tes3np.ico')) {
         if (!(Test-Path -LiteralPath (Join-Path $resourceRoot $asset) -PathType Leaf)) {
             throw "Missing extracted UI asset: $asset"
         }
@@ -708,7 +708,7 @@ RunLauncherChecks(A_Args)
         throw "Bundled carousel backdrop differs from source."
     }
     # Verify the active default artwork and shared Book against source bytes.
-    foreach ($relative in @('assets\backgrounds\launcher.png', 'assets\backgrounds\character-book.png', 'assets\controls\map-frame.png', 'assets\christmas\background.png', 'assets\christmas\jiub.png', 'assets\christmas\jiub-happy-hour.png')) {
+    foreach ($relative in @('assets\backgrounds\launcher.png', 'assets\backgrounds\character-book.png', 'assets\backgrounds\character-book-editor.png', 'assets\controls\map-frame.png', 'assets\christmas\background.png', 'assets\christmas\jiub.png', 'assets\christmas\jiub-happy-hour.png')) {
         $sourceArtwork = Join-Path $projectRoot $relative
         $extractedArtwork = Join-Path $resourceRoot $relative
         if (!(Test-Path -LiteralPath $extractedArtwork -PathType Leaf) -or

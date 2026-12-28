@@ -12,6 +12,7 @@ REQUIRED = {
     "assets/christmas/background.png", "assets/christmas/jiub.png",
     "assets/christmas/jiub-happy-hour.png",
     "assets/backgrounds/launcher.png", "assets/backgrounds/character-book.png",
+    "assets/backgrounds/character-book-editor.png",
     "assets/controls/button.png", "assets/controls/scroll-panel.png",
     "assets/controls/update-badge.png", "assets/controls/map-frame.png",
     "assets/controls/update-unread-circle.png", "assets/fonts/MysticCards.ttf",

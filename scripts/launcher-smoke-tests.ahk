@@ -2737,6 +2737,47 @@ CheckMeasuredV016ActionRows()
     }
 }
 
+CheckClipboardDiagnosticSources()
+{
+    global AppDataDirectory, Profiles
+    originalRoot := AppDataDirectory, originalProfiles := Profiles
+    temporary := A_Temp "\tes3np-clipboard-fixture-" NewLauncherFileId()
+    DirCreate(temporary)
+    try
+    {
+        AppDataDirectory := temporary
+        Profiles := [{Name: "Fixture", Password: "fixture-only-private-password"}]
+        FileAppend("2026-12-28 10:00:00 | EXPANSION | Fixture expansion event.`n"
+            . "2026-12-28 10:01:00 | UI | Fixture paint event.`n"
+            . "2026-12-28 10:02:00 | GAME | Fixture game event.`n", temporary "\launcher.log", "UTF-8")
+        FileAppend("CHAT HOST | Fixture | Password: fixture-only-private-password`n", temporary "\chat-host.log", "UTF-8")
+        FileAppend("Expansion fixture error.`n", temporary "\patch-errors.log", "UTF-8")
+        FileAppend("Render fixture error.`n", temporary "\render-errors.log", "UTF-8")
+        FileAppend("PRIVATE ARCHIVE FIXTURE", temporary "\game-chat.log", "UTF-8")
+        for kind in ["All", "Launcher", "Expansion", "Rendering"]
+        {
+            report := BuildClipboardDiagnostic(kind)
+            if !report.Found || InStr(report.Text, "fixture-only-private-password")
+                || InStr(report.Text, "PRIVATE ARCHIVE FIXTURE")
+                throw Error("Clipboard diagnostic privacy or source selection failed.")
+            if (kind = "All" || kind = "Launcher") && !InStr(report.Text, "CHAT HOST")
+                throw Error("Clipboard omitted Chat Host diagnostics.")
+            if kind = "Expansion" && (!InStr(report.Text, "Fixture expansion event")
+                || !InStr(report.Text, "Expansion fixture error") || InStr(report.Text, "Fixture game event"))
+                throw Error("Expansion diagnostics did not select current events.")
+            if kind = "Rendering" && (!InStr(report.Text, "Fixture paint event")
+                || !InStr(report.Text, "Render fixture error") || InStr(report.Text, "Fixture game event"))
+                throw Error("Rendering diagnostics did not select current events.")
+        }
+    }
+    finally
+    {
+        AppDataDirectory := originalRoot
+        Profiles := originalProfiles
+        DirDelete(temporary, true)
+    }
+}
+
 CheckV016DiagnosticsSpacing()
 {
     global AccessibilityTextSize, V016SettingsScale, ButtonFaces
@@ -2755,16 +2796,18 @@ CheckV016DiagnosticsSpacing()
                 {
                     layout := BuildV016LauncherDataRows(panel)
                     rows := layout.Rows
-                    if rows.Length != 10
+                    if rows.Length != 11
                         throw Error("Diagnostics layout lost a control.")
                     if rows[1].Text != "Launcher Data" || rows[6].Text != "Diagnostic Logs"
                         || rows[3].Text != "Open Launcher AppData Folder"
                         || rows[4].Text != "Reset Launcher AppData" || rows[5].Text != "Report A Bug"
+                        || rows[7].Text != "Copy All Diagnostic Logs" || rows[8].Text != "Copy Launcher Logs"
+                        || rows[9].Text != "Copy Expansion Pack Logs" || rows[10].Text != "Copy Rendering Logs"
                         || rows[2].Text != ("The launcher's AppData files contain all saved data for the entire program. This includes saved characters, game logs, and log files for error reporting. Please, before resetting or deleting files, ensure you have exported your character data or made a backup of AppData to avoid corruption and data" Chr(0xA0) "loss.")
                         throw Error("Diagnostics labels or reading order changed.")
                     previousBottom := 0
                     for group in [[rows[1]], [rows[2]], [rows[3]], [rows[4], rows[5]],
-                        [rows[6]], [rows[7]], [rows[8], rows[9]], [rows[10]]]
+                        [rows[6]], [rows[7]], [rows[8]], [rows[9], rows[10]], [rows[11]]]
                     {
                         rowBottom := 0, previousRight := 0, top := -1
                         for control in group
@@ -2784,7 +2827,7 @@ CheckV016DiagnosticsSpacing()
                         previousBottom := rowBottom
                     }
                     rows[1].GetPos(, &titleY)
-                    rows[10].GetPos(, &backY)
+                    rows[11].GetPos(, &backY)
                     rows[2].GetPos(, &copyY, , &copyH)
                     rows[3].GetPos(, &openY)
                     rows[4].GetPos(, &resetY)
@@ -2793,7 +2836,7 @@ CheckV016DiagnosticsSpacing()
                         throw Error("Diagnostics parchment growth must follow actual content bounds.")
                     if mode = "Normal" && (copyY != V016S(150)
                         || openY != V016S(162) + copyH || resetY != V016S(203) + copyH
-                        || logsY != V016S(245) + copyH || backY != V016S(370) + copyH)
+                        || logsY != V016S(245) + copyH || backY != V016S(411) + copyH)
                         throw Error("Diagnostics log and Go Back spacing must follow the measured warning.")
                 }
                 finally
@@ -3650,6 +3693,57 @@ CheckExtendedBookArtwork()
 
 ; Test the live parent transaction, including the invisible state induced
 ; by WM_SETREDRAW(FALSE), with independent requests from both columns.
+CheckBookEditorArtworkAndCursors()
+{
+    global CharacterPage, CharacterRows, ButtonPaint
+    savedPage := CharacterPage, savedRows := CharacterRows
+    InitButtonPainter()
+    savedImage := ButtonPaint.BookExtended
+    ButtonPaint.BookExtended := 0
+    page := CreateAccessibleLayoutGui()
+    try
+    {
+        CharacterPage := page
+        page.OwnedContentScale := 0.5
+        page.BookExtra := 0
+        page.BookFaceArtworkRevision := 0
+        page.BookBackground := page.Add("Picture", "x0 y0 w480 h325", GetBookSmokeArtworkPath())
+        avatar := page.Add("Text", "x10 y10 w30 h30 +0x100", "Avatar")
+        details := page.Add("Text", "x100 y10 w60 h30 +0x100", "Show more")
+        unrelated := page.Add("Text", "x100 y50 w60 h30", "Static")
+        CharacterRows := [{Portrait: avatar}]
+        page.CatalogView := {Rows: [{Details: details, Entry: {Id: "fixture"}}]}
+        page.ExtensionBrowseActive := true
+        if !IsCharacterBookCursorTarget(avatar.Hwnd) || !IsCharacterBookCursorTarget(details.Hwnd)
+            || IsCharacterBookCursorTarget(unrelated.Hwnd)
+            throw Error("Native clickable targets diverged.")
+        page.ExtensionBrowseActive := false
+        if IsCharacterBookCursorTarget(details.Hwnd)
+            throw Error("Hidden catalog cursor target remained active.")
+        if !ButtonPaint.BookEditor || BookArtworkSource(page) != ButtonPaint.Book
+            throw Error("Book editor artwork missing or active prematurely.")
+        for extra in [0, 96]
+        {
+            ApplyExtendedBookArtwork(page, extra)
+            SetCharacterBookEditorArtwork(page, true)
+            if BookArtworkSource(page) != ButtonPaint.BookEditor || page.BookExtra != extra
+                throw Error("Editor artwork selection or height changed.")
+            SetCharacterBookEditorArtwork(page, false)
+            if BookArtworkSource(page) != ButtonPaint.Book || page.BookExtra != extra
+                throw Error("Shield remained after leaving character editor.")
+        }
+    }
+    finally
+    {
+        if ButtonPaint.BookExtended
+            DllCall("gdiplus\GdipDisposeImage", "Ptr", ButtonPaint.BookExtended)
+        ButtonPaint.BookExtended := savedImage
+        page.Destroy()
+        CharacterPage := savedPage
+        CharacterRows := savedRows
+    }
+}
+
 CheckSharedBookExpansion()
 {
     global CharacterPage, LauncherGui, Profiles, ButtonPaint
@@ -4553,12 +4647,14 @@ CheckInterfaceTextAccessibility()
     try FileAppend("CHECK: CheckMeasuredV016ActionRows (DPI=" A_ScreenDPI ")" Chr(10), "*")
     CheckMeasuredV016ActionRows()
     CheckV016DiagnosticsSpacing()
+    CheckClipboardDiagnosticSources()
     try FileAppend("CHECK: CheckMeasuredEmptyMacroBook (DPI=" A_ScreenDPI ")" Chr(10), "*")
     CheckMeasuredEmptyMacroBook()
     try FileAppend("CHECK: CheckMeasuredPopulatedMacroBook (DPI=" A_ScreenDPI ")" Chr(10), "*")
     CheckMeasuredPopulatedMacroBook()
     try FileAppend("CHECK: CheckExtendedBookArtwork (DPI=" A_ScreenDPI ")" Chr(10), "*")
     CheckExtendedBookArtwork()
+    CheckBookEditorArtworkAndCursors()
     try FileAppend("CHECK: CheckReducedBookPicture (DPI=" A_ScreenDPI ")" Chr(10), "*")
     CheckReducedBookPicture()
     try FileAppend("CHECK: CheckSharedBookExpansion (DPI=" A_ScreenDPI ")" Chr(10), "*")

@@ -798,19 +798,20 @@ BuildV016LauncherDataRows(settings)
         "Report A Bug", OpenBugReportPage.Bind(settings))
     SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherMorrowindFont)
     settings.Add("Text", "x" V016S(32) " y" (V016S(245) + copyHeight) " w" V016S(448) " h" V016S(24) " BackgroundTrans", "Diagnostic Logs")
-    AddStyledButton(settings, V016S(32), V016S(279) + copyHeight, V016S(448), V016S(30), "Copy Launcher Logs", CopyAppDataLog.Bind("launcher.log"))
-    AddStyledButton(settings, V016S(32), V016S(320) + copyHeight, V016S(214), V016S(30), "Copy Expansion Pack Logs", CopyExpansionPackLogs)
-    AddStyledButton(settings, V016S(266), V016S(320) + copyHeight, V016S(214), V016S(30), "Copy Render Errors", CopyAppDataLog.Bind("render-errors.log"))
-    AddStyledButton(settings, V016S(32), V016S(370) + copyHeight, V016S(448), V016S(30), "Go Back", CloseLauncherDataV016.Bind(settings))
+    AddStyledButton(settings, V016S(32), V016S(279) + copyHeight, V016S(448), V016S(30), "Copy All Diagnostic Logs", CopySelectedDiagnosticLogs.Bind("All"))
+    AddStyledButton(settings, V016S(32), V016S(320) + copyHeight, V016S(448), V016S(30), "Copy Launcher Logs", CopySelectedDiagnosticLogs.Bind("Launcher"))
+    AddStyledButton(settings, V016S(32), V016S(361) + copyHeight, V016S(214), V016S(30), "Copy Expansion Pack Logs", CopySelectedDiagnosticLogs.Bind("Expansion"))
+    AddStyledButton(settings, V016S(266), V016S(361) + copyHeight, V016S(214), V016S(30), "Copy Rendering Logs", CopySelectedDiagnosticLogs.Bind("Rendering"))
+    AddStyledButton(settings, V016S(32), V016S(411) + copyHeight, V016S(448), V016S(30), "Go Back", CloseLauncherDataV016.Bind(settings))
     rows := []
     for control in settings
         if !before.Has(control.Hwnd)
             rows.Push(control)
     ApplyV016MeasuredRows([[rows[1]], [rows[2]], [rows[3]],
-        [rows[4], rows[5]], [rows[6]], [rows[7]], [rows[8], rows[9]], [rows[10]]])
+        [rows[4], rows[5]], [rows[6]], [rows[7]], [rows[8]], [rows[9], rows[10]], [rows[11]]])
     ; Grow only when the finished content exceeds the existing safe bottom.
     ; This avoids stretching the shared parchment for space already available.
-    rows[10].GetPos(, &backY, , &backHeight)
+    rows[11].GetPos(, &backY, , &backHeight)
     return {Rows: rows, Extra: Max(0, backY + backHeight - V016S(513))}
 }
 
@@ -875,90 +876,87 @@ CloseLauncherDataV016(settings, *)
     finally EndInterfaceUpdate()
 }
 
-CopyExpansionPackLogs(*)
+; Use the same bounded, identity-checked reader as Report A Bug.
+ReadClipboardDiagnostic(filename)
 {
     global AppDataDirectory
-    ; Both logs are retained separately on disk. The clipboard gets a
-    ; clearly labeled combined report, including any missing-file notices.
-    report := ""
-    found := false
-    for filename in ["patch-all.log", "patch-errors.log"]
-    {
-        path := AppDataDirectory "\" filename
-        report .= "===== " filename " =====`r`n"
-        if FileExist(path)
-        {
-            try
-            {
-                content := FileRead(path, "UTF-8")
-                if Trim(content) != ""
-                {
-                    report .= SanitizeDiagnosticText(content) "`r`n`r`n"
-                    found := true
-                    continue
-                }
-            }
-            catch Error as err
-            {
-                report .= "Could not read file (" Type(err) ").`r`n`r`n"
-                continue
-            }
-        }
-        report .= "(No entries available)`r`n`r`n"
-    }
-    if !found
-    {
-        MsgBox("No Expansion Pack log entries are available yet.", "tes3np — Diagnostics")
-        return
-    }
-    A_Clipboard := SanitizeDiagnosticText(report)
-    MsgBox("Expansion Pack diagnostics copied. Review before sharing.", "tes3np — Diagnostics")
+    if !HasClipboardDiagnosticName(filename)
+        throw Error("Unknown diagnostic log.")
+    snapshot := DiagnosticSnapshot(AppDataDirectory "\" filename, 2 * 1024 * 1024, true)
+    return snapshot.Absent ? "" : SanitizeDiagnosticText(snapshot.Text)
 }
 
-CopyAppDataLog(filename, *)
+HasClipboardDiagnosticName(filename)
 {
-    global AppDataDirectory
-    path := AppDataDirectory "\" filename
-    if !FileExist(path)
-    {
-        MsgBox("No " filename " has been created yet. This usually means there are no recorded events of that type.", "tes3np — Diagnostics")
-        return
-    }
-    try
-    {
-        content := SanitizeDiagnosticText(FileRead(path, "UTF-8"))
-        if Trim(content) = ""
-        {
-            MsgBox("The diagnostic log is empty.", "tes3np — Diagnostics")
-            return
-        }
-        if filename = "launcher.log"
-        {
-            ; Put the most recent game exit at the top, but retain the full
-            ; original chronological log below for developer investigation.
-            recentExit := ""
-            for line in StrSplit(content, "`n", "`r")
-                if InStr(line, "GAME | EXIT |")
-                    recentExit := line
-            if recentExit != ""
-            {
-                ; Query only the Windows crash event around this specific exit,
-                ; never unrelated recent Application Error entries.
-                eventDetails := FindTes3mpWindowsCrash(recentExit)
-                content := "===== MOST RECENT TES3MP EXIT =====`r`n" SanitizeDiagnosticText(recentExit)
-                    . "`r`n`r`n===== WINDOWS TES3MP CRASH DETAILS =====`r`n" SanitizeDiagnosticText(eventDetails)
-                    . "`r`n`r`n===== COMPLETE LAUNCHER LOG =====`r`n" content
-            }
+    for name in GetDiagnosticLogNames()
+        if name = filename
+            return true
+    return false
+}
 
-        }
-        A_Clipboard := content
-    }
-    catch Error as err
+FilterClipboardDiagnostic(text, category)
+{
+    result := ""
+    for line in StrSplit(text, "`n", "`r")
+        if RegExMatch(line, "i)^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \| " category " \|")
+            result .= line "`r`n"
+    return result
+}
+
+BuildClipboardDiagnostic(kind)
+{
+    files := kind = "All" ? GetDiagnosticLogNames()
+        : kind = "Launcher" ? ["launcher.log", "chat-host.log"]
+        : kind = "Expansion" ? ["patch-all.log", "patch-errors.log", "launcher.log"]
+        : kind = "Rendering" ? ["render-errors.log", "launcher.log"] : []
+    report := "", found := false
+    for filename in files
     {
-        MsgBox("Could not read " filename " (" Type(err) ").", "tes3np — Diagnostics", "Icon!")
+        label := filename
+        try
+        {
+            content := ReadClipboardDiagnostic(filename)
+            if filename = "launcher.log" && (kind = "Expansion" || kind = "Rendering")
+            {
+                category := kind = "Expansion" ? "EXPANSION" : "UI"
+                label .= " (" category " events)"
+                content := FilterClipboardDiagnostic(content, category)
+            }
+            if Trim(content) = ""
+                content := "(No entries available)"
+            else
+            {
+                found := true
+                if filename = "launcher.log" && (kind = "All" || kind = "Launcher")
+                {
+                    recentExit := ""
+                    for line in StrSplit(content, "`n", "`r")
+                        if InStr(line, "GAME | EXIT |")
+                            recentExit := line
+                    if recentExit != ""
+                        content := "===== MOST RECENT TES3MP EXIT =====`r`n" recentExit
+                            . "`r`n`r`n===== WINDOWS TES3MP CRASH DETAILS =====`r`n" SanitizeDiagnosticText(FindTes3mpWindowsCrash(recentExit))
+                            . "`r`n`r`n===== RETAINED LAUNCHER LOG =====`r`n" content
+                }
+            }
+        }
+        catch
+            content := "(Diagnostic unavailable or changed while reading.)"
+        report .= "===== " label " =====`r`n" content "`r`n`r`n"
+    }
+    return {Found: found, Text: SanitizeDiagnosticText(report)}
+}
+
+CopySelectedDiagnosticLogs(kind, *)
+{
+    report := BuildClipboardDiagnostic(kind)
+    if !report.Found
+    {
+        MsgBox("No readable diagnostic log entries are available yet.", "tes3np — Diagnostics")
         return
     }
-    MsgBox("Diagnostic log copied to your clipboard. Review before sharing.", "tes3np — Diagnostics")
+    A_Clipboard := SanitizeDiagnosticText(report.Text)
+    MsgBox("Diagnostic logs copied to your clipboard. Review before sharing.", "tes3np — Diagnostics")
 }
 
 FindTes3mpWindowsCrash(exitLine)

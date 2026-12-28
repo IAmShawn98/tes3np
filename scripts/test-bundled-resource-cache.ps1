@@ -45,7 +45,7 @@ foreach ($entry in $manifest.files) {
     $expected[$relative] = $entry
 }
 # Three required PR02 resources extend the original 23 mandatory / 10 optional inventory.
-if ($expected.Count -lt 26 -or $expected.Count -gt 36) { throw 'Unexpected bundled resource inventory count.' }
+if ($expected.Count -lt 26 -or $expected.Count -gt 37) { throw 'Unexpected bundled resource inventory count.' }
 foreach ($seasonal in @('background.png','jiub.png','jiub-happy-hour.png')) {
     if (!$expected.ContainsKey('assets\christmas\' + $seasonal)) { throw 'Missing required Christmas bundled artwork.' }
 }

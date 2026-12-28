@@ -36,8 +36,8 @@ ApplyCharacterBookScale(scale)
                 ApplyExtendedBookArtwork(CharacterPage, CharacterPage.BookExtra)
             else
             {
-                if !TryLoadBookPicture(CharacterPage, ButtonPaint.Book)
-                    CharacterPage.BookBackground.Value := A_ScriptDir "\assets\backgrounds\character-book.png"
+                if !TryLoadBookPicture(CharacterPage, BookArtworkSource(CharacterPage))
+                    CharacterPage.BookBackground.Value := BookArtworkPath(CharacterPage)
             }
         }
     }
@@ -367,6 +367,7 @@ OpenCharacterPage(*)
     CharacterPage := CreateCharacterBookWindow(LauncherGui)
     CharacterPage.BackColor := "FF00FF"
     CharacterPage.BookExtra := 0
+    CharacterPage.BookEditorArtwork := false
     CharacterPage.BookFaceArtworkRevision := 0
     CharacterPage.BookCharacterExtra := 0
     CharacterPage.BookMacroExtra := 0
@@ -443,7 +444,7 @@ OpenCharacterPage(*)
         if !scaleChanged && !GetCharacterBookExtra()
         {
             global ButtonPaint
-            if TryLoadBookPicture(CharacterPage, ButtonPaint.Book)
+            if TryLoadBookPicture(CharacterPage, BookArtworkSource(CharacterPage))
                 BumpBookFaceArtworkRevision(CharacterPage)
         }
         PositionOwnedMenuAtParent(CharacterPage, LauncherGui)
@@ -554,6 +555,24 @@ RefreshProfiles()
 ; Reuse the login strip's texture, native frame renderer and stock/custom
 ; portrait resolver. Each row is a fixed set of native controls, recycled
 ; through the existing Character Book pagination rather than recreated.
+; Match only the living native controls with registered click callbacks.
+IsCharacterBookCursorTarget(handle)
+{
+    global CharacterPage, CharacterRows
+    if !IsObject(CharacterPage) || !LiveInterfaceWindowHwnd(CharacterPage)
+        return false
+    if !IsObject(CharacterRows)
+        return false
+    for row in CharacterRows
+        if IsObject(row.Portrait) && row.Portrait.Hwnd = handle
+            return true
+    if CharacterPage.HasOwnProp("CatalogView") && CharacterPage.ExtensionBrowseActive
+        for row in CharacterPage.CatalogView.Rows
+            if IsObject(row.Details) && row.Details.Hwnd = handle && IsObject(row.Entry)
+                return true
+    return false
+}
+
 CreateCharacterBookRow(page, position)
 {
     global ButtonFaces
@@ -1180,10 +1199,12 @@ ChooseProfile(position, control, *)
 
 HideProfileEditor()
 {
-    global EditorControls, LaunchSettingsHeading
+    global EditorControls, LaunchSettingsHeading, CharacterPage
     for control in EditorControls
         try control.Visible := false
     try LaunchSettingsHeading.Visible := false
+    if IsObject(CharacterPage) && CharacterPage.HasOwnProp("BookBackground")
+        SetCharacterBookEditorArtwork(CharacterPage, false)
     ShowMacroBookPanel()
 }
 
@@ -1264,7 +1285,9 @@ EditProfile(index, *)
         for control in EditorControls
             control.Visible := true
         layoutReady := UpdateOriginalSpeciesHint()
-        if !layoutReady
+        if layoutReady
+            SetCharacterBookEditorArtwork(CharacterPage, true)
+        else
             HideProfileEditor()
     }
     finally EndInterfaceUpdate()

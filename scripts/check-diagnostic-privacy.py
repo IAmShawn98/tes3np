@@ -91,10 +91,13 @@ expect(bootstrap.count("StartEmbeddedInGameChat") == 2
        and 'if !lease\n        {\n            SetTimer(StartEmbeddedInGameChat, -500)' in embedded_chat
        and "ShowLauncherWithGameUpdates" not in bootstrap + embedded_chat,
        "ChatHost startup must use only the deferred post-scrub path")
-expect('content := SanitizeDiagnosticText(FileRead(path, "UTF-8"))' in settings
-       and 'report .= SanitizeDiagnosticText(content)' in settings
-       and 'A_Clipboard := SanitizeDiagnosticText(report)' in settings,
-       "clipboard diagnostics must pass through the common sanitizer")
+expect('if !HasClipboardDiagnosticName(filename)' in settings
+       and 'for name in GetDiagnosticLogNames()' in settings
+       and 'DiagnosticSnapshot(AppDataDirectory "\\" filename, 2 * 1024 * 1024, true)' in settings
+       and 'SanitizeDiagnosticText(snapshot.Text)' in settings
+       and 'Text: SanitizeDiagnosticText(report)' in settings
+       and 'A_Clipboard := SanitizeDiagnosticText(report.Text)' in settings,
+       "clipboard diagnostics must use bounded allowlisted snapshots and the common sanitizer")
 expect("'Source: ' + $match.ProviderName, $match.Message" not in settings,
        "raw Windows crash descriptions must not be exported")
 expect('Sanitized diagnostic log copied' not in settings

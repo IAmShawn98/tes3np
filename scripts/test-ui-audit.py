@@ -251,7 +251,7 @@ class InventoryCoverageTests(unittest.TestCase):
         self.assertIn('CopyBookPixelRows', renderer)
         self.assertIn('RtlMoveMemory', renderer)
         self.assertIn('width, seam - 1, dest, half, -1', renderer)
-        self.assertIn('bookImage := extended ? ButtonPaint.BookExtended : ButtonPaint.Book', renderer)
+        self.assertIn('bookImage := extended ? ButtonPaint.BookExtended : BookArtworkSource(face.Gui)', renderer)
         self.assertIn("MoveStyledButton(controls.Tick,", section)
         self.assertIn("MoveStyledButton(controls.Name,", section)
         self.assertIn("MoveStyledButton(button, x, actionY,", section)
@@ -319,7 +319,7 @@ class InventoryCoverageTests(unittest.TestCase):
         self.assertNotIn("OwnedContentScale", native_bounds)
         self.assertIn("MapWindowPoints", native_bounds)
         self.assertIn("nativeSlice := CopyNativeBookPictureSlice(bookBounds, dc, width, height)", renderer)
-        self.assertIn("if TryLoadBookPicture(CharacterPage, ButtonPaint.Book)", characters)
+        self.assertIn("if TryLoadBookPicture(CharacterPage, BookArtworkSource(CharacterPage))", characters)
         self.assertIn("BookS(metrics.InputX), BookS(metrics.InputY)", characters)
         self.assertIn("if !plan.FitsWidth || !SetCharacterBookLayoutExtra(\"Macros\", plan.Extra)\n            return false", characters)
         self.assertIn("sectionY := rowY + sectionGap - 2", characters)
@@ -367,8 +367,8 @@ class InventoryCoverageTests(unittest.TestCase):
         data = settings[settings.index("BuildV016LauncherDataRows(settings)\n{"):
                         settings.index("\nOpenAppDataSettingsV016(settings, *)")]
         self.assertIn("ApplyV016MeasuredRows([[rows[1]], [rows[2]], [rows[3]],\n"
-                      "        [rows[4], rows[5]], [rows[6]], [rows[7]], [rows[8], rows[9]], [rows[10]]])", data)
-        self.assertIn("rows[10].GetPos(, &backY, , &backHeight)", data)
+                      "        [rows[4], rows[5]], [rows[6]], [rows[7]], [rows[8]], [rows[9], rows[10]], [rows[11]]])", data)
+        self.assertIn("rows[11].GetPos(, &backY, , &backHeight)", data)
         self.assertIn("return {Rows: rows, Extra: Max(0, backY + backHeight - V016S(513))}", data)
         self.assertIn("layout := BuildV016LauncherDataRows(settings)", settings)
         self.assertIn("copyExtra := layout.Extra", settings)

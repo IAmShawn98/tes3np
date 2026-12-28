@@ -97,7 +97,8 @@ HandleNativeClickableCursor(wParam, lParam, msg, hwnd)
     className := StrGet(classBuffer, "UTF-16")
     if className = "Button" || className = "SysLink"
         || (className = "Static" && (IsMissedUpdateCursorTarget(wParam)
-            || IsLauncherFooterUpdateCursorTarget(wParam)))
+            || IsLauncherFooterUpdateCursorTarget(wParam)
+            || IsCharacterBookCursorTarget(wParam)))
     {
         SetLauncherHandCursor()
         return 1
@@ -121,14 +122,15 @@ InitButtonPainter()
         DllCall("FreeLibrary", "Ptr", module)
         throw Error("Could not initialize the graphics library.")
     }
-    parchment := 0, book := 0, background := 0, quest := 0, together := 0, discordLogo := 0
+    parchment := 0, book := 0, editorBook := 0, background := 0, quest := 0, together := 0, discordLogo := 0
     DllCall("gdiplus\GdipLoadImageFromFile", "WStr", A_ScriptDir "\assets\controls\scroll-panel.png", "Ptr*", &parchment)
     DllCall("gdiplus\GdipLoadImageFromFile", "WStr", A_ScriptDir "\assets\backgrounds\character-book.png", "Ptr*", &book)
+    DllCall("gdiplus\GdipLoadImageFromFile", "WStr", A_ScriptDir "\assets\backgrounds\character-book-editor.png", "Ptr*", &editorBook)
     DllCall("gdiplus\GdipLoadImageFromFile", "WStr", A_ScriptDir "\assets\backgrounds\launcher.png", "Ptr*", &background)
     DllCall("gdiplus\GdipLoadImageFromFile", "WStr", A_ScriptDir "\assets\headings\quest.png", "Ptr*", &quest)
     DllCall("gdiplus\GdipLoadImageFromFile", "WStr", A_ScriptDir "\assets\headings\together.png", "Ptr*", &together)
     DllCall("gdiplus\GdipLoadImageFromFile", "WStr", A_ScriptDir "\assets\icons\discord.png", "Ptr*", &discordLogo)
-    ButtonPaint := {Background: background, Headings: Map("Quest", quest, "Together", together), Module: module, Disposed: false, Token: token, Parchment: parchment, Book: book, BookExtended: 0, DiscordLogo: discordLogo}
+    ButtonPaint := {Background: background, Headings: Map("Quest", quest, "Together", together), Module: module, Disposed: false, Token: token, Parchment: parchment, Book: book, BookEditor: editorBook, BookExtended: 0, DiscordLogo: discordLogo}
     OnMessage(0x002B, PaintButton)
     OnMessage(0x0014, KeepButtonBackground)
     OnMessage(0x0020, HandleNativeClickableCursor)
@@ -407,6 +409,33 @@ CopyNativeBookPictureSlice(bounds, target, width, height)
     }
 }
 
+BookArtworkSource(page)
+{
+    global ButtonPaint
+    return page.HasOwnProp("BookEditorArtwork") && page.BookEditorArtwork && ButtonPaint.BookEditor
+        ? ButtonPaint.BookEditor : ButtonPaint.Book
+}
+
+BookArtworkPath(page)
+{
+    return A_ScriptDir "\assets\backgrounds\" (page.HasOwnProp("BookEditorArtwork") && page.BookEditorArtwork
+        ? "character-book-editor.png" : "character-book.png")
+}
+
+SetCharacterBookEditorArtwork(page, active)
+{
+    if (page.HasOwnProp("BookEditorArtwork") && page.BookEditorArtwork) = active
+        return
+    previous := page.HasOwnProp("BookEditorArtwork") && page.BookEditorArtwork
+    page.BookEditorArtwork := active
+    try ApplyExtendedBookArtwork(page, page.HasOwnProp("BookExtra") ? page.BookExtra : 0)
+    catch Error as err
+    {
+        page.BookEditorArtwork := previous
+        throw err
+    }
+}
+
 ApplyExtendedBookArtwork(page, extra)
 {
     global ButtonPaint
@@ -417,8 +446,8 @@ ApplyExtendedBookArtwork(page, extra)
     if !extra
     {
         page.BookBackground.Move(, , BookS(960), BookS(650))
-        if !TryLoadBookPicture(page, ButtonPaint.Book)
-            page.BookBackground.Value := A_ScriptDir "\assets\backgrounds\character-book.png"
+        if !TryLoadBookPicture(page, BookArtworkSource(page))
+            page.BookBackground.Value := BookArtworkPath(page)
         page.BookExtra := 0
         ButtonPaint.BookExtended := 0
         BumpBookFaceArtworkRevision(page)
@@ -429,7 +458,7 @@ ApplyExtendedBookArtwork(page, extra)
     candidate := 0, temporary := A_Temp "\tes3np-book-" NewLauncherFileId() ".png"
     try
     {
-        candidate := CreateExtendedBookArtwork(ButtonPaint.Book, extra)
+        candidate := CreateExtendedBookArtwork(BookArtworkSource(page), extra)
         encoder := Buffer(16, 0)
         if DllCall("ole32\CLSIDFromString",
             "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", encoder)
@@ -869,7 +898,7 @@ RenderButtonFace(wParam, lParam, *)
                 x := logicalX, y := logicalY
                 face.Gui.BookBackground.GetPos(, , &bookWidth, &bookHeight)
             }
-            bookImage := extended ? ButtonPaint.BookExtended : ButtonPaint.Book
+            bookImage := extended ? ButtonPaint.BookExtended : BookArtworkSource(face.Gui)
             if IsObject(bookBounds)
                 DllCall("gdiplus\GdipDrawImageRectI", "Ptr", graphics, "Ptr", bookImage,
                     "Int", -bookBounds.X, "Int", -bookBounds.Y,
@@ -1635,7 +1664,7 @@ PaintBookSearchFrame(hwnd, target, ownerHwnd)
             DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0xFFE2CEA2)
             if IsObject(bounds)
             {
-                bookImage := page.HasOwnProp("BookExtra") && page.BookExtra && ButtonPaint.BookExtended ? ButtonPaint.BookExtended : ButtonPaint.Book
+                bookImage := page.HasOwnProp("BookExtra") && page.BookExtra && ButtonPaint.BookExtended ? ButtonPaint.BookExtended : BookArtworkSource(page)
                 if bookImage
                     DllCall("gdiplus\GdipDrawImageRectI", "Ptr", graphics, "Ptr", bookImage,
                         "Int", -bounds.X, "Int", -bounds.Y, "Int", bounds.Width, "Int", bounds.Height)
@@ -1764,7 +1793,7 @@ DisposeButtonPainter(*)
                 DllCall("comctl32\RemoveWindowSubclass", "Ptr", handle, "Ptr", ButtonPaintCallback, "UPtr", 1)
         CallbackFree(ButtonPaintCallback)
     }
-    for image in [ButtonPaint.Parchment, ButtonPaint.Book, ButtonPaint.BookExtended, ButtonPaint.Background, ButtonPaint.DiscordLogo]
+    for image in [ButtonPaint.Parchment, ButtonPaint.Book, ButtonPaint.BookEditor, ButtonPaint.BookExtended, ButtonPaint.Background, ButtonPaint.DiscordLogo]
         if image
             DllCall("gdiplus\GdipDisposeImage", "Ptr", image)
     for heading in ButtonPaint.Headings
