@@ -2604,7 +2604,7 @@ CheckMeasuredAccessibleBookPreflight()
     global AccessibilityTextSize
     previousMode := AccessibilityTextSize
     fullDescription := "This is a list of all your characters. You can add, edit, or delete your character details at any time. Please note that adding, editing, and deleting characters on this list does not impact them in-game!"
-    macroCopy := "Extensions are small programs you can install to the launcher. An extension can be any tool that extends the functionality of the launcher and bolsters your productivity in game. Click on 'Extension Browser' to see our list of officially supported extensions and install them directly from the launcher."
+    macroCopy := "Extensions are small programs that enhance the launcher's functionality and improve your productivity in-game. Visit the Extension Browser to browse and install officially supported extensions directly from the launcher."
     heights := [], plans := [], nameWidths := [], macroNameWidths := []
     try
     {
@@ -3135,7 +3135,7 @@ CheckMeasuredEmptyMacroBook()
                 heading := testPage.Add("Text", "x525 y45 w355 h30", "Extensions")
                 SetAccessibleTextFont(testPage, "s11 Norm c241408", LauncherMorrowindFont)
                 copy := testPage.Add("Text", "x525 y80 w355 h48 +Wrap",
-                    "Extensions are small programs you can install to the launcher. An extension can be any tool that extends the functionality of the launcher and bolsters your productivity in game. Click on 'Extension Browser' to see our list of officially supported extensions and install them directly from the launcher.")
+                    "Extensions are small programs that enhance the launcher's functionality and improve your productivity in-game. Visit the Extension Browser to browse and install officially supported extensions directly from the launcher.")
                 notice := testPage.Add("Text", "x525 y150 w355 h28 +Wrap",
                     "No extensions were found.")
                 CharacterPage := testPage
@@ -3249,7 +3249,7 @@ CheckMeasuredPopulatedMacroBook()
                 heading := page.Add("Text", "x525 y45 w355 h30", "Extensions")
                 SetAccessibleTextFont(page, "s11 Norm", LauncherMorrowindFont)
                 copy := page.Add("Text", "x525 y80 w355 h48 +Wrap",
-                    "Extensions are small programs you can install to the launcher. An extension can be any tool that extends the functionality of the launcher and bolsters your productivity in game. Click on 'Extension Browser' to see our list of officially supported extensions and install them directly from the launcher.")
+                    "Extensions are small programs that enhance the launcher's functionality and improve your productivity in-game. Visit the Extension Browser to browse and install officially supported extensions directly from the launcher.")
                 MacroBookControls := [heading, copy]
                 MacroBookRows := []
                 MacroItems := [{Name: "Character Trainer"}, {Name: "Macro two"},
@@ -3890,7 +3890,7 @@ CheckTenCharacterBookExpansion()
         page.BookExtensionHeading := page.Add("Text", "x525 y45 w355 h30 Center", "Extensions")
         SetAccessibleTextFont(page, "s11 Norm", LauncherMorrowindFont)
         page.BookExtensionDescription := page.Add("Text", "x525 y80 w355 h48 +Wrap",
-            "Extensions are small programs you can install to the launcher. An extension can be any tool that extends the functionality of the launcher and bolsters your productivity in game. Click on 'Extension Browser' to see our list of officially supported extensions and install them directly from the launcher.")
+            "Extensions are small programs that enhance the launcher's functionality and improve your productivity in-game. Visit the Extension Browser to browse and install officially supported extensions directly from the launcher.")
         page.ExtensionTabs := [AddStyledButton(page, 525, 144, 175, 29, "Installed Extensions", (*) => 0),
             AddStyledButton(page, 705, 144, 175, 29, "Extension Browser", (*) => 0)]
         Loop 10
@@ -10497,7 +10497,7 @@ CheckOfficialCatalogBookLayout()
                 heading := page.Add("Text", "x525 y45 w355 h30 Center BackgroundTrans", "Extensions")
                 SetAccessibleTextFont(page, "s11 Norm c241408", LauncherMorrowindFont)
                 copy := page.Add("Text", "x525 y80 w355 h48 +Wrap BackgroundTrans",
-                    "Extensions are small programs you can install to the launcher. An extension can be any tool that extends the functionality of the launcher and bolsters your productivity in game. Click on 'Extension Browser' to see our list of officially supported extensions and install them directly from the launcher.")
+                    "Extensions are small programs that enhance the launcher's functionality and improve your productivity in-game. Visit the Extension Browser to browse and install officially supported extensions directly from the launcher.")
                 LaunchSettingsHeading := page.Add("Text", "Hidden", "")
                 MacroBookControls := [heading, copy]
                 page.BookCloseButton := AddStyledButton(page, 795, 575, 90, 30, "Close", (*) => 0)

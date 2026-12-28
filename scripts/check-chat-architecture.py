@@ -2615,7 +2615,7 @@ expect(
     and 'MacroScrollOffset := (nextPage - 1) * slots' in macro_menu_ui
     and 'page.MacroPreviousPage.Enabled := plan.Number > 1' in macro_menu_ui
     and 'page.MacroNextPage.Enabled := plan.Number < plan.Total' in macro_menu_ui
-    and "Extensions are small programs you can install to the launcher. An extension can be any tool that extends the functionality of the launcher and bolsters your productivity in game. Click on 'Extension Browser' to see our list of officially supported extensions and install them directly from the launcher." in macro_menu_ui
+    and "Extensions are small programs that enhance the launcher's functionality and improve your productivity in-game. Visit the Extension Browser to browse and install officially supported extensions directly from the launcher." in macro_menu_ui
     and '"No extensions were found."' in macro_menu_ui
     and 'FitMacroViewport(offset, pitch, upload, indices.Length)' in macro_menu_ui
     and 'pagePlan := GetMacroPagePlan(indices.Length, slots, MacroScrollOffset)' in macro_menu_ui
