@@ -5472,34 +5472,91 @@ CheckPlayTogetherInfoCardFit()
     CheckLauncherInfoCardFit(false)
 }
 
-CheckTogetherShadeRaster(width, shadeHeight, scale)
+CheckTogetherShadeRaster(width, shadeHeight, scale, textBottom)
 {
-    ; Render the shared cache/fallback shade into transparent pixels, then
-    ; verify visible coverage near the last line and no overshoot.
-    image := 0, graphics := 0, inner := 0, edge := 0, outside := 0
+    global LauncherCarousel
+    ; Compare the measured Together layer against the exact Quest painter,
+    ; with identical bounds, then exercise the real transparent cache path.
+    savedCarousel := LauncherCarousel
+    state := {Active: true, Failed: false, Snapshot: 0, Shade: 0,
+        ShadeWidth: 0, ShadeHeight: 0, ShadeScale: 0, ShadeFailed: false}
+    images := [], graphics := 0
     try
     {
-        CheckLauncherCarouselGdi(DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", width, "Int", shadeHeight + 1,
-            "Int", 0, "Int", 0x26200A, "Ptr", 0, "Ptr*", &image))
-        CheckLauncherCarouselGdi(DllCall("gdiplus\GdipGetImageGraphicsContext", "Ptr", image, "Ptr*", &graphics))
-        CheckLauncherCarouselGdi(DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0))
-        CheckLauncherCarouselGdi(DllCall("gdiplus\GdipSetCompositingMode", "Ptr", graphics, "Int", 1))
-        PaintLauncherTogetherInfoShade(graphics, width, shadeHeight, scale, true)
-        DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
-        graphics := 0
-        x := Floor(width / 2)
-        y := Max(0, shadeHeight - Max(2, Round(8 * scale)))
-        CheckLauncherCarouselGdi(DllCall("gdiplus\GdipBitmapGetPixel", "Ptr", image, "Int", x, "Int", y, "UInt*", &inner))
-        CheckLauncherCarouselGdi(DllCall("gdiplus\GdipBitmapGetPixel", "Ptr", image, "Int", x, "Int", shadeHeight - 1, "UInt*", &edge))
-        CheckLauncherCarouselGdi(DllCall("gdiplus\GdipBitmapGetPixel", "Ptr", image, "Int", x, "Int", shadeHeight, "UInt*", &outside))
-        if (inner >> 24) < 170 || (edge >> 24) >= (inner >> 24) || (outside >> 24)
-            throw Error("Play Together shade must retain near-end opacity, feather and stop at the measured boundary.")
+        Loop 3
+        {
+            image := 0
+            CheckLauncherCarouselGdi(DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", width, "Int", shadeHeight + 1,
+                "Int", 0, "Int", 0x26200A, "Ptr", 0, "Ptr*", &image))
+            images.Push(image)
+            CheckLauncherCarouselGdi(DllCall("gdiplus\GdipGetImageGraphicsContext", "Ptr", image, "Ptr*", &graphics))
+            CheckLauncherCarouselGdi(DllCall("gdiplus\GdipGraphicsClear", "Ptr", graphics, "UInt", 0))
+            CheckLauncherCarouselGdi(DllCall("gdiplus\GdipSetCompositingMode", "Ptr", graphics, "Int", 1))
+            if A_Index = 1
+                PaintLauncherFeatheredShade(graphics, width, shadeHeight, scale)
+            else if A_Index = 2
+                PaintLauncherTogetherInfoShade(graphics, width, shadeHeight, scale, true)
+            else
+            {
+                state.Snapshot := images[1]
+                LauncherCarousel := state
+                if !PaintLauncherCarouselInfoShade(graphics, width, shadeHeight, scale) || !state.Shade
+                    throw Error("Play Together shade cache unavailable in raster fixture.")
+            }
+            DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
+            graphics := 0
+        }
+        center := Floor(width / 2), previous := 255, levels := Map()
+        tile := Max(1, Round(4 * scale))
+        fadeStart := Max(0, shadeHeight - Round(38 * scale) - tile)
+        for x in [Max(0, Round(12 * scale)), center, width - 1]
+        {
+            Loop shadeHeight + 1
+            {
+                y := A_Index - 1, reference := 0, direct := 0, cached := 0
+                CheckLauncherCarouselGdi(DllCall("gdiplus\GdipBitmapGetPixel", "Ptr", images[1], "Int", x, "Int", y, "UInt*", &reference))
+                CheckLauncherCarouselGdi(DllCall("gdiplus\GdipBitmapGetPixel", "Ptr", images[2], "Int", x, "Int", y, "UInt*", &direct))
+                if reference != direct
+                    throw Error("Play Together shade differs from Quest softness or opacity.")
+                if y < shadeHeight
+                {
+                    CheckLauncherCarouselGdi(DllCall("gdiplus\GdipBitmapGetPixel", "Ptr", state.Shade, "Int", x, "Int", y, "UInt*", &cached))
+                    if cached != direct
+                        throw Error("Play Together cached shade differs from fallback raster.")
+                }
+                else
+                {
+                    CheckLauncherCarouselGdi(DllCall("gdiplus\GdipBitmapGetPixel", "Ptr", images[3], "Int", x, "Int", y, "UInt*", &cached))
+                    if (direct >> 24) || (cached >> 24)
+                        throw Error("Play Together shade exceeds the measured copy bounds.")
+                }
+                if x = center && y >= fadeStart && y < shadeHeight
+                {
+                    alpha := direct >> 24
+                    if alpha > previous
+                        throw Error("Play Together lower feather must taper monotonically.")
+                    previous := alpha
+                    levels[alpha] := true
+                }
+            }
+        }
+        if levels.Count < 5 || previous > 24
+            throw Error("Play Together lower feather must approach transparency gradually.")
+        if shadeHeight - textBottom >= Round(20 * scale)
+        {
+            lastLine := 0
+            CheckLauncherCarouselGdi(DllCall("gdiplus\GdipBitmapGetPixel", "Ptr", images[2], "Int", center, "Int", textBottom - 1, "UInt*", &lastLine))
+            if (lastLine >> 24) < 80
+                throw Error("Play Together shade fades prematurely at the final text line.")
+        }
     }
     finally
     {
+        LauncherCarousel := savedCarousel
         if graphics
             DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
-        if image
+        ReleaseLauncherCarouselShade(state)
+        for image in images
             DllCall("gdiplus\GdipDisposeImage", "Ptr", image)
     }
 }
@@ -5571,11 +5628,12 @@ CheckLauncherInfoCardFit(together)
                         || NumGet(measured, 12, "Int") > NumGet(rect, 12, "Int")
                         throw Error(face.Heading " copy clips at " percent "% / " mode ".")
                     shadeScale := w / face.BaseWidth
-                    expectedShade := together ? Min(h, Max(1, NumGet(measured, 12, "Int") + Max(1, Round(shadeScale)))) : h
+                    textBottom := NumGet(measured, 12, "Int")
+                    expectedShade := together ? Min(h, Max(1, textBottom + Max(1, Round(20 * shadeScale)))) : h
                     if GetInfoCardShadeHeight(face, dc, card.Text, rect, h, shadeScale) != expectedShade
                         throw Error(face.Heading " shade exceeds fitted copy bounds at " percent "% / " mode ".")
                     if together && mode = "Normal" && (percent = 30 || percent = 70 || percent = 100)
-                        CheckTogetherShadeRaster(w, expectedShade, shadeScale)
+                        CheckTogetherShadeRaster(w, expectedShade, shadeScale, textBottom)
                 }
                 finally
                 {

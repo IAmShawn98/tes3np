@@ -2052,16 +2052,16 @@ GetInfoCardShadeHeight(face, dc, label, rect, height, scale)
         NumPut("Int", NumGet(rect, (A_Index - 1) * 4, "Int"), measured, (A_Index - 1) * 4)
     if !DllCall("DrawTextW", "Ptr", dc, "WStr", label, "Int", -1, "Ptr", measured, "UInt", 0xC10)
         return height
-    return Min(height, Max(1, NumGet(measured, 12, "Int") + Max(1, Round(scale))))
+    ; Allow half of the shared bottom feather to continue past the text.
+    ; This keeps the final line shaded without restoring the full-card block.
+    return Min(height, Max(1, NumGet(measured, 12, "Int") + Max(1, Round(20 * scale))))
 }
 
 PaintLauncherTogetherInfoShade(graphics, width, height, scale, strict := false)
 {
-    ; The fitted height already ends at the last text line. The legacy
-    ; 38-unit bottom feather would fade across several lines of the copy.
-    ; Keep the same color, peak and side/top feather, but soften only the
-    ; final four logical pixels so the last line stays backed by shade.
-    PaintLauncherFeatheredShade(graphics, width, height, scale, 0, 190, 28, 22, 4, strict)
+    ; The fitted text bounds determine only the extent of the shade.
+    ; Both cards use the same color, opacity and feather on every edge.
+    PaintLauncherFeatheredShade(graphics, width, height, scale, , , , , , strict)
 }
 
 PaintInfoCard(handle, target, width, height)
