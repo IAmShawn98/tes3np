@@ -2140,16 +2140,25 @@ expect(
         settings_open,
         'settings.Show("Hide w"',
         'SetPageColorKey(settings, 0x010101)',
-        '    settings.Show()',
+        'PresentPreparedWindow(settings, "", settings.SettingsBackdrop)',
     )
     and 'WinSetTransColor(' not in settings_open
-    and 'if staged\n            RevealPaintedPage(settings)\n        else\n            FinishButtonDisplay()' in settings_open
+    and 'if !staged\n            FinishButtonDisplay()' in settings_open
+    and 'backdrop := CreateGoldPromptBackdrop(owner)' in settings_ui
+    and '+Owner" backdrop.Hwnd' in settings_ui
+    and in_order(settings_open, 'ResizeGoldPromptBackdrop(settings.SettingsBackdrop, LauncherGui)',
+                 'AcquireNativePresentation(settings.SettingsBackdrop)', 'SetPageCompositorCloak(settings, true)',
+                 'PresentPreparedWindow(settings, "", settings.SettingsBackdrop)',
+                 'DllCall("EnableWindow", "Ptr", LauncherGui.Hwnd, "Int", 0)',
+                 'ReleaseNativePresentation(settings, staged)',
+                 'ReleaseNativePresentation(settings.SettingsBackdrop, backdropStage)')
+    and 'backdrop.Destroy()' in settings_ui
     and 'DllCall("EnableWindow", "Ptr", LauncherGui.Hwnd, "Int", 1)' in settings_close
     and in_order(
         settings_close,
         'DllCall("EnableWindow"',
         'try WinActivate("ahk_id " LauncherGui.Hwnd)',
-        'try settings.Destroy()',
+        'try DestroyLauncherSettingsWindow(settings)',
     ),
 )
 launcher_return = section_between(
@@ -2230,11 +2239,13 @@ expect(
         'staged := SetPageCompositorCloak(settings, true)',
         'settings.Show("Hide w"',
         'SetPageColorKey(settings, 0x010101)',
-        '        settings.Show()',
-        'RevealPaintedPage(settings)',
+        'PresentPreparedWindow(settings, "", settings.SettingsBackdrop)',
+        'ReleaseNativePresentation(settings, staged)',
+        'ReleaseNativePresentation(settings.SettingsBackdrop, backdropStage)',
     )
-    and 'if staged\n            RevealPaintedPage(settings)\n        else\n            FinishButtonDisplay()' in settings_open
-    and 'SetPageCompositorCloak(settings, false)' in settings_open,
+    and 'if !staged\n            FinishButtonDisplay()' in settings_open
+    and 'Launcher Settings failed to present a modal backdrop.' in launcher_smoke_tests
+    and 'Launcher Settings close leaked its native backdrop.' in launcher_smoke_tests,
 )
 # Native flicker regressions: inspect the exact owner-redraw and note-row
 # background behavior. The Windows compiled GUI smoke additionally exercises
@@ -4029,7 +4040,7 @@ expect(
              "SetLoadingCardProgress(loading.Panel, message,",
              'DllCall("EnableWindow", "Ptr", launcherHwnd, "Int", 1)',
              'WinActivate("ahk_id " launcherHwnd)',
-             "settings.Hide()", "ApplyLauncherScaleToWindow(false)",
+             "settings.Hide()", "settings.SettingsBackdrop.Hide()", "ApplyLauncherScaleToWindow(false)",
              '"Updating interface text..."', "ApplyAccessibilityTextSize(false)",
              '"Updating readability..."', "ApplyEnhancedReadability()",
              '"UInt", 0x0181)', "RepaintMenuButtons()",
@@ -4080,7 +4091,9 @@ expect(
     and '&& AcquireNativePresentation(LauncherGui)' in font_update
     and 'finally ReleaseNativePresentation(LauncherGui, staged)' in font_update
     and in_order(display_settings, 'RefreshLauncherDisplay("Restoring display settings...", settings)',
-                 'PositionOwnedMenuAtParent(settings, LauncherGui)', "PresentPreparedWindow(settings)",
+                 'PositionOwnedMenuAtParent(settings, LauncherGui)',
+                 'ResizeGoldPromptBackdrop(settings.SettingsBackdrop, LauncherGui)',
+                 'PresentPreparedWindow(settings, "", settings.SettingsBackdrop)',
                  'DllCall("EnableWindow", "Ptr", LauncherGui.Hwnd, "Int", 0)')
     and 'DllCall("IsIconic", "Ptr", LauncherGui.Hwnd, "Int")' in launcher_smoke_tests
     and '"Restoring display settings..."' in launcher_smoke_tests,

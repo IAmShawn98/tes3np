@@ -499,6 +499,38 @@ BuildV016MainSettingsRows(settings)
     return {Rows: mainRows, Extra: copyExtra}
 }
 
+; Settings shares the Character Book's native dimmer and owner chain.
+CreateLauncherSettingsWindow(owner)
+{
+    backdrop := CreateGoldPromptBackdrop(owner)
+    try
+    {
+        settings := CreateAccessibleLayoutGui("+Owner" backdrop.Hwnd " -Caption -Border -MinimizeBox -MaximizeBox +ToolWindow", "tes3np — Launcher Settings")
+        settings.SettingsBackdrop := backdrop
+        return settings
+    }
+    catch
+    {
+        backdrop.Destroy()
+        throw
+    }
+}
+
+DestroyLauncherSettingsWindow(settings)
+{
+    backdrop := settings.SettingsBackdrop
+    try
+    {
+        if LiveInterfaceWindowHwnd(settings)
+            settings.Destroy()
+    }
+    finally
+    {
+        if LiveInterfaceWindowHwnd(backdrop)
+            backdrop.Destroy()
+    }
+}
+
 OpenLauncherSettingsV016(*)
 {
     global LauncherGui, LauncherRequestedScale, LauncherScaleMode, AccessibilityTextSize, FollowWindowsAccessibility, LauncherMorrowindFont, DataFile
@@ -516,33 +548,44 @@ OpenLauncherSettingsV016(*)
     ; Match the existing launcher scale, with the monitor as an upper bound.
     V016SettingsScale := GetV016SettingsFitScale()
 
-    Loop 5
+    settings := 0
+    try
     {
-        settings := CreateAccessibleLayoutGui("+Owner" LauncherGui.Hwnd " -Caption -Border -MinimizeBox -MaximizeBox +ToolWindow", "tes3np — Launcher Settings")
-        settings.MarginX := 0, settings.MarginY := 0
-        settings.BackColor := "010101"
-        settings.MenuButtonScale := V016SettingsScale
-        settings.SavedReadability := IniRead(DataFile, "Accessibility", "EnhancedReadability", "0") = "1" ? 1 : 0
-        settings.SavedReduceMotion := IniRead(DataFile, "Accessibility", "ReduceMotion", "0") = "1" ? 1 : 0
-        V016ReadabilityState := settings.SavedReadability
-        V016FollowWindowsState := FollowWindowsAccessibility ? 1 : 0
+        Loop 5
+        {
+            settings := CreateLauncherSettingsWindow(LauncherGui)
+            settings.MarginX := 0, settings.MarginY := 0
+            settings.BackColor := "010101"
+            settings.MenuButtonScale := V016SettingsScale
+            settings.SavedReadability := IniRead(DataFile, "Accessibility", "EnhancedReadability", "0") = "1" ? 1 : 0
+            settings.SavedReduceMotion := IniRead(DataFile, "Accessibility", "ReduceMotion", "0") = "1" ? 1 : 0
+            V016ReadabilityState := settings.SavedReadability
+            V016FollowWindowsState := FollowWindowsAccessibility ? 1 : 0
 
-        settings.Parchment := settings.Add("Picture", "x" V016S(-12) " y" V016S(-20) " w" V016S(544) " h" V016S(650), A_ScriptDir "\\assets\\controls\\scroll-panel.png")
-        settings.ParchmentExtra := 0
+            settings.Parchment := settings.Add("Picture", "x" V016S(-12) " y" V016S(-20) " w" V016S(544) " h" V016S(650), A_ScriptDir "\\assets\\controls\\scroll-panel.png")
+            settings.ParchmentExtra := 0
 
-        layout := BuildV016MainSettingsRows(settings)
-        copyExtra := layout.Extra
-        GrowV016SettingsParchment(settings, copyExtra)
-        ; Use the measured height, including wrapped text and accessibility
-        ; reflow, before showing the parchment on a smaller monitor.
-        requiredHeight := (V016S(590) + settings.ParchmentExtra + 4) / V016SettingsScale
-        fittedScale := GetV016SettingsFitScale(requiredHeight)
-        if A_Index = 5 || fittedScale >= V016SettingsScale - 0.001
-            break
-        for control in settings
-            UnregisterThemedControl(control)
-        settings.Destroy()
-        V016SettingsScale := fittedScale
+            layout := BuildV016MainSettingsRows(settings)
+            copyExtra := layout.Extra
+            GrowV016SettingsParchment(settings, copyExtra)
+            ; Use the measured height, including wrapped text and accessibility
+            ; reflow, before showing the parchment on a smaller monitor.
+            requiredHeight := (V016S(590) + settings.ParchmentExtra + 4) / V016SettingsScale
+            fittedScale := GetV016SettingsFitScale(requiredHeight)
+            if A_Index = 5 || fittedScale >= V016SettingsScale - 0.001
+                break
+            for control in settings
+                UnregisterThemedControl(control)
+            DestroyLauncherSettingsWindow(settings)
+            settings := 0
+            V016SettingsScale := fittedScale
+        }
+    }
+    catch
+    {
+        if IsObject(settings)
+            DestroyLauncherSettingsWindow(settings)
+        throw
     }
 
     ; Keep both parchment views in the same GUI. The common backdrop is never
@@ -561,9 +604,12 @@ OpenLauncherSettingsV016(*)
     ; that alone does not prevent DWM from presenting its unpainted native
     ; controls on the first visible frame. Cloak before Show and uncloak only
     ; after the completed parchment and themed controls have been painted.
-    staged := SetPageCompositorCloak(settings, true)
+    backdropStage := false, staged := false
     try
     {
+        ResizeGoldPromptBackdrop(settings.SettingsBackdrop, LauncherGui)
+        backdropStage := AcquireNativePresentation(settings.SettingsBackdrop)
+        staged := SetPageCompositorCloak(settings, true)
         AttachSettingsParchmentPainter(settings)
         if V016S(590) + settings.ParchmentExtra > V016SettingsWorkHeight()
             ShowV016SettingsViewport(settings, "Hide")
@@ -577,14 +623,9 @@ OpenLauncherSettingsV016(*)
         ; Apply the unchanged 010101 key directly to the live native handle.
         if !SetPageColorKey(settings, 0x010101)
             throw Error("Could not prepare Launcher Settings transparency.")
-        settings.Show()
+        PresentPreparedWindow(settings, "", settings.SettingsBackdrop)
         DllCall("EnableWindow", "Ptr", LauncherGui.Hwnd, "Int", 0)
-        ; The synchronous page reveal below already paints every child once.
-        ; Scanning/painting all themed buttons *before* that pass doubled the
-        ; work and caused multi-second click delays on complex pages.
-        if staged
-            RevealPaintedPage(settings)
-        else
+        if !staged
             FinishButtonDisplay()
     }
     catch as err
@@ -594,8 +635,8 @@ OpenLauncherSettingsV016(*)
     }
     finally
     {
-        if staged
-            try SetPageCompositorCloak(settings, false)
+        ReleaseNativePresentation(settings, staged)
+        ReleaseNativePresentation(settings.SettingsBackdrop, backdropStage)
     }
 }
 
@@ -634,7 +675,7 @@ CloseLauncherSettingsV016(settings, *)
         try LauncherGui.Show("NA")
         try WinActivate("ahk_id " LauncherGui.Hwnd)
     }
-    try settings.Destroy()
+    try DestroyLauncherSettingsWindow(settings)
 }
 
 V016CheckLabel(state, label)

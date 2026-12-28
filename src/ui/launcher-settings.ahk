@@ -175,7 +175,8 @@ PreviewLauncherSettings(settings, scaleList, textList, readability, reduceMotion
     ; Preview may have moved/rescaled the launcher; return Settings relative
     ; to that CURRENT location, not its pre-preview desktop coordinates.
     PositionOwnedMenuAtParent(settings, LauncherGui)
-    PresentPreparedWindow(settings)
+    ResizeGoldPromptBackdrop(settings.SettingsBackdrop, LauncherGui)
+    PresentPreparedWindow(settings, "", settings.SettingsBackdrop)
     ; Settings is modal again once the preview has been rejected/restored.
     DllCall("EnableWindow", "Ptr", LauncherGui.Hwnd, "Int", 0)
     if saveFailed
@@ -221,6 +222,7 @@ RefreshLauncherDisplay(message, settings)
             DllCall("ShowWindow", "Ptr", launcherHwnd, "Int", 4) ; SW_SHOWNOACTIVATE
         WinActivate("ahk_id " launcherHwnd)
         settings.Hide()
+        settings.SettingsBackdrop.Hide()
         ; WM_SETREDRAW would temporarily remove the visible window style.
         ; The live loading card already covers this repaint.
         ApplyLauncherScaleToWindow(false)

@@ -6323,10 +6323,20 @@ CheckDisplaySettingsAndReleaseNotes()
     LauncherHeading := 0
     control := LauncherGui.Add("Text", "x20 y30 w200 h50", "Display layout smoke")
     CaptureLauncherControlLayout()
-    settings := Gui("-Caption +Owner" LauncherGui.Hwnd)
+    settings := CreateLauncherSettingsWindow(LauncherGui)
+    dim := settings.SettingsBackdrop, dimHwnd := dim.Hwnd, settingsHwnd := settings.Hwnd
     InitButtonPainter()
     try
     {
+        if DllCall("GetWindow", "Ptr", settingsHwnd, "UInt", 4, "Ptr") != dimHwnd
+            || DllCall("GetWindow", "Ptr", dimHwnd, "UInt", 4, "Ptr") != LauncherGui.Hwnd
+            || DllCall("IsWindowVisible", "Ptr", dimHwnd)
+            throw Error("Launcher Settings backdrop was not created as a hidden owned group.")
+        key := Buffer(4, 0), alpha := Buffer(1, 0), flags := Buffer(4, 0)
+        if !DllCall("GetLayeredWindowAttributes", "Ptr", dimHwnd,
+            "Ptr", key, "Ptr", alpha, "Ptr", flags, "Int")
+            || NumGet(alpha, 0, "UChar") != 165 || NumGet(flags, 0, "UInt") != 2
+            throw Error("Launcher Settings backdrop differs from the Character Book opacity.")
         for step, percent in [50, 100, 0, 0]
         {
             LauncherScaleMode := percent ? "Manual" : "Auto"
@@ -6334,8 +6344,23 @@ CheckDisplaySettingsAndReleaseNotes()
                 LauncherRequestedScale := percent
             if step != 2
             {
-                settings.Show("w280 h170")
+                settings.Show("Hide w280 h170")
+                PositionOwnedMenuAtParent(settings, LauncherGui)
+                ResizeGoldPromptBackdrop(dim, LauncherGui)
+                PresentPreparedWindow(settings, "", dim)
                 DllCall("EnableWindow", "Ptr", LauncherGui.Hwnd, "Int", 0)
+                bounds := Buffer(16, 0)
+                if !DllCall("GetWindowRect", "Ptr", LauncherGui.Hwnd, "Ptr", bounds)
+                    throw OSError()
+                rx := NumGet(bounds, 0, "Int"), ry := NumGet(bounds, 4, "Int")
+                AssertGoldPromptWindowRect(dimHwnd, rx, ry,
+                    NumGet(bounds, 8, "Int") - rx, NumGet(bounds, 12, "Int") - ry)
+                if !DllCall("IsWindowVisible", "Ptr", dimHwnd)
+                    || !DllCall("IsWindowVisible", "Ptr", settingsHwnd)
+                    || DllCall("IsWindowEnabled", "Ptr", LauncherGui.Hwnd)
+                    || !DllCall("IsWindowEnabled", "Ptr", settingsHwnd)
+                    || ReadNativeCloakState(dimHwnd) != 0
+                    throw Error("Launcher Settings failed to present a modal backdrop.")
             }
             faceCount := ButtonFaces.Count
             message := step = 2 ? "Restoring display settings..."
@@ -6347,12 +6372,14 @@ CheckDisplaySettingsAndReleaseNotes()
             if !DllCall("IsWindowVisible", "Ptr", LauncherGui.Hwnd, "Int")
                 || !DllCall("IsWindowEnabled", "Ptr", LauncherGui.Hwnd, "Int")
                 || DllCall("IsIconic", "Ptr", LauncherGui.Hwnd, "Int")
-                || DllCall("IsWindowVisible", "Ptr", settings.Hwnd, "Int") || ButtonFaces.Count != faceCount
+                || DllCall("IsWindowVisible", "Ptr", settings.Hwnd, "Int")
+                || DllCall("IsWindowVisible", "Ptr", dimHwnd, "Int") || ButtonFaces.Count != faceCount
                 throw Error("Display refresh did not restore the live launcher or release its loading card.")
         }
         ; This was invisible to prior tests: WM_SETREDRAW(FALSE) can strip
         ; WS_VISIBLE off the top-level Settings GUI underneath its cover.
-        settings.Show("w280 h170")
+        ResizeGoldPromptBackdrop(dim, LauncherGui)
+        PresentPreparedWindow(settings, "w280 h170", dim)
         settings.Add("Text", "x15 y20 w220 h30", "Settings transition visibility smoke")
         previousSettingsHwnd := V016SettingsGuiHwnd
         V016SettingsGuiHwnd := settings.Hwnd
@@ -6374,8 +6401,10 @@ CheckDisplaySettingsAndReleaseNotes()
     finally
     {
         DllCall("EnableWindow", "Ptr", LauncherGui.Hwnd, "Int", 1)
-        settings.Destroy()
+        DestroyLauncherSettingsWindow(settings)
     }
+    if DllCall("IsWindow", "Ptr", settingsHwnd) || DllCall("IsWindow", "Ptr", dimHwnd)
+        throw Error("Launcher Settings close leaked its native backdrop.")
     longWord := ""
     Loop 180
         longWord .= "M"
