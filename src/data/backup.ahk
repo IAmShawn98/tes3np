@@ -2,7 +2,10 @@
 ; Local settings continue to use Windows DPAPI; never log backup contents.
 TransferLauncherData(*)
 {
-    global CharacterPage
+    global CharacterPage, Profiles
+    ; Reject a stale deferred action if the list became populated.
+    if Profiles.Length
+        return
     ; The Character Book uses the same guarded portable restore as Settings.
     ; Legacy INI remains available only when there are no current characters.
     RunPortableLauncherDataAction("import", CharacterPage, true)

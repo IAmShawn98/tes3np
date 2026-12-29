@@ -437,7 +437,11 @@ def check(allow_missing_payload: bool = False) -> None:
             and 'MoveMeasuredBookAction(page.BookCloseButton, 885 - footer.CloseWidth, footerY,' in character_ui
             and 'AddStyledButton(CharacterPage, 795, 575, 90, 30, "Close", CloseCharacterPage)' in character_ui
             and 'DataTransferButton.Text := "Import Data"' in character_ui
-            and 'SetBookControlVisible(DataTransferButton, true)' in character_ui
+            and 'UpdateCharacterBookImportVisibility()' in character_ui
+            and 'visible := !Profiles.Length' in character_ui
+            and 'DataTransferButton.Enabled := visible' in character_ui
+            and 'SetBookControlVisible(DataTransferButton, visible)' in character_ui
+            and 'SetBookControlVisible(DataTransferButton, true)' not in character_ui
             and "Click on the tick box before one of your characters" not in character_ui
         ),
         "favorite notice included in portable backup": (

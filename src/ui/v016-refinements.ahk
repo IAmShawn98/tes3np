@@ -334,6 +334,7 @@ ApplyV016CharacterLayout(*)
         NormalCharacterAddY(Profiles.Length, Profiles.Length >= MaxCharacters),
         NormalCharacterAddWidth(Profiles.Length), 30)
     MoveStyledButton(DataTransferButton, 70, Profiles.Length ? 540 : 237, 370, 30)
+    UpdateCharacterBookImportVisibility()
     MoveStyledButton(WipeCharacterButton, 70, 575, 370, 30)
     V016CharacterLayoutApplied := true
 }
@@ -829,7 +830,7 @@ OpenAppDataSettingsV016(settings, *)
         return
     ; Snapshot the current parchment and suspend redraw while controls change.
     ; Quick cached transitions keep the old frame, without a loading card.
-    BeginInterfaceUpdate(settings, "Opening Launcher Data...", false)
+    BeginInterfaceUpdate(settings, "Opening Launcher Data...", false, 0, false, !V016SettingsDataControls.Length)
     try
     {
     SetV016SettingsScroll(settings)
@@ -840,6 +841,10 @@ OpenAppDataSettingsV016(settings, *)
         V016SettingsDataControls := layout.Rows
         AttachSettingsParchmentPainter(settings)
         copyExtra := layout.Extra
+        ; Prepare destination visibility before changing the parchment size.
+        for index, control in V016SettingsMainControls
+            if index > 1
+                SetBookControlVisible(control, false)
         if GrowV016SettingsParchment(settings, copyExtra)
         {
             if settings.HasOwnProp("V016ScrollLimit") || V016S(590) + settings.ParchmentExtra > V016SettingsWorkHeight()

@@ -1,6 +1,6 @@
 ﻿; Buffered interface updates and loading feedback.
 
-BeginInterfaceUpdate(gui := 0, message := "", showLoading := false, totalSteps := 0, foregroundOnly := false)
+BeginInterfaceUpdate(gui := 0, message := "", showLoading := false, totalSteps := 0, foregroundOnly := false, reserveResize := false)
 {
     global CharacterPage, InterfaceUpdating, InterfaceUpdateDepth, InterfaceFrameCover, InterfaceUpdateGui, InterfaceCompletedSteps, InterfaceTotalSteps
     global InterfaceParentRedrawSuppressed
@@ -36,7 +36,10 @@ BeginInterfaceUpdate(gui := 0, message := "", showLoading := false, totalSteps :
         InterfaceTotalSteps := Max(1, totalSteps ? totalSteps : DefaultLoadingSteps(InterfaceUpdateGui, message))
         InterfaceUpdating := true
         SetInterfaceLoadingText("Waiting for Jiub...")
-        InterfaceFrameCover := CaptureInterfaceFrame(InterfaceUpdateGui, showLoading)
+        destination := reserveResize ? InterfaceResizeDestination(InterfaceUpdateGui) : 0
+        InterfaceFrameCover := IsObject(destination)
+            ? CaptureInterfaceFrame(InterfaceUpdateGui, showLoading, destination)
+            : CaptureInterfaceFrame(InterfaceUpdateGui, showLoading)
         ; Keep the completed frame above the real owner. Top-level
         ; WM_SETREDRAW(FALSE) removes WS_VISIBLE and disturbs owned windows.
         if message != ""
@@ -45,6 +48,41 @@ BeginInterfaceUpdate(gui := 0, message := "", showLoading := false, totalSteps :
             SetTimer(ShowSlowInterfaceLoading, -Max(1, 120 - (A_TickCount - startedAt)))
     }
     finally Critical(previousCritical)
+}
+
+; Only measured Book and Settings transitions opt in. Their final heights
+; are not known before the old frame is captured; reserve the maximum
+; onscreen vertical lane, not the whole monitor. Book resize re-centers
+; at the launcher, while Settings retains its top-left and may add a scrollbar.
+; The capture remains memory-only and is released by EndInterfaceUpdate.
+InterfaceResizeDestination(gui)
+{
+    global CharacterPage, LauncherGui
+    hwnd := LiveInterfaceWindowHwnd(gui)
+    if !hwnd
+        return 0
+    rect := Buffer(16, 0)
+    if !DllCall("GetWindowRect", "Ptr", hwnd, "Ptr", rect)
+        return 0
+    x := NumGet(rect, 0, "Int"), y := NumGet(rect, 4, "Int")
+    width := NumGet(rect, 8, "Int") - x, height := NumGet(rect, 12, "Int") - y
+    book := IsObject(CharacterPage) && gui = CharacterPage
+    ownerRect := Buffer(16, 0)
+    owner := LiveInterfaceWindowHwnd(LauncherGui)
+    if !owner || !DllCall("GetWindowRect", "Ptr", owner, "Ptr", ownerRect)
+        return 0
+    ox := NumGet(ownerRect, 0, "Int"), oy := NumGet(ownerRect, 4, "Int")
+    ow := NumGet(ownerRect, 8, "Int") - ox, oh := NumGet(ownerRect, 12, "Int") - oy
+    monitor := MonitorFromPoint(ox + ow // 2, oy + oh // 2)
+    MonitorGetWorkArea(monitor, &left, &top, &right, &bottom)
+    if book
+        return {X: Max(left, Min(right - width, ox + (ow - width) // 2)),
+            Y: top, Width: width, Height: bottom - top}
+    ; Existing Settings Show retains its top-left. Limit the extra native
+    ; capture to the visible monitor lane and possible vertical scrollbar.
+    extraWidth := DllCall("GetSystemMetrics", "Int", 2, "Int")
+    return {X: x, Y: y, Width: Max(width, Min(right - x, width + extraWidth)),
+        Height: Max(height, bottom - y)}
 }
 
 LiveInterfaceWindowHwnd(window)
@@ -145,8 +183,8 @@ CaptureInterfaceFrame(sourceWindow, showLoading := false, destination := unset)
     DllCall("ClientToScreen", "Ptr", sourceWindow.Hwnd, "Ptr", origin)
     x := NumGet(origin, 0, "Int")
     y := NumGet(origin, 4, "Int")
-    ; Source bounds anchor the progress card. The optional target is used ONLY
-    ; for display Preview/Restore: capture the full union from the desktop
+    ; Source bounds anchor the progress card. For display Preview/Restore
+    ; and opted-in measured resize transitions capture the full union from the desktop
     ; BEFORE any owned image, dim or loading card is shown. This avoids
     ; recapturing our own overlay and avoids a synthetic black filler.
     sourceX := x, sourceY := y, sourceWidth := width, sourceHeight := height
@@ -201,7 +239,8 @@ CaptureInterfaceFrame(sourceWindow, showLoading := false, destination := unset)
         PresentPreparedWindow(cover, "NA x" x " y" y " w" width " h" height)
         DllCall("SetWindowPos", "Ptr", cover.Hwnd, "Ptr", 0, "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x13)
         frame := {Gui: cover, Face: face, Bitmap: bitmap, Dim: 0, Card: 0, Panel: 0,
-            X: x, Y: y, Width: width, Height: height, Expanded: expanded}
+            X: x, Y: y, Width: width, Height: height, Expanded: expanded,
+            SourceX: sourceX, SourceY: sourceY, SourceWidth: sourceWidth, SourceHeight: sourceHeight}
         if showLoading
         {
             ; Keep progress over the old, complete launcher rather than
@@ -542,7 +581,7 @@ EnsureInterfaceLoading()
         return
     frame := InterfaceFrameCover
     SetInterfaceLoadingText("Waiting for Jiub...")
-    try loading := CreateLoadingCard(frame.Gui, frame.X, frame.Y, frame.Width, frame.Height)
+    try loading := CreateLoadingCard(frame.Gui, frame.SourceX, frame.SourceY, frame.SourceWidth, frame.SourceHeight)
     catch Error as err
     {
         try ReportLoadingFailure(err)

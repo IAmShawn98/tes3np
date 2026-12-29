@@ -459,16 +459,19 @@ ApplyExtendedBookArtwork(page, extra)
     try
     {
         candidate := CreateExtendedBookArtwork(BookArtworkSource(page), extra)
-        encoder := Buffer(16, 0)
-        if DllCall("ole32\CLSIDFromString",
-            "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", encoder)
-            || DllCall("gdiplus\GdipSaveImageToFile", "Ptr", candidate,
-                "WStr", temporary, "Ptr", encoder, "Ptr", 0)
-            throw Error("Could not encode extended Book artwork.")
-        ; The image is ready before changing the visible Picture rectangle.
+        ; The normal keyed-picture path already prepares its own image.
+        ; Encode the full unkeyed extension only if that path fails.
         page.BookBackground.Move(, , BookS(960), BookS(650 + extra))
         if !TryLoadBookPicture(page, candidate)
+        {
+            encoder := Buffer(16, 0)
+            if DllCall("ole32\CLSIDFromString",
+                "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", encoder)
+                || DllCall("gdiplus\GdipSaveImageToFile", "Ptr", candidate,
+                    "WStr", temporary, "Ptr", encoder, "Ptr", 0)
+                throw Error("Could not encode extended Book artwork.")
             page.BookBackground.Value := temporary
+        }
         page.BookExtra := extra
         ButtonPaint.BookExtended := candidate
         candidate := 0

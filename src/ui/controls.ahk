@@ -432,9 +432,11 @@ DispatchDeferredThemedAction(handle, face, identity := 0)
 
 InvokeThemedButtonAction(face)
 {
+    global CharacterPage
     if ButtonNeedsRenderCover(face)
     {
-        BeginInterfaceUpdate(face.Gui, LoadingMessageForButton(face), true, LoadingStepsForButton(face))
+        reserveResize := IsObject(CharacterPage) && face.Gui = CharacterPage
+        BeginInterfaceUpdate(face.Gui, LoadingMessageForButton(face), true, LoadingStepsForButton(face), false, reserveResize)
         try face.Action.Call()
         finally EndInterfaceUpdate()
     }

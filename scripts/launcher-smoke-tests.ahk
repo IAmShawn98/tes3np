@@ -4123,7 +4123,7 @@ CheckTenCharacterBookExpansion()
         SetAccessibleTextFont(page, "s10 Bold", LauncherThemeFont())
         AddCharacterButton := page.Add("Text", "x70 y462 w120 h30", "Add character")
         WipeCharacterButton := page.Add("Text", "x70 y575 w370 h30", "Reset Character List")
-        DataTransferButton := page.Add("Text", "x70 y540 w370 h30", "Import Data")
+        DataTransferButton := AddStyledButton(page, 70, 540, 370, 30, "Import Data", (*) => 0)
         page.BookCloseButton := page.Add("Text", "x795 y575 w90 h30", "Close")
         ScaleOwnedMenuContent(page, 0.5)
         page.BookBackground.Value := GetBookSmokeArtworkPath()
@@ -4140,6 +4140,10 @@ CheckTenCharacterBookExpansion()
             CharacterListPage := pageNumber
             if !ReflowAccessiblePopulatedCharacters()
                 throw Error("Could not reflow a measured character page.")
+            importFace := ButtonFaces[DataTransferButton.Hwnd]
+            if DataTransferButton.Visible || DataTransferButton.Enabled
+                || importFace.Control.Visible || (importFace.HasOwnProp("Label") && IsObject(importFace.Label) && importFace.Label.Visible)
+                throw Error("Populated book exposes Import Data.")
             rightY := BookHeadingCopyY(page.BookExtensionHeading, 525, 355, 30, 80)
             rightH := Max(BookS(48), MeasureAccessibleWrappedText(page.BookExtensionDescription,
                 page.BookExtensionDescription.Text, BookS(351)) + BookS(4))
@@ -4237,6 +4241,19 @@ CheckTenCharacterBookExpansion()
             || exportX != BookS(70) || exportY != BookS(540) || exportW != BookS(370)
             || resetX != BookS(70) || resetY != BookS(575) || resetW != BookS(370)
             throw Error("Normal footer anchors were not restored.")
+        ; Exercise the actual empty/populated visibility contract without
+        ; invoking the import picker or mutating any real character data.
+        populatedProfiles := Profiles
+        Profiles := []
+        UpdateCharacterBookImportVisibility()
+        if !DataTransferButton.Visible || !DataTransferButton.Enabled || !importFace.Control.Visible
+            || (importFace.HasOwnProp("Label") && IsObject(importFace.Label) && !importFace.Label.Visible)
+            throw Error("Empty book failed to retain Import Data.")
+        Profiles := populatedProfiles
+        UpdateCharacterBookImportVisibility()
+        if DataTransferButton.Visible || DataTransferButton.Enabled || importFace.Control.Visible
+            || (importFace.HasOwnProp("Label") && IsObject(importFace.Label) && importFace.Label.Visible)
+            throw Error("Repopulated book exposes Import Data.")
 
     }
     finally
@@ -5014,6 +5031,9 @@ CheckExtremeDisplayFrameCoverage()
                 throw Error("The full desktop-union screenshot could not be captured.")
             if frame.Expanded != testcase.Expanded
                 throw Error("The capture did not recognize an extreme-size transition.")
+            if frame.SourceX != testcase.X || frame.SourceY != testcase.Y
+                || frame.SourceWidth != testcase.Width || frame.SourceHeight != testcase.Height
+                throw Error("Expanded frame lost its original loading-card anchor.")
             bounds := Buffer(16, 0)
             if !DllCall("GetWindowRect", "Ptr", frame.Gui.Hwnd, "Ptr", bounds, "Int")
                 throw OSError()
@@ -6604,9 +6624,16 @@ CheckDisplaySettingsAndReleaseNotes()
         V016SettingsGuiHwnd := settings.Hwnd
         try
         {
-            BeginInterfaceUpdate(settings, "Settings transition", false)
+            plannedCover := InterfaceResizeDestination(settings)
+            BeginInterfaceUpdate(settings, "Settings transition", false, 0, false, true)
             try
             {
+                if !IsObject(plannedCover) || !IsObject(InterfaceFrameCover)
+                    throw Error("Settings resize cover is unavailable.")
+                if InterfaceFrameCover.X > plannedCover.X || InterfaceFrameCover.Y > plannedCover.Y
+                    || InterfaceFrameCover.X + InterfaceFrameCover.Width < plannedCover.X + plannedCover.Width
+                    || InterfaceFrameCover.Y + InterfaceFrameCover.Height < plannedCover.Y + plannedCover.Height
+                    throw Error("Settings resize cover does not contain its destination lane.")
                 if IsObject(InterfaceFrameCover)
                     && !DllCall("user32\IsWindowVisible", "Ptr", settings.Hwnd, "Int")
                     throw Error("Covered Settings unexpectedly lost WS_VISIBLE.")

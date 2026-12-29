@@ -73,7 +73,8 @@ GetBookFooterMetrics(page)
         Fits: add.Width <= 370 && wipe.Width <= 370 && transfer.Width <= 370 && close.Width <= 370}
 }
 
-; Import and Reset belong to the populated footer. Add follows the visible rows.
+; Retain the approved populated row/pagination budget; the reserved Import
+; lane is intentionally empty, with Reset still anchored beside Close.
 PlanCharacterBookActionStack(footerY, footer)
 {
     transferY := footerY - 5 - footer.TransferHeight
@@ -101,7 +102,7 @@ MoveMeasuredBookAction(control, x, y, width, height)
 ; Each column requests only the extra space it actually needs. The common
 ; parent takes the larger request, retains the approved footer gaps, and
 ; never silently reduces text or launcher scale to fit the monitor.
-SetCharacterBookLayoutExtra(side, required)
+SetCharacterBookLayoutExtra(side, required, editorArtwork := unset)
 {
     global CharacterPage, LauncherGui, Profiles, AddCharacterButton
     global WipeCharacterButton, DataTransferButton
@@ -160,14 +161,30 @@ SetCharacterBookLayoutExtra(side, required)
             return false
         }
     }
-    if extra != oldExtra
+    ; The editor can request its final art together with its measured height.
+    ; Avoid generating the extended list art only to immediately replace it.
+    oldEditorArtwork := page.HasOwnProp("BookEditorArtwork") && page.BookEditorArtwork
+    ; HideProfileEditor scopes this request to the synchronous Extensions
+    ; reflow, including its fallback height. All other callers retain the
+    ; existing artwork unless they explicitly supply an editor selection.
+    if !IsSet(editorArtwork) && side = "Macros" && page.HasOwnProp("BookRestoringListArtwork")
+        editorArtwork := false
+    artworkChanged := IsSet(editorArtwork) && editorArtwork != oldEditorArtwork
+    if extra != oldExtra || artworkChanged
     {
+        if artworkChanged
+            page.BookEditorArtwork := editorArtwork
         try ApplyExtendedBookArtwork(page, extra)
         catch Error as err
         {
+            if artworkChanged
+                page.BookEditorArtwork := oldEditorArtwork
             page.BookExpansionFailure := "Artwork extension failed: " err.Message
             return false
         }
+    }
+    if extra != oldExtra
+    {
         ; WM_SETREDRAW(FALSE) removes WS_VISIBLE during the existing
         ; character refresh transaction. Resize even then, otherwise the
         ; larger Picture is clipped by the stale 650px parent after reveal.
@@ -516,30 +533,17 @@ RefreshProfiles()
         MoveMeasuredBookAction(AddCharacterButton, 70, actionY, addMetrics.Width, addMetrics.Height)
         transferY := Profiles.Length ? PlanCharacterBookActionStack(575, GetBookFooterMetrics(CharacterPage)).TransferY
             : actionY + addMetrics.Height + 5
-        ; The transfer action shares the full-width left lane in both states.
-        ; MoveStyledButton updates both the native and painted face.
-        ; Hide the existing painted face while the single transfer control moves.
-        ; Otherwise its old location can remain drawn as a second (ghost) button.
-        if ButtonFaces.Has(DataTransferButton.Hwnd)
-        {
-            transferFace := ButtonFaces[DataTransferButton.Hwnd]
-            try transferFace.Control.Visible := false
-            try transferFace.Label.Visible := false
-        }
+        ; Hide all native/painted layers while moving. Only the empty view
+        ; can reveal the single Import Data action after measured reflow.
+        SetBookControlVisible(DataTransferButton, false)
         MoveMeasuredBookAction(DataTransferButton, 70, transferY, 370, transferMetrics.Height)
-        if ButtonFaces.Has(DataTransferButton.Hwnd)
-        {
-            transferFace := ButtonFaces[DataTransferButton.Hwnd]
-            try transferFace.Control.Visible := true
-            try transferFace.Label.Visible := true
-        }
         ; EndInterfaceUpdate repaints the old and new button positions together.
         WipeCharacterButton.Visible := Profiles.Length > 0
         if Profiles.Length > 0
             MoveStyledButton(WipeCharacterButton, 70, 575, 370, 30)
         CharacterLimitNotice.Visible := Profiles.Length >= MaxCharacters
         DataTransferButton.Text := "Import Data"
-        SetBookControlVisible(DataTransferButton, true)
+        UpdateCharacterBookImportVisibility()
         ; Changing the native control text does not update the separately painted
         ; Morrowind button face. Keep both layers synchronized after Import Data.
         if ButtonFaces.Has(DataTransferButton.Hwnd)
@@ -737,6 +741,14 @@ RefreshCharacterCardFrames(rows, height)
     finally DllCall("gdi32\DeleteObject", "Ptr", bitmap)
 }
 
+UpdateCharacterBookImportVisibility()
+{
+    global Profiles, DataTransferButton
+    visible := !Profiles.Length
+    DataTransferButton.Enabled := visible
+    SetBookControlVisible(DataTransferButton, visible)
+}
+
 ReflowAccessiblePopulatedCharacters()
 {
     global CharacterPage, CharacterRows, CharacterDescription, Profiles
@@ -744,6 +756,7 @@ ReflowAccessiblePopulatedCharacters()
     global CharacterLimitNotice, MaxCharacters, CharacterListPage
     if !IsObject(CharacterPage) || !CharacterRows.Length
         return false
+    UpdateCharacterBookImportVisibility()
     if !Profiles.Length
     {
         SetCharacterBookLayoutExtra("Characters", 0)
@@ -1204,9 +1217,23 @@ HideProfileEditor()
     for control in EditorControls
         try control.Visible := false
     try LaunchSettingsHeading.Visible := false
-    if IsObject(CharacterPage) && CharacterPage.HasOwnProp("BookBackground")
-        SetCharacterBookEditorArtwork(CharacterPage, false)
-    ShowMacroBookPanel()
+    page := CharacterPage
+    if !IsObject(page) || !page.HasOwnProp("BookBackground")
+        || !page.HasOwnProp("BookEditorArtwork") || !page.BookEditorArtwork
+    {
+        ShowMacroBookPanel()
+        return
+    }
+    ; Combine the return to list artwork with the measured Extensions height.
+    ; If no layout call occurs (e.g. uninitialized controls), the final
+    ; setter is the existing fallback. Always clear the scoped request.
+    page.BookRestoringListArtwork := true
+    try ShowMacroBookPanel()
+    finally
+    {
+        try SetCharacterBookEditorArtwork(page, false)
+        finally page.DeleteProp("BookRestoringListArtwork")
+    }
 }
 
 CloseCharacterPage(*)
@@ -1244,7 +1271,7 @@ EditProfile(index, *)
     }
     CancelCharacterRowNameEdit()
     layoutReady := false
-    BeginInterfaceUpdate(0, "Loading character settings...", true)
+    BeginInterfaceUpdate(0, "Loading character settings...", true, 0, false, true)
     try
     {
         profile := index ? Profiles[index] : NewCharacterProfile()
@@ -1482,14 +1509,14 @@ ReflowProfileEditor()
     plan := PlanBookEditorGeometry(LaunchSettingsHeading,
         CharacterPage.BookEditorHeadingText, controls, measured)
     ; Reuse the right-column allocation because Macro Book is hidden.
-    if !plan.FitsWidth || !SetCharacterBookLayoutExtra("Macros", plan.Extra)
+    if !plan.FitsWidth || !SetCharacterBookLayoutExtra("Macros", plan.Extra, true)
     {
         ; Try measured compact rows before revealing any clipped layout.
         ; Never apply a plan whose artwork extension could not be allocated.
         measured := true
         plan := PlanBookEditorGeometry(LaunchSettingsHeading,
             CharacterPage.BookEditorHeadingText, controls, measured, true)
-        if !plan.FitsWidth || !SetCharacterBookLayoutExtra("Macros", plan.Extra)
+        if !plan.FitsWidth || !SetCharacterBookLayoutExtra("Macros", plan.Extra, true)
             return false
     }
     LaunchSettingsHeading.Text := plan.Title
@@ -1838,7 +1865,7 @@ InstallOriginalCharacterPortrait(source, destination := "")
 
 CloseProfileEditor(*)
 {
-    BeginInterfaceUpdate(0, "Closing character editor...")
+    BeginInterfaceUpdate(0, "Closing character editor...", false, 0, false, true)
     try HideProfileEditor()
     finally EndInterfaceUpdate()
 }
@@ -1963,7 +1990,7 @@ SaveProfileEditor(index, fields, *)
     saved := false
     try
     {
-        BeginInterfaceUpdate(0, "Saving character...", true)
+        BeginInterfaceUpdate(0, "Saving character...", true, 0, false, true)
         if index
             Profiles[index] := profile
         else
