@@ -1201,7 +1201,8 @@ CheckResetRestartHandoffFixture()
     DirCreate(root)
     try
     {
-        for mode in ["success", "uncommitted", "root-present", "parent-failure"]
+        for mode in ["success", "uncommitted", "root-present", "parent-failure",
+            "restore-success", "restore-changed", "restore-missing"]
             if !CheckResetRestartHandoffCase(root, mode)
                 return false
         return true
@@ -1218,6 +1219,13 @@ CheckResetRestartHandoffCase(root, mode)
     DirCreate(folder)
     if mode = "root-present"
         DirCreate(profile)
+    restoreHash := ""
+    if InStr(mode, "restore-") = 1
+    {
+        DirCreate(profile)
+        FileAppend("synthetic restored settings", profile "\settings.ini", "UTF-8-RAW")
+        restoreHash := LauncherSettingsIdentity(profile "\settings.ini")
+    }
     eventName := "Local\TES3NP.Reset.Fixture." NewLauncherFileId()
     release := 0, parent := 0, waiter := 0
     powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -1230,11 +1238,16 @@ CheckResetRestartHandoffCase(root, mode)
         birth := ProcessCreationStamp(parent.ProcessHandle)
         replacementScript := "[IO.File]::WriteAllText('" PsQuote(marker) "','fresh')"
         replacementArgs := "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " ResetRestartEncodedCommand(replacementScript)
-        waiter := StartResetRestartWorker(parent.PID, birth, powershell, replacementArgs, folder, profile, false, mode = "uncommitted" ? 3000 : 15000)
+        waiter := StartResetRestartWorker(parent.PID, birth, powershell, replacementArgs, folder, profile, false,
+            mode = "uncommitted" ? 3000 : 15000, restoreHash)
         if mode != "uncommitted"
             CommitResetRestartWorker(waiter)
         if FileExist(marker) || GameProcessWaitState(parent.ProcessHandle) != "running"
             return false
+        if mode = "restore-changed"
+            FileAppend("changed", profile "\settings.ini", "UTF-8-RAW")
+        else if mode = "restore-missing"
+            FileDelete(profile "\settings.ini")
         DllCall("SetEvent", "Ptr", release)
         if DllCall("WaitForSingleObject", "Ptr", parent.ProcessHandle, "UInt", 7000, "UInt") != 0
             || DllCall("WaitForSingleObject", "Ptr", waiter.ProcessHandle, "UInt", 10000, "UInt") != 0
@@ -1242,7 +1255,7 @@ CheckResetRestartHandoffCase(root, mode)
         code := 0
         if !DllCall("GetExitCodeProcess", "Ptr", waiter.ProcessHandle, "UInt*", &code)
             return false
-        if mode != "success"
+        if mode != "success" && mode != "restore-success"
             return code = (mode = "uncommitted" ? 2 : 1) && !FileExist(marker)
         if code != 0
             return false

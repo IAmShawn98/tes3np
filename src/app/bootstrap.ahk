@@ -280,7 +280,7 @@ NewResetRestartEvent(name)
     return handle
 }
 
-ResetRestartWorkerScript(pid, birth, executable, arguments, directory, root, readyName, commitName, showFailure := true, commitTimeout := 15000)
+ResetRestartWorkerScript(pid, birth, executable, arguments, directory, root, readyName, commitName, showFailure := true, commitTimeout := 15000, restoreHash := "")
 {
     ; All strings are single-quoted PowerShell literals, then UTF-16 encoded.
     ; No discovered cmdlets, script files, raw user arguments, or shell dispatch.
@@ -291,19 +291,37 @@ ResetRestartWorkerScript(pid, birth, executable, arguments, directory, root, rea
     script .= "if ($parent.StartTime.ToFileTimeUtc() -ne " birth ") { throw 'Wrong parent.' }`n"
     script .= "$null=$ready.Set()`nif (!$commit.WaitOne(" Max(1, Min(15000, commitTimeout)) ")) { exit 2 }`n$committed=$true`n"
     script .= "if (!$parent.WaitForExit(20000) -or $parent.ExitCode -ne 0) { throw 'Parent did not exit cleanly.' }`n"
-    script .= "try { $null=[IO.File]::GetAttributes('" PsQuote(root) "'); throw 'Reset directory exists.' } "
-    script .= "catch { $cause=$_.Exception; while ($null -ne $cause.InnerException) { $cause=$cause.InnerException }; if ($cause -isnot [IO.FileNotFoundException] -and $cause -isnot [IO.DirectoryNotFoundException]) { throw } }`n"
+    if restoreHash = ""
+    {
+        script .= "try { $null=[IO.File]::GetAttributes('" PsQuote(root) "'); throw 'Reset directory exists.' } "
+        script .= "catch { $cause=$_.Exception; while ($null -ne $cause.InnerException) { $cause=$cause.InnerException }; if ($cause -isnot [IO.FileNotFoundException] -and $cause -isnot [IO.DirectoryNotFoundException]) { throw } }`n"
+    }
+    else
+    {
+        if !RegExMatch(restoreHash, "i)^[0-9a-f]{64}$")
+            throw Error("Restore restart requires a verified settings identity.")
+        script .= "$root='" PsQuote(root) "'`n$attrs=[IO.File]::GetAttributes($root)`n"
+        script .= "if (($attrs -band 1040) -ne 16) { throw 'Invalid restored profile directory.' }`n"
+        script .= "$settings=[IO.Path]::Combine($root,'settings.ini')`n$attrs=[IO.File]::GetAttributes($settings)`n"
+        script .= "if (($attrs -band 1040) -ne 0) { throw 'Invalid restored settings file.' }`n"
+        script .= "$stream=[IO.File]::OpenRead($settings)`n$hasher=$null`ntry { if ($stream.Length -gt 4194304) { throw 'Oversized restored settings.' }; $hasher=[Security.Cryptography.SHA256]::Create(); $actual=[BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-',''); if ($actual -ne '" restoreHash "') { throw 'Restored settings changed.' } } finally { $stream.Dispose(); if ($null -ne $hasher) { $hasher.Dispose() } }`n"
+    }
     script .= "$start=[Diagnostics.ProcessStartInfo]::new()`n$start.FileName='" PsQuote(executable) "'`n"
     script .= "$start.Arguments='" PsQuote(arguments) "'`n$start.WorkingDirectory='" PsQuote(directory) "'`n"
     script .= "$start.UseShellExecute=$false`n$replacement=[Diagnostics.Process]::Start($start)`n"
     script .= "if ($null -eq $replacement) { throw 'Restart failed.' }`n$replacement.Dispose()`nexit 0`n} catch {`n"
     if showFailure
-        script .= "if ($committed) { try { $null=[Reflection.Assembly]::Load('System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089'); $null=[Windows.Forms.MessageBox]::Show('AppData was reset, but TES3NP could not restart. Please reopen TES3NP manually.','tes3np - Reset AppData') } catch {} }`n"
+    {
+        failureText := restoreHash = "" ? "AppData was reset, but TES3NP could not restart. Please reopen TES3NP manually."
+            : "Launcher data was imported, but TES3NP could not restart. Please reopen TES3NP manually."
+        title := restoreHash = "" ? "tes3np - Reset AppData" : "tes3np - Import Launcher Data"
+        script .= "if ($committed) { try { $null=[Reflection.Assembly]::Load('System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089'); $null=[Windows.Forms.MessageBox]::Show('" PsQuote(failureText) "','" PsQuote(title) "') } catch {} }`n"
+    }
     script .= "exit 1`n} finally { foreach ($item in @($parent,$ready,$commit)) { if ($null -ne $item) { $item.Dispose() } } }"
     return script
 }
 
-StartResetRestartWorker(pid, birth, executable, arguments, directory, root, showFailure := true, commitTimeout := 15000)
+StartResetRestartWorker(pid, birth, executable, arguments, directory, root, showFailure := true, commitTimeout := 15000, restoreHash := "")
 {
     if !pid || !birth || !FileExist(executable)
         throw Error("Reset restart identity is unavailable.")
@@ -314,7 +332,7 @@ StartResetRestartWorker(pid, birth, executable, arguments, directory, root, show
     {
         job.Ready := NewResetRestartEvent(readyName)
         job.Commit := NewResetRestartEvent(commitName)
-        script := ResetRestartWorkerScript(pid, birth, executable, arguments, directory, root, readyName, commitName, showFailure, commitTimeout)
+        script := ResetRestartWorkerScript(pid, birth, executable, arguments, directory, root, readyName, commitName, showFailure, commitTimeout, restoreHash)
         powershell := A_WinDir "\System32\WindowsPowerShell\v1.0\powershell.exe"
         command := '"' powershell '" -NoProfile -NonInteractive -EncodedCommand ' ResetRestartEncodedCommand(script)
         worker := StartLauncherOwnedProcess(powershell, command, directory, true)
@@ -366,6 +384,27 @@ StartLauncherResetRestart(root)
     finally CloseResetRestartWorker(job)
 }
 
+
+; Only a confirmed, verified portable restore uses the existing restart
+; coordinator's restored-file mode. Unlike a reset, settings must exist
+; and match the normalized payload both before and after the old PID exits.
+StartLauncherRestoreRestart(restoreHash)
+{
+    global LauncherDataResetting, LauncherResetSettingsLease, AppDataDirectory, DataFile
+    if !LauncherDataResetting || !LauncherResetSettingsLease
+        || !ResourcePlainDirectory(AppDataDirectory)
+        || GetFullPath(DataFile) != GetFullPath(AppDataDirectory "\settings.ini")
+        || !RegExMatch(restoreHash, "i)^[0-9a-f]{64}$")
+        || LauncherSettingsIdentity(DataFile) != restoreHash
+        throw Error("Restore restart requires verified imported settings.")
+    executable := A_IsCompiled ? A_ScriptFullPath : A_AhkPath
+    arguments := A_IsCompiled ? "" : '"' A_ScriptFullPath '"'
+    pid := DllCall("GetCurrentProcessId", "UInt")
+    birth := ProcessCreationStamp(DllCall("GetCurrentProcess", "Ptr"))
+    job := StartResetRestartWorker(pid, birth, executable, arguments, A_ScriptDir, AppDataDirectory, true, 15000, restoreHash)
+    try CommitResetRestartWorker(job)
+    finally CloseResetRestartWorker(job)
+}
 
 OfferDesktopShortcutOnFirstLaunch(*)
 {

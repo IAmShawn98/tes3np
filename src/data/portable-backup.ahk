@@ -920,7 +920,7 @@ RunPortableLauncherDataAction(mode, settings, allowLegacy := false)
             return
         }
     }
-    stage := "", lease := 0, servicesStopped := false, completed := false, recoveryRequired := false
+    stage := "", lease := 0, servicesStopped := false, completed := false, recoveryRequired := false, restartHash := ""
     previous := Critical("On")
     busy := true
     try
@@ -959,7 +959,7 @@ RunPortableLauncherDataAction(mode, settings, allowLegacy := false)
             . "Extension programs are not installed by importing. Reinstall matching extensions and confirm their saved data when prompted."
         if restored.Unsupported
             warning .= Chr(10) Chr(10) restored.Unsupported " inventoried extension(s) have no supported portable data."
-        warning .= Chr(10) Chr(10) "Import this data? TES3NP will close after a successful restore; reopen it to use the restored settings."
+        warning .= Chr(10) Chr(10) "Import this data? TES3NP will restart automatically after a successful restore."
         if MsgBox(warning, "Import Launcher Data", "YesNo Icon!") != "Yes"
             return
         if !PortableBackupWritersReady() || !LauncherProfileWritersStopped(AppDataDirectory)
@@ -967,6 +967,9 @@ RunPortableLauncherDataAction(mode, settings, allowLegacy := false)
             throw Error("Launcher data changed before restoration.")
         ; If the helper dies after publishing any live file, its durable
         ; journal is recovered before the next launcher starts.
+        proposedHash := LauncherSettingsIdentity(stage "\normalized\settings.ini")
+        if !RegExMatch(proposedHash, "i)^[0-9a-f]{64}$")
+            throw Error("The normalized settings could not be verified.")
         result := RunPortableBackupHost("apply", stage, restored.Expected, settings)
         if result != 0
         {
@@ -976,6 +979,7 @@ RunPortableLauncherDataAction(mode, settings, allowLegacy := false)
             return
         }
         if !FileExist(stage "\restore-committed") || !FileExist(stage "\restore-journal.json")
+            || LauncherSettingsIdentity(DataFile) != proposedHash
         {
             recoveryRequired := true
             throw Error("The completion of the restore could not be verified. Reopen TES3NP to recover safely.")
@@ -984,7 +988,8 @@ RunPortableLauncherDataAction(mode, settings, allowLegacy := false)
         ; Retire the journal first, only after the commit marker is confirmed.
         ; A crash during cleanup cannot make a completed restore roll back.
         FileDelete(stage "\restore-journal.json")
-        MsgBox("Launcher data imported successfully. Reopen TES3NP to use your restored data.", "Import Launcher Data", "Iconi")
+        restartHash := proposedHash
+        MsgBox("Launcher data imported successfully. TES3NP will restart automatically.", "Import Launcher Data", "Iconi T2")
     }
     catch as err
     {
@@ -1005,7 +1010,7 @@ RunPortableLauncherDataAction(mode, settings, allowLegacy := false)
             ; Leave the modal callback before releasing the native painter/windows.
             ; Keep reset mode and both process-owned leases until exit; never
             ; resume normal writers against a restored or recovering profile.
-            SetTimer(FinishPortableRestoreExit, -50)
+            SetTimer(FinishPortableRestoreExit.Bind(completed && !recoveryRequired ? restartHash : ""), -50)
             Critical(previous)
         }
         else
@@ -1024,7 +1029,7 @@ RunPortableLauncherDataAction(mode, settings, allowLegacy := false)
     }
 }
 
-FinishPortableRestoreExit()
+FinishPortableRestoreExit(restoreHash := "")
 {
     global LauncherDataResetting, LauncherResetSettingsLease
     if !LauncherDataResetting || !LauncherResetSettingsLease
@@ -1034,9 +1039,17 @@ FinishPortableRestoreExit()
     ; The regular OnExit deliberately skips cleanup in reset mode. Explicitly
     ; release native resources using the already-tested reset teardown instead
     ; of leaving live subclasses, timers and GDI+ objects to abrupt exit.
-    try DisposeLauncherResetPresentation()
+    try
+    {
+        DisposeLauncherResetPresentation()
+        if restoreHash != ""
+            StartLauncherRestoreRestart(restoreHash)
+    }
     catch
-        MsgBox("TES3NP needs to close to finish the launcher data operation. Reopen it before making further changes.", "Launcher Data", "Icon!")
+        MsgBox(restoreHash != ""
+            ? "Launcher data was imported, but TES3NP could not prepare its automatic restart. Please reopen TES3NP manually."
+            : "TES3NP needs to close to finish the launcher data operation. Reopen it before making further changes.",
+            "Launcher Data", "Icon!")
     ExitApp(0)
 }
 
