@@ -73,7 +73,7 @@ GetBookFooterMetrics(page)
         Fits: add.Width <= 370 && wipe.Width <= 370 && transfer.Width <= 370 && close.Width <= 370}
 }
 
-; Only Export and Reset belong to the footer. Add follows the visible rows.
+; Import and Reset belong to the populated footer. Add follows the visible rows.
 PlanCharacterBookActionStack(footerY, footer)
 {
     transferY := footerY - 5 - footer.TransferHeight
@@ -414,6 +414,7 @@ OpenCharacterPage(*)
     WipeCharacterButton := AddStyledButton(CharacterPage, 70, 577, 370, 25, "Reset Character List", WipeCharacterData)
     CharacterPage.BookCloseButton := AddStyledButton(CharacterPage, 795, 575, 90, 30, "Close", CloseCharacterPage)
     DataTransferButton := AddStyledButton(CharacterPage, 70, 540, 370, 30, "Import Data", TransferLauncherData)
+    ButtonFaces[DataTransferButton.Hwnd].DeferredAction := true
     CharacterPage.OnEvent("Close", CloseCharacterPage)
     CharacterPage.OnEvent("Escape", CloseCharacterPage)
     SetInterfaceLoadingText("Loading character editor... ")
@@ -484,8 +485,7 @@ RefreshProfiles()
         addMetrics := BookActionMetrics(AddCharacterButton, "Add character",
             NormalCharacterAddWidth(Profiles.Length), 30)
         importMetrics := BookActionMetrics(DataTransferButton, "Import Data", 370, 30)
-        transferMetrics := Profiles.Length
-            ? BookActionMetrics(DataTransferButton, "Import Data", 370, 30) : importMetrics
+        transferMetrics := importMetrics
         copyY := CharacterBookDescriptionY()
         CharacterDescription.Move(BookS(70), BookS(copyY), BookS(390), BookS(81))
         emptyNotice := CharacterPage.BookEmptyNotice
@@ -530,8 +530,8 @@ RefreshProfiles()
         if ButtonFaces.Has(DataTransferButton.Hwnd)
         {
             transferFace := ButtonFaces[DataTransferButton.Hwnd]
-            try transferFace.Control.Visible := !Profiles.Length
-            try transferFace.Label.Visible := !Profiles.Length
+            try transferFace.Control.Visible := true
+            try transferFace.Label.Visible := true
         }
         ; EndInterfaceUpdate repaints the old and new button positions together.
         WipeCharacterButton.Visible := Profiles.Length > 0
@@ -539,7 +539,7 @@ RefreshProfiles()
             MoveStyledButton(WipeCharacterButton, 70, 575, 370, 30)
         CharacterLimitNotice.Visible := Profiles.Length >= MaxCharacters
         DataTransferButton.Text := "Import Data"
-        SetBookControlVisible(DataTransferButton, !Profiles.Length)
+        SetBookControlVisible(DataTransferButton, true)
         ; Changing the native control text does not update the separately painted
         ; Morrowind button face. Keep both layers synchronized after Import Data.
         if ButtonFaces.Has(DataTransferButton.Hwnd)

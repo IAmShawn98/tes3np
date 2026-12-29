@@ -642,6 +642,14 @@ CheckPortableLauncherSnapshot()
     root := A_Temp "\tes3np-portable-fixture-" NewLauncherFileId()
     try
     {
+        if PortableBackupImportKind("fixture.zip", true, 6) != "portable"
+            || PortableBackupImportKind("fixture.TES3NPBACKUP", true, 6) != "portable"
+            || PortableBackupImportKind("fixture.tes3npbackup", false, 0) != "portable"
+            || PortableBackupImportKind("fixture.ini", true, 0) != "legacy"
+            || PortableBackupImportKind("fixture.ini", true, 1) != ""
+            || PortableBackupImportKind("fixture.ini", false, 0) != ""
+            || PortableBackupImportKind("fixture.exe", true, 0) != ""
+            throw Error("Portable backup picker dispatch contract failed.")
         ResourceEnsureDirectory(root, true)
         AppDataDirectory := root, DataFile := root "\settings.ini", MacroRoot := root "\macros"
         PortableBackupIni(DataFile)
@@ -4102,7 +4110,7 @@ CheckTenCharacterBookExpansion()
         SetAccessibleTextFont(page, "s10 Bold", LauncherThemeFont())
         AddCharacterButton := page.Add("Text", "x70 y462 w120 h30", "Add character")
         WipeCharacterButton := page.Add("Text", "x70 y575 w370 h30", "Reset Character List")
-        DataTransferButton := page.Add("Text", "x70 y540 w370 h30", "Export Character List")
+        DataTransferButton := page.Add("Text", "x70 y540 w370 h30", "Import Data")
         page.BookCloseButton := page.Add("Text", "x795 y575 w90 h30", "Close")
         ScaleOwnedMenuContent(page, 0.5)
         page.BookBackground.Value := GetBookSmokeArtworkPath()

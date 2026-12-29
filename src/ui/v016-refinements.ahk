@@ -781,7 +781,7 @@ ResetLauncherSettingsV016(settings, scaleList, textList, readability, readabilit
 ; Keep the shared parchment and all actions unchanged; tighten only this page.
 BuildV016LauncherDataRows(settings)
 {
-    global LauncherMorrowindFont
+    global LauncherMorrowindFont, ButtonFaces
     before := Map()
     for control in settings
         before[control.Hwnd] := true
@@ -794,8 +794,10 @@ BuildV016LauncherDataRows(settings)
     copyHeight := AddV016SettingsCopy(settings, 32, V016S(150), 448, 0, description)
     AddStyledButton(settings, V016S(32), V016S(162) + copyHeight, V016S(448), V016S(30), "Open Launcher AppData Folder", OpenLauncherDataFolder)
     AddStyledButton(settings, V016S(32), V016S(203) + copyHeight, V016S(448), V016S(30), "Reset Launcher AppData", ShowResetAppDataActions)
-    AddStyledButton(settings, V016S(32), V016S(244) + copyHeight, V016S(214), V016S(30), "Export Launcher Data", PortableLauncherDataAction.Bind("export", settings))
-    AddStyledButton(settings, V016S(266), V016S(244) + copyHeight, V016S(214), V016S(30), "Import Launcher Data", PortableLauncherDataAction.Bind("import", settings))
+    exportButton := AddStyledButton(settings, V016S(32), V016S(244) + copyHeight, V016S(214), V016S(30), "Export Launcher Data", PortableLauncherDataAction.Bind("export", settings))
+    importButton := AddStyledButton(settings, V016S(266), V016S(244) + copyHeight, V016S(214), V016S(30), "Import Launcher Data", PortableLauncherDataAction.Bind("import", settings))
+    ButtonFaces[exportButton.Hwnd].DeferredAction := true
+    ButtonFaces[importButton.Hwnd].DeferredAction := true
     SetAccessibleTextFont(settings, "s" V016Font(13) " Norm c241408", LauncherMorrowindFont)
     settings.Add("Text", "x" V016S(32) " y" (V016S(286) + copyHeight) " w" V016S(448) " h" V016S(24) " BackgroundTrans", "Diagnostic Logs")
     AddStyledButton(settings, V016S(32), V016S(320) + copyHeight, V016S(448), V016S(30), "Copy All Diagnostic Logs", CopySelectedDiagnosticLogs.Bind("All"))

@@ -869,7 +869,21 @@ PortableBackupWritersReady()
 ; settings lease used by game/extension starts and normal settings writers.
 PortableLauncherDataAction(mode, settings, *)
 {
-    global DataFile, AppDataDirectory, LauncherDataResetting, LauncherResetSettingsLease
+    RunPortableLauncherDataAction(mode, settings)
+}
+
+PortableBackupImportKind(path, allowLegacy, count)
+{
+    if RegExMatch(path, "i)\.(?:zip|tes3npbackup)$")
+        return "portable"
+    if allowLegacy && !count && RegExMatch(path, "i)\.ini$")
+        return "legacy"
+    return ""
+}
+
+RunPortableLauncherDataAction(mode, settings, allowLegacy := false)
+{
+    global DataFile, AppDataDirectory, LauncherDataResetting, LauncherResetSettingsLease, Profiles
     static busy := false
     if busy || LauncherDataResetting
         return
@@ -885,11 +899,27 @@ PortableLauncherDataAction(mode, settings, *)
         MsgBox(err.Message, "Launcher Data", "Icon!")
         return
     }
+    filter := allowLegacy && !Profiles.Length
+        ? "Launcher backup (*.zip; *.tes3npbackup; *.ini)" : "Launcher backup (*.zip; *.tes3npbackup)"
     path := mode = "export"
         ? FileSelect("S16", "tes3np-backup-" FormatTime(, "yyyyMMdd"), "Export Launcher Data", "Launcher backup (*.zip; *.tes3npbackup)")
-        : FileSelect(1, , "Import Launcher Data", "Launcher backup (*.zip; *.tes3npbackup)")
+        : FileSelect(1, , "Import Launcher Data", filter)
     if path = ""
         return
+    if mode = "import"
+    {
+        kind := PortableBackupImportKind(path, allowLegacy, Profiles.Length)
+        if kind = "legacy"
+        {
+            ImportLauncherData(path)
+            return
+        }
+        if kind != "portable"
+        {
+            MsgBox("Select a ZIP or protected launcher backup. Legacy INI backups can only be imported into an empty character list.", "Import Launcher Data", "Icon!")
+            return
+        }
+    }
     stage := "", lease := 0, servicesStopped := false, completed := false, recoveryRequired := false
     previous := Critical("On")
     busy := true
@@ -972,19 +1002,42 @@ PortableLauncherDataAction(mode, settings, *)
         {
             if completed && !recoveryRequired && stage != "" && !FileExist(stage "\restore-journal.json")
                 try DeleteLauncherStagingTree(stage)
-            ExitApp()
+            ; Leave the modal callback before releasing the native painter/windows.
+            ; Keep reset mode and both process-owned leases until exit; never
+            ; resume normal writers against a restored or recovering profile.
+            SetTimer(FinishPortableRestoreExit, -50)
+            Critical(previous)
         }
-        if stage != "" && !FileExist(stage "\restore-journal.json")
-            try DeleteLauncherStagingTree(stage)
-        LauncherDataResetting := false
-        LauncherResetSettingsLease := 0
-        if lease
-            DllCall("CloseHandle", "Ptr", lease)
-        busy := false
-        Critical(previous)
-        if servicesStopped
-            try StartEmbeddedInGameChat()
+        else
+        {
+            if stage != "" && !FileExist(stage "\restore-journal.json")
+                try DeleteLauncherStagingTree(stage)
+            LauncherDataResetting := false
+            LauncherResetSettingsLease := 0
+            if lease
+                DllCall("CloseHandle", "Ptr", lease)
+            busy := false
+            Critical(previous)
+            if servicesStopped
+                try StartEmbeddedInGameChat()
+        }
     }
+}
+
+FinishPortableRestoreExit()
+{
+    global LauncherDataResetting, LauncherResetSettingsLease
+    if !LauncherDataResetting || !LauncherResetSettingsLease
+        return
+    Critical("On")
+    Thread("NoTimers", true)
+    ; The regular OnExit deliberately skips cleanup in reset mode. Explicitly
+    ; release native resources using the already-tested reset teardown instead
+    ; of leaving live subclasses, timers and GDI+ objects to abrupt exit.
+    try DisposeLauncherResetPresentation()
+    catch
+        MsgBox("TES3NP needs to close to finish the launcher data operation. Reopen it before making further changes.", "Launcher Data", "Icon!")
+    ExitApp(0)
 }
 
 ; Called before settings, profile, chat or extension startup. A live restore

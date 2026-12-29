@@ -2,11 +2,10 @@
 ; Local settings continue to use Windows DPAPI; never log backup contents.
 TransferLauncherData(*)
 {
-    global Profiles, CharacterPage
-    CharacterPage.Opt("+OwnDialogs")
-    ; Character Book keeps only the legacy empty-list INI import.
-    if !Profiles.Length
-        ImportLauncherData()
+    global CharacterPage
+    ; The Character Book uses the same guarded portable restore as Settings.
+    ; Legacy INI remains available only when there are no current characters.
+    RunPortableLauncherDataAction("import", CharacterPage, true)
 }
 
 ExportLauncherData()
@@ -101,13 +100,10 @@ GetBackupExecutable(settingsPath)
     return A_ScriptDir "\client\tes3mp.exe"
 }
 
-ImportLauncherData()
+ImportLauncherData(path)
 {
     global Profiles, SelectedProfile, DataFile, Client, MaxCharacters, LoadedProfileRevision, LoadedProfilePath
-    if Profiles.Length || Client.Enabled
-        return
-    path := FileSelect(1, , "Import launcher data", "Launcher backup (*.ini)")
-    if path = ""
+    if Profiles.Length || Client.Enabled || path = ""
         return
     try
     {
