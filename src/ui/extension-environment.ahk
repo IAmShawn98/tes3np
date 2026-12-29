@@ -275,6 +275,9 @@ ExtensionScanText(source, file, simple, scan)
                 if site.Args.Length != 1 || site.Args[1] != '"TES3NP_EXTENSION_DATA"'
                     ExtensionScanNote(scan, "The environment-dependent value cannot be verified as a fixed location.", file, lineNo, "EnvGet")
         }
+        ; A complete, bounded text transform does not access its string operands as paths.
+        if RegExMatch(line, "i)\b(?:StrReplace|RegExReplace)\s*\(") && ExtensionEvidenceTextTransform(ExtensionEvidenceLine(line))
+            continue
         position := 1, found := false
         pattern := 'i)\b(' basePattern ')\s+"(\\[^"\r\n]+)"'
         while position := RegExMatch(line, pattern, &m, position)
@@ -1677,6 +1680,69 @@ ExtensionEvidenceStandardStream(name, position, argument)
     return StrLower(name) = "fileappend" && position = 2 && (argument = '"*"' || argument = '"**"')
 }
 
+; Only a complete assignment of a built-in text transform with scalar
+; operands is recognized. The result is not a fixed path or rewrite alias.
+ExtensionEvidenceTextTransform(lex)
+{
+    if !lex.Complete || !RegExMatch(lex.Code, 'i)\A[a-z_][a-z0-9_]*\s*:=\s*(.+)\z', &match)
+        return false
+    call := ExtensionEvidenceWholeCall(match[1])
+    if !IsObject(call) || !RegExMatch(call.Name, 'i)\A(?:StrReplace|RegExReplace)\z')
+        return false
+    args := ExtensionEvidenceArguments(call.Text)
+    if !IsObject(args) || (args.Length != 3 && !(StrLower(call.Name) = "strreplace" && args.Length = 4
+        && RegExMatch(args[4], 'i)\A(?:true|false)\z')))
+        return false
+    ; Regex patterns must be fixed text without PCRE callout/control syntax.
+    if StrLower(call.Name) = "regexreplace"
+    {
+        pattern := ExtensionEvidenceLiteral(args[2])
+        if pattern = "" || InStr(pattern, "(?") || InStr(pattern, "(*")
+            return false
+    }
+    for index, arg in args
+    {
+        if index = 4
+            continue
+        if RegExMatch(arg, 'i)\A[a-z_][a-z0-9_]*\z') || arg = '""' || arg = "''"
+            continue
+        if ExtensionEvidenceLiteral(arg) != ""
+            continue
+        if RegExMatch(arg, 'i)\A("[^"\x60\x00-\x1f]*"|\x27[^\x27\x60\x00-\x1f]*\x27)[ \t]+[a-z_][a-z0-9_]*\z')
+            continue
+        return false
+    }
+    return true
+}
+
+; A direct A_LoopFileFullPath delete is local only in this complete,
+; nonrecursive loop shape. No nested loop, arbitrary call or variable path
+; can intervene. Match all surrounding statements, not a remembered alias.
+ExtensionEvidenceLocalEnumeratedDelete(lines, lineNo)
+{
+    if lineNo < 7 || lineNo + 5 > lines.Length
+        return false
+    parts := []
+    Loop 12
+    {
+        line := Trim(RTrim(lines[lineNo - 6 + A_Index - 1], Chr(13)))
+        if StrLen(line) > 65536
+            return false
+        parts.Push(line)
+    }
+    if !RegExMatch(parts[1], 'i)\ALoop Files, A_ScriptDir "\\\.tes3np-data\\([a-z0-9_][a-z0-9_.-]{0,63})\*\.([a-z0-9]{1,12})", "F"\z', &pattern)
+        || !ExtensionEvidenceSafeSuffix("\" pattern[1] "x." pattern[2])
+        return false
+    return parts[2] = "{" && parts[3] = "try" && parts[4] = "{"
+        && parts[5] = 'if !DirExist(A_ScriptDir) || !DirExist(A_ScriptDir "\.tes3np-data") || InStr(DirExist(A_ScriptDir), "L") || InStr(DirExist(A_ScriptDir "\.tes3np-data"), "L") || InStr(A_LoopFileAttrib, "L")'
+        && RegExMatch(parts[6], 'i)\Athrow Error\("[a-z0-9 .-]+"\)\z')
+        && parts[7] = "FileDelete(A_LoopFileFullPath)"
+        && RegExMatch(parts[8], 'i)\A[a-z_][a-z0-9_]* \+= 1\z')
+        && parts[9] = "}" && parts[10] = "catch"
+        && RegExMatch(parts[11], 'i)\A[a-z_][a-z0-9_]* \+= 1\z')
+        && parts[12] = "}"
+}
+
 ExtensionEvidenceReviewComplex(scan, lex, file, lineNo, sites := 0)
 {
     if !IsObject(sites)
@@ -1718,7 +1784,8 @@ ExtensionEvidenceReviewComplex(scan, lex, file, lineNo, sites := 0)
     ; The declared environment value may be read for comparison, but it is
     ; not a proven path. Any subsequent file operation on the value is reviewed.
     managedEnvRead := RegExMatch(lex.Code, 'i)\A(?:(?:global|local|static)\s+)?[a-z_][a-z0-9_]*\s*:=\s*EnvGet\(\s*"TES3NP_EXTENSION_DATA"\s*\)\z')
-    if sites.Unknown || RegExMatch(lex.Mask, 'i)\b(?:A_AppData(?:Common)?|A_Temp|A_MyDocuments|A_Desktop(?:Common)?|A_WorkingDir|RegWrite|RegDelete)\b')
+    if sites.Unknown || (RegExMatch(lex.Mask, 'i)\b(?:A_AppData(?:Common)?|A_Temp|A_MyDocuments|A_Desktop(?:Common)?|A_WorkingDir)\b') && !ExtensionEvidenceTextTransform(lex))
+        || RegExMatch(lex.Mask, 'i)\b(?:RegWrite|RegDelete)\b')
         || (!managedEnvRead && RegExMatch(lex.Mask, 'i)\bEnvGet\b'))
         || (!sites.Calls.Length && RegExMatch(lex.Mask, 'i)\b(?:FileRead|FileAppend|FileOpen|FileCopy|FileMove|FileDelete|IniRead|IniWrite|IniDelete|DirCreate|DirDelete|DirMove|DirCopy|FileExist|DirExist|FileGetSize|FileGetTime|FileGetAttrib|FileSetAttrib|FileSetTime)\b'))
         ExtensionScanNote(scan, "A file-related expression uses syntax the scanner cannot verify.", file, lineNo)
@@ -1885,7 +1952,8 @@ ExtensionEvidenceScanText(source, file, simple := false)
     ; Still collect directly recognizable evidence conservatively.
     if RegExMatch(source, 'im)^\s*(?:#Include\b|(?:if|else|for|while|loop|try|catch|finally|switch|class)\b|[{}()]|\w+\([^()\r\n]*\)\s*\{)')
         simple := false
-    for raw in StrSplit(source, Chr(10))
+    lines := StrSplit(source, Chr(10))
+    for raw in lines
     {
         lineNo += 1
         line := RTrim(raw, Chr(13)), trimmed := Trim(line)
@@ -2013,6 +2081,12 @@ ExtensionEvidenceScanText(source, file, simple := false)
                     {
                         ExtensionScanNote(scan, "The expected path argument could not be identified.", file, lineNo,
                             call.Name " (path argument " operation[1] ")")
+                        continue
+                    }
+                    if StrLower(call.Name) = "filedelete" && operation[1] = 1 && args.Length = 1
+                        && args[1] = "A_LoopFileFullPath" && ExtensionEvidenceLocalEnumeratedDelete(lines, lineNo)
+                    {
+                        rewriteSafe := false
                         continue
                     }
                     if operation[3] != "directory" && (ExtensionEvidenceLocalNumericPath(args[operation[1]])

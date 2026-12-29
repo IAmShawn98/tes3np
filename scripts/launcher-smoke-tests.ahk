@@ -11665,13 +11665,77 @@ CheckExtensionLocalSessionPathFixture()
 }
 
 
+CheckExtensionLocalLogEvidenceFixture()
+{
+    source := 'Loop Files, A_ScriptDir "\.tes3np-data\AutoFish-*.log", "F"' Chr(10)
+        . '{' Chr(10)
+        . 'try' Chr(10)
+        . '{' Chr(10)
+        . 'if !DirExist(A_ScriptDir) || !DirExist(A_ScriptDir "\.tes3np-data") || InStr(DirExist(A_ScriptDir), "L") || InStr(DirExist(A_ScriptDir "\.tes3np-data"), "L") || InStr(A_LoopFileAttrib, "L")' Chr(10)
+        . 'throw Error("Unsafe log location.")' Chr(10)
+        . 'FileDelete(A_LoopFileFullPath)' Chr(10)
+        . 'deleted += 1' Chr(10)
+        . '}' Chr(10)
+        . 'catch' Chr(10)
+        . 'failed += 1' Chr(10)
+        . '}'
+    scan := ExtensionEvidenceScanText(source, "EnumeratedLocal.ahk", false)
+    if scan.Unknown || scan.Records.Length || scan.Groups.Length || scan.References.Length
+        return false
+    for unsafe in [
+        StrReplace(source, '", "F"', '", "FR"'),
+        StrReplace(source, '", "F"', '", "FD"'),
+        StrReplace(source, 'A_ScriptDir "\.tes3np-data\AutoFish-', 'A_AppData "\AutoFish-'),
+        StrReplace(source, '\AutoFish-', '\..\AutoFish-'),
+        StrReplace(source, '\AutoFish-', '\nested\AutoFish-'),
+        StrReplace(source, 'AutoFish-*', '*'),
+        StrReplace(source, 'AutoFish-*', 'AutoFish-??*'),
+        StrReplace(source, 'FileDelete(A_LoopFileFullPath)', 'FileDelete(A_LoopFileFullPath suffix)'),
+        StrReplace(source, 'FileDelete(A_LoopFileFullPath)', 'Loop Files, other, "F"' Chr(10) 'FileDelete(A_LoopFileFullPath)'),
+        StrReplace(source, 'throw Error("Unsafe log location.")', 'CheckOtherFiles()'),
+        StrReplace(source, 'InStr(A_LoopFileAttrib, "L")', 'false'),
+        StrReplace(source, 'FileDelete(A_LoopFileFullPath)', 'FileDelete(target)'),
+        source Chr(10) 'FileDelete(A_LoopFileFullPath)',
+        'FileDelete(A_LoopFileFullPath)' Chr(10) source]
+    {
+        result := ExtensionEvidenceScanText(unsafe, "EnumeratedUnsafe.ahk", false)
+        if !result.Unknown
+            return false
+    }
+    transform := 'appDataParent := RegExReplace(A_AppData, "i)\\AppData\\Roaming$", "")' Chr(10)
+        . 'safe := StrReplace(safe, appDataParent, "C:\Users\" omitted, true)'
+    legacy := {Paths: [], Hotkeys: [], Unknown: false}
+    ExtensionScanText(transform, "TextOnly.ahk", false, legacy)
+    scan := ExtensionEvidenceScanText(transform, "TextOnly.ahk", false)
+    if legacy.Unknown || legacy.Paths.Length || scan.Unknown || scan.Records.Length || scan.References.Length || scan.Groups.Length
+        return false
+    for unsafe in [
+        'target := RegExReplace(A_AppData, "fixture", replacement), FileDelete(target)',
+        'target := RegExReplace(A_AppData, FileRead(path), replacement)',
+        'target := RegExReplace(A_AppData, "fixture", replacement)' Chr(10) 'FileDelete(target)',
+        'target := RegExReplace(A_AppData, pattern, replacement)',
+        'target := RegExReplace(A_AppData, "(?C1)", replacement)',
+        'target := StrReplace(A_AppData, pattern, replacement, GetOption())',
+        'target := RegExReplace(A_AppData, "fixture", replacement) suffix',
+        'target := RegExReplace(A_AppData, "fixture", replacement)' Chr(10) 'FileRead("C:\fixture\external.ini")']
+    {
+        result := ExtensionEvidenceScanText(unsafe, "TextUnsafe.ahk", false)
+        if !result.Unknown && !result.Records.Length
+            return false
+    }
+    ; Text transformations cannot confer fixed-path or rewrite evidence.
+    scan := ExtensionEvidenceScanText('target := RegExReplace(A_AppData, "fixture", replacement)' Chr(10) 'FileDelete(target)', "TextAlias.ahk", true)
+    return scan.Unknown && !scan.Groups.Length && !scan.Records.Length
+}
+
+
 CheckExtensionEnvironmentFixture()
 {
     global MacroRoot, MacroItems
     if !CheckExtensionFileEvidenceFixture() || !CheckExtensionGroupedWarningFixture()
         || !CheckExtensionTroubleshootingFixture() || !CheckExtensionConsolidatedDiagnosticsFixture()
         || !CheckExtensionStructuredEvidenceFixture() || !CheckExtensionNumericLocalPathFixture()
-        || !CheckExtensionLocalSessionPathFixture()
+        || !CheckExtensionLocalSessionPathFixture() || !CheckExtensionLocalLogEvidenceFixture()
         return false
     original := MacroRoot, originalItems := MacroItems
     root := A_Temp "\tes3np-environment-check-" NewLauncherFileId()
