@@ -1606,6 +1606,34 @@ ExtensionEvidenceNamedCalls(lex, pattern)
     return result
 }
 
+
+; Only a fixed installation-local leaf template with decimal substitutions.
+; No dynamic directories, aliases, external bases or rewrite eligibility.
+ExtensionEvidenceLocalNumericPath(argument)
+{
+    if !RegExMatch(Trim(argument), 'i)\AA_ScriptDir[ \t]+(Format\(.+\))\z', &match)
+        return false
+    call := ExtensionEvidenceWholeCall(match[1])
+    if !IsObject(call) || StrLower(call.Name) != "format"
+        return false
+    args := ExtensionEvidenceArguments(call.Text)
+    if !IsObject(args) || args.Length < 2 || args.Length > 9
+        return false
+    template := ExtensionEvidenceLiteral(args[1])
+    if StrLen(template) > 180
+        || !RegExMatch(template, '\A\\\.tes3np-data\\[a-zA-Z0-9_][a-zA-Z0-9_. -]*(?:\{:(?:0[1-8])?d\}[a-zA-Z0-9_. -]*)+\.[a-zA-Z0-9]{1,12}\z')
+        return false
+    exemplar := RegExReplace(template, '\{:(?:0[1-8])?d\}', "9", &count)
+    if count != args.Length - 1 || !ExtensionEvidenceSafeSuffix(exemplar)
+        return false
+    if RegExMatch(template, 'i)\A\\\.tes3np-data\\(?:COM|LPT)\{:')
+        return false
+    for index, value in args
+        if index > 1 && !RegExMatch(value, 'i)\A(?:[a-z_][a-z0-9_]*|[0-9]{1,18})\z')
+            return false
+    return true
+}
+
 ; Complex statements cannot confer rewrite eligibility or carry aliases
 ; through branches/unknown calls. Only independently fixed arguments can
 ; contribute evidence; unresolved paths still generate actionable warnings.
@@ -1632,6 +1660,8 @@ ExtensionEvidenceReviewComplex(scan, lex, file, lineNo, sites := 0)
                 continue
             }
             argument := call.Args[operation[1]]
+            if operation[3] != "directory" && ExtensionEvidenceLocalNumericPath(argument)
+                continue
             value := ExtensionEvidenceExpression(argument, aliases)
             if !IsObject(value)
             {
@@ -1949,6 +1979,11 @@ ExtensionEvidenceScanText(source, file, simple := false)
                     {
                         ExtensionScanNote(scan, "The expected path argument could not be identified.", file, lineNo,
                             call.Name " (path argument " operation[1] ")")
+                        continue
+                    }
+                    if operation[3] != "directory" && ExtensionEvidenceLocalNumericPath(args[operation[1]])
+                    {
+                        rewriteSafe := false
                         continue
                     }
                     value := ExtensionEvidenceExpression(args[operation[1]], aliases)

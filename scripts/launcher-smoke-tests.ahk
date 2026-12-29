@@ -11567,12 +11567,56 @@ CheckExtensionStructuredEvidenceFixture()
         && IsObject(ExtensionEvidenceArguments('Map("key", [1, 2]), "literal,)"'))
 }
 
+
+CheckExtensionNumericLocalPathFixture()
+{
+    date := 'A_ScriptDir Format("\.tes3np-data\activity-{:04d}-{:02d}-{:02d}.log", year, month, day)'
+    stage := 'A_ScriptDir Format("\.tes3np-data\library.{:d}-{:d}.tmp", pid, tick)'
+    if !ExtensionEvidenceLocalNumericPath(date) || !ExtensionEvidenceLocalNumericPath(stage)
+        return false
+    source := 'if ready && FileExist(' stage ')' Chr(10)
+        . 'FileAppend(data, ' date ')' Chr(10)
+        . 'FileMove(' stage ', A_ScriptDir "\.tes3np-data\library.txt", true)' Chr(10)
+        . 'try FileDelete(' stage ')'
+    result := ExtensionEvidenceScanText(source, "NumericLocal.ahk", false)
+    if result.Unknown || result.Records.Length || result.References.Length || result.Groups.Length
+        return false
+    for unsafe in [
+        'A_AppData Format("\.tes3np-data\log-{:d}.txt", key)',
+        'A_ScriptDir Format("\.tes3np-data\log-{:s}.txt", key)',
+        'A_ScriptDir Format("\.tes3np-data\..\log-{:d}.txt", key)',
+        'A_ScriptDir Format("\.tes3np-data\folder-{:d}\log.txt", key)',
+        'A_ScriptDir Format("\.tes3np-data\log-{:d}.txt:stream", key)',
+        'A_ScriptDir Format("\.tes3np-data\log-{:d}*.txt", key)',
+        'A_ScriptDir Format("\.tes3np-data\COM{:d}.txt", key)',
+        'A_ScriptDir Format("\.tes3np-data\LPT{:02d}.txt", key)',
+        'A_ScriptDir Format("\.tes3np-data\log-{:d}.txt", key, extra)',
+        'A_ScriptDir Format("\.tes3np-data\log-{:d}.txt", ReadPath())',
+        'A_ScriptDir Format("\.tes3np-data\log-{:d}.txt", key) suffix',
+        'A_ScriptDir Format(template, key)',
+        'A_ScriptDir Format("\.tes3np-data\log-{:99d}.txt", key)']
+    {
+        if ExtensionEvidenceLocalNumericPath(unsafe)
+            return false
+        scan := ExtensionEvidenceScanText('FileDelete(' unsafe ')', "NumericUnsafe.ahk", false)
+        if !scan.Unknown
+            return false
+    }
+    scan := ExtensionEvidenceScanText('target := ' stage Chr(10) 'FileDelete(target)', "NumericAlias.ahk", false)
+    if !scan.Unknown
+        return false
+    scan := ExtensionEvidenceScanText('DirDelete(' stage ', true)', "NumericDirectory.ahk", false)
+    return scan.Unknown
+        && Format("activity-{:04d}-{:02d}-{:02d}.log", 2026, 1, 3) = "activity-2026-01-03.log"
+        && Format("library.{:d}-{:d}.tmp", 123, 456) = "library.123-456.tmp"
+}
+
 CheckExtensionEnvironmentFixture()
 {
     global MacroRoot, MacroItems
     if !CheckExtensionFileEvidenceFixture() || !CheckExtensionGroupedWarningFixture()
         || !CheckExtensionTroubleshootingFixture() || !CheckExtensionConsolidatedDiagnosticsFixture()
-        || !CheckExtensionStructuredEvidenceFixture()
+        || !CheckExtensionStructuredEvidenceFixture() || !CheckExtensionNumericLocalPathFixture()
         return false
     original := MacroRoot, originalItems := MacroItems
     root := A_Temp "\tes3np-environment-check-" NewLauncherFileId()
