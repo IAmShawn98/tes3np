@@ -1634,6 +1634,39 @@ ExtensionEvidenceLocalNumericPath(argument)
     return true
 }
 
+
+; The launcher session protocol uses a fixed installation-local directory
+; with a hexadecimal identity. Numeric formatting cannot inject path
+; separators. This is lexical path evidence, not authentication or a sandbox.
+ExtensionEvidenceLocalSessionPath(argument, name)
+{
+    if !RegExMatch(Trim(argument), 'i)\AA_ScriptDir[ \t]+(Format\(.+\))\z', &match)
+        return false
+    call := ExtensionEvidenceWholeCall(match[1])
+    if !IsObject(call) || StrLower(call.Name) != "format"
+        return false
+    args := ExtensionEvidenceArguments(call.Text)
+    if !IsObject(args) || args.Length != 5
+        return false
+    template := ExtensionEvidenceLiteral(args[1])
+    prefix := '\.tes3np-data\temp\tes3np-macro-session-{:08x}{:08x}{:08x}{:08x}'
+    if SubStr(template, 1, StrLen(prefix)) !== prefix
+        return false
+    leaf := SubStr(template, StrLen(prefix) + 1)
+    if StrLower(name) = "direxist"
+    {
+        if leaf != ""
+            return false
+    }
+    else if !RegExMatch(leaf, '\A\\[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}\.[a-zA-Z0-9]{1,12}\z')
+        || !ExtensionEvidenceSafeSuffix(leaf)
+        return false
+    for index, value in args
+        if index > 1 && !RegExMatch(value, 'i)\A(?:[a-z_][a-z0-9_]*|[0-9]{1,10})\z')
+            return false
+    return true
+}
+
 ; Complex statements cannot confer rewrite eligibility or carry aliases
 ; through branches/unknown calls. Only independently fixed arguments can
 ; contribute evidence; unresolved paths still generate actionable warnings.
@@ -1660,7 +1693,8 @@ ExtensionEvidenceReviewComplex(scan, lex, file, lineNo, sites := 0)
                 continue
             }
             argument := call.Args[operation[1]]
-            if operation[3] != "directory" && ExtensionEvidenceLocalNumericPath(argument)
+            if operation[3] != "directory" && (ExtensionEvidenceLocalNumericPath(argument)
+                || ExtensionEvidenceLocalSessionPath(argument, call.Name))
                 continue
             value := ExtensionEvidenceExpression(argument, aliases)
             if !IsObject(value)
@@ -1981,7 +2015,8 @@ ExtensionEvidenceScanText(source, file, simple := false)
                             call.Name " (path argument " operation[1] ")")
                         continue
                     }
-                    if operation[3] != "directory" && ExtensionEvidenceLocalNumericPath(args[operation[1]])
+                    if operation[3] != "directory" && (ExtensionEvidenceLocalNumericPath(args[operation[1]])
+                        || ExtensionEvidenceLocalSessionPath(args[operation[1]], call.Name))
                     {
                         rewriteSafe := false
                         continue

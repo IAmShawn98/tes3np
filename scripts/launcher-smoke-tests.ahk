@@ -11611,12 +11611,67 @@ CheckExtensionNumericLocalPathFixture()
         && Format("library.{:d}-{:d}.tmp", 123, 456) = "library.123-456.tmp"
 }
 
+
+CheckExtensionLocalSessionPathFixture()
+{
+    prefix := '\.tes3np-data\temp\tes3np-macro-session-{:08x}{:08x}{:08x}{:08x}'
+    args := ', a, b, c, d)'
+    directory := 'A_ScriptDir Format("' prefix '"' args
+    state := 'A_ScriptDir Format("' prefix '\state.txt"' args
+    stage := 'A_ScriptDir Format("' prefix '\view.tmp"' args
+    view := 'A_ScriptDir Format("' prefix '\view.ini"' args
+    if !ExtensionEvidenceLocalSessionPath(directory, "DirExist")
+        || !ExtensionEvidenceLocalSessionPath(state, "FileRead")
+        || ExtensionEvidenceLocalSessionPath(directory, "FileDelete")
+        || ExtensionEvidenceLocalSessionPath(state, "DirExist")
+        return false
+    source := 'if DirExist(' directory ') && FileGetSize(' state ') <= 256' Chr(10)
+        . '    value := FileRead(' state ', "UTF-8")' Chr(10)
+        . 'FileAppend(payload, ' stage ', "UTF-8")' Chr(10)
+        . 'FileMove(' stage ', ' view ', true)' Chr(10)
+        . 'try FileDelete(' stage ')'
+    scan := ExtensionEvidenceScanText(source, "SessionLocal.ahk", false)
+    if scan.Unknown || scan.Records.Length || scan.References.Length || scan.Groups.Length
+        return false
+    for unsafe in [
+        StrReplace(state, "A_ScriptDir", "A_AppData"),
+        StrReplace(state, "{:08x}", "{:s}"),
+        StrReplace(state, "{:08x}{:08x}", "{:08x}"),
+        StrReplace(state, "{:08x}", "{:08X}"),
+        StrReplace(state, "\state.txt", "\..\state.txt"),
+        StrReplace(state, "\state.txt", "\folder\state.txt"),
+        StrReplace(state, "\state.txt", "\state*.txt"),
+        StrReplace(state, "\state.txt", "\state.txt:stream"),
+        StrReplace(state, "\state.txt", "\COM1.txt"),
+        StrReplace(state, "\state.txt", "\state.txt."),
+        StrReplace(state, "a, b, c, d)", "a, b, c, GetValue())"),
+        StrReplace(state, "a, b, c, d)", "a, b, c, d, e)"),
+        StrReplace(state, "a, b, c, d)", "a, b, c)"),
+        state ' suffix', 'sessionPath', directory]
+    {
+        if ExtensionEvidenceLocalSessionPath(unsafe, "FileDelete")
+            return false
+        scan := ExtensionEvidenceScanText('FileDelete(' unsafe ')', "SessionUnsafe.ahk", false)
+        if !scan.Unknown
+            return false
+    }
+    scan := ExtensionEvidenceScanText('DirDelete(' directory ', true)', "SessionDirectory.ahk", false)
+    if !scan.Unknown
+        return false
+    scan := ExtensionEvidenceScanText('target := ' state Chr(10) 'FileRead(target)', "SessionAlias.ahk", false)
+    return scan.Unknown
+        && Format("{:08x}{:08x}{:08x}{:08x}", 0, 0xffffffff, 0x01234567, 0x89abcdef)
+            == "00000000ffffffff0123456789abcdef"
+}
+
+
 CheckExtensionEnvironmentFixture()
 {
     global MacroRoot, MacroItems
     if !CheckExtensionFileEvidenceFixture() || !CheckExtensionGroupedWarningFixture()
         || !CheckExtensionTroubleshootingFixture() || !CheckExtensionConsolidatedDiagnosticsFixture()
         || !CheckExtensionStructuredEvidenceFixture() || !CheckExtensionNumericLocalPathFixture()
+        || !CheckExtensionLocalSessionPathFixture()
         return false
     original := MacroRoot, originalItems := MacroItems
     root := A_Temp "\tes3np-environment-check-" NewLauncherFileId()
