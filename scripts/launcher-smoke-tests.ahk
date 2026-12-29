@@ -11527,7 +11527,7 @@ CheckExtensionStructuredEvidenceFixture()
         . 'setup := Parse(IniRead(A_ScriptDir "\.tes3np-data\settings.ini", "Sequence", "Setup", ""))' Chr(10)
         . 'enabled := IniRead(A_ScriptDir "\.tes3np-data\settings.ini", "Keys", "Enabled", 0) + 0 = 1' Chr(10)
         . 'FileAppend("FileDelete(unknown), [)]", "*")' Chr(10)
-        . 'note := "FileDelete(unknown)" ; FileDelete(unknown)'
+        . 'note := "FileDelete(unknown)" ' Chr(59) ' FileDelete(unknown)'
     result := ExtensionEvidenceScanText(clean, "Clean.ahk", false)
     if result.Unknown || result.Records.Length || result.References.Length
         return false
