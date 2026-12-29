@@ -70,6 +70,7 @@ ExtensionExternalBase(name)
         case "a_appdatacommon": return A_AppDataCommon
         case "a_temp": return A_Temp
         case "a_mydocuments": return A_MyDocuments
+        case "a_programfiles": return A_ProgramFiles
         case "a_desktop": return A_Desktop
         case "a_desktopcommon": return A_DesktopCommon
         case "a_localappdata": return EnvGet("LOCALAPPDATA")
@@ -224,7 +225,7 @@ ExtensionScanFolder(folder, relative, scan, depth)
 
 ExtensionScanText(source, file, simple, scan)
 {
-    basePattern := "A_AppDataCommon|A_AppData|A_Temp|A_MyDocuments|A_DesktopCommon|A_Desktop"
+    basePattern := "A_AppDataCommon|A_AppData|A_Temp|A_MyDocuments|A_DesktopCommon|A_Desktop|A_ProgramFiles"
     inComment := false, lineNo := 0
     for line in StrSplit(source, Chr(10))
     {
@@ -249,23 +250,29 @@ ExtensionScanText(source, file, simple, scan)
             ExtensionScanNote(scan, "An include directive was found. The scan does not verify all include targets.", file, lineNo, "#Include")
         else if RegExMatch(trimmed, "i)\b(?:RegWrite|RegDelete)\b", &registry)
             ExtensionScanNote(scan, "A possible registry operation was detected. Registry targets are not verified by this scan.", file, lineNo, registry[0])
-        lex := RegExMatch(line, "i)\b(?:Hotkey|EnvGet)\s*\(") ? ExtensionEvidenceLine(line) : {Mask: ""}
+        lex := RegExMatch(line, "i)\b(?:Hotkey|EnvGet)\b") ? ExtensionEvidenceLine(line) : {Mask: ""}
         if RegExMatch(trimmed, 'i)^([~*$<>^!+#a-z0-9_ &]{1,48})::', &hotkey)
             ExtensionAddHotkey(scan, hotkey[1], file, lineNo)
         if RegExMatch(lex.Mask, "i)\bHotkey\s*\(")
         {
             sites := ExtensionEvidenceNamedCalls(lex, 'i)\b(Hotkey)\s*\(')
             if !lex.Complete || sites.Unknown
-                ExtensionScanNote(scan, "The keyboard shortcut is not a supported fixed literal.", file, lineNo, "Hotkey")
+                ExtensionHotkeyUnknown(scan, file, lineNo)
             for site in sites.Calls
             {
+                ; The two-argument built-in Off operation only disables an
+                ; existing binding in this script. It cannot register a new one.
+                if ExtensionHotkeyDisableOnly(site.Args)
+                    continue
                 key := site.Args.Length ? ExtensionEvidenceLiteral(site.Args[1]) : ""
                 if key = "" || StrLen(key) > 48
-                    ExtensionScanNote(scan, "The keyboard shortcut is not a supported fixed literal.", file, lineNo, "Hotkey")
+                    ExtensionHotkeyUnknown(scan, file, lineNo)
                 else
                     ExtensionAddHotkey(scan, key, file, lineNo)
             }
         }
+        if RegExMatch(RegExReplace(lex.Mask, "i)\bHotkey\s*\(", " "), "i)\bHotkey\b")
+            ExtensionHotkeyUnknown(scan, file, lineNo)
         if RegExMatch(lex.Mask, "i)\bEnvGet\s*\(")
         {
             sites := ExtensionEvidenceNamedCalls(lex, 'i)\b(EnvGet)\s*\(')
@@ -290,7 +297,7 @@ ExtensionScanText(source, file, simple, scan)
             {
                 rewrite := false, prefix := ""
                 ; Only a complete, simple directory-variable declaration is eligible.
-                if simple && RegExMatch(line, 'i)^(\s*(?:(?:global|local|static)\s+)?[a-z_][a-z0-9_]*(?:dir|folder|root)\s*:=\s*)(' basePattern ')\s+"(\\[a-z0-9_ .-]+(?:\\[a-z0-9_ .-]+)*)"\s*$', &decl)
+                if simple && StrLower(m[1]) != "a_programfiles" && RegExMatch(line, 'i)^(\s*(?:(?:global|local|static)\s+)?[a-z_][a-z0-9_]*(?:dir|folder|root)\s*:=\s*)(' basePattern ')\s+"(\\[a-z0-9_ .-]+(?:\\[a-z0-9_ .-]+)*)"\s*$', &decl)
                     && !RegExMatch(decl[3], '(?:^|\\)\.{1,2}(?:\\|$)|[ .](?:\\|$)')
                 {
                     rewrite := true
@@ -331,18 +338,56 @@ ExtensionAddPath(scan, record)
     scan.Paths.Push(record)
 }
 
-ExtensionAddHotkey(scan, value, file := "", lineNo := 0)
+ExtensionHotkeyUnknown(scan, file, lineNo)
+{
+    scan.HotkeyUnverified := true
+    ExtensionScanNote(scan, "The keyboard shortcut is not a supported fixed literal. Possible overlaps cannot be determined from source.", file, lineNo, "Hotkey")
+}
+
+ExtensionHotkeyDisableOnly(args)
+{
+    return args.Length = 2 && StrLower(ExtensionEvidenceLiteral(args[2])) = "off"
+        && (ExtensionEvidenceLiteral(args[1]) != "" || RegExMatch(args[1], 'i)\A[a-z_][a-z0-9_]*\z'))
+}
+
+; For simple literal chords only, the physical shortcut can be shared
+; regardless of modifier order, key-up vs key-down or hook/pass-through
+; prefix. Preserve complex/custom/side-specific/wildcard spellings rather
+; than guessing their scope. The result describes a possible overlap.
+ExtensionHotkeyKey(value)
 {
     key := StrLower(Trim(value))
+    if !RegExMatch(key, '\A([~$]*)([!^+#]*)([a-z0-9_]+)(?:[ \t]+up)?\z', &match)
+        return key
+    modifiers := ""
+    for symbol in ["^", "!", "+", "#"]
+    {
+        count := StrLen(match[2]) - StrLen(StrReplace(match[2], symbol))
+        if count > 1
+            return key
+        if count
+            modifiers .= symbol
+    }
+    return modifiers match[3]
+}
+
+ExtensionAddHotkey(scan, value, file := "", lineNo := 0)
+{
+    key := ExtensionHotkeyKey(value)
     if key = ""
         return
+    if !RegExMatch(StrLower(Trim(value)), '\A[~$]*[!^+#]*[a-z0-9_]+(?:[ \t]+up)?\z')
+        ExtensionHotkeyUnknown(scan, file, lineNo)
     for old in scan.Hotkeys
         if old = key
             return
     if scan.Hotkeys.Length < 128
         scan.Hotkeys.Push(key)
     else
+    {
+        scan.HotkeyUnverified := true
         ExtensionScanNote(scan, "The keyboard shortcut review limit was reached.", file, lineNo, "Hotkey")
+    }
 }
 
 ExtensionReviewPaths(folder, exclude := "")
@@ -377,15 +422,21 @@ ExtensionReviewPaths(folder, exclude := "")
     if incomplete
         result.AnalysisNotes.Push({Incoming: false, Name: "", Reason: "The installed extension review limit was reached."})
     ; Unverified peer code cannot be promoted to a file collision.
-    ; Surface uncertainty when the incoming package has external references.
-    if incoming.Evidence.Records.Length || incoming.Evidence.References.Length
-        for index, peer in peers
-            if peer.Scan.Unknown
-            {
-                result.Unknown := true
-                ExtensionReviewAppendScanNotes(result, [peer.Scan, installed[index].Scan], peer.Folder, false, peer.Name,
-                    "Source analysis of this installed extension was incomplete.")
-            }
+    ; Surface uncertainty when the incoming package has external references
+    ; or when configured/complex peer shortcuts may overlap incoming shortcuts.
+    for index, peer in peers
+    {
+        legacy := installed[index].Scan
+        relevantFiles := (incoming.Evidence.Records.Length || incoming.Evidence.References.Length) && peer.Scan.Unknown
+        relevantKeys := (incoming.Hotkeys.Length || incoming.HasOwnProp("HotkeyUnverified"))
+            && legacy.HasOwnProp("HotkeyUnverified")
+        if relevantFiles || relevantKeys
+        {
+            result.Unknown := true
+            ExtensionReviewAppendScanNotes(result, [peer.Scan, legacy], peer.Folder, false, peer.Name,
+                "Source analysis of this installed extension was incomplete.")
+        }
+    }
     if incomplete
         for item in result.Files
             item.Eligible := false
@@ -1767,9 +1818,8 @@ ExtensionEvidenceReviewComplex(scan, lex, file, lineNo, sites := 0)
             {
                 if !ExtensionEvidenceStandardStream(call.Name, operation[1], argument)
                 {
-                    hint := RegExMatch(argument, "i)\A[a-z_][a-z0-9_]{0,63}\z") ? ", variable " argument : ""
                     ExtensionScanNote(scan, "The path could not be resolved to a fixed location. Check how the path argument is constructed.",
-                        file, lineNo, call.Name " (path argument " operation[1] hint ")")
+                        file, lineNo, ExtensionEvidencePathHint(call.Name, operation, argument))
                 }
                 continue
             }
@@ -1784,7 +1834,7 @@ ExtensionEvidenceReviewComplex(scan, lex, file, lineNo, sites := 0)
     ; The declared environment value may be read for comparison, but it is
     ; not a proven path. Any subsequent file operation on the value is reviewed.
     managedEnvRead := RegExMatch(lex.Code, 'i)\A(?:(?:global|local|static)\s+)?[a-z_][a-z0-9_]*\s*:=\s*EnvGet\(\s*"TES3NP_EXTENSION_DATA"\s*\)\z')
-    if sites.Unknown || (RegExMatch(lex.Mask, 'i)\b(?:A_AppData(?:Common)?|A_Temp|A_MyDocuments|A_Desktop(?:Common)?|A_WorkingDir)\b') && !ExtensionEvidenceTextTransform(lex))
+    if sites.Unknown || (RegExMatch(lex.Mask, 'i)\b(?:A_AppData(?:Common)?|A_Temp|A_MyDocuments|A_Desktop(?:Common)?|A_ProgramFiles|A_WorkingDir)\b') && !ExtensionEvidenceTextTransform(lex))
         || RegExMatch(lex.Mask, 'i)\b(?:RegWrite|RegDelete)\b')
         || (!managedEnvRead && RegExMatch(lex.Mask, 'i)\bEnvGet\b'))
         || (!sites.Calls.Length && RegExMatch(lex.Mask, 'i)\b(?:FileRead|FileAppend|FileOpen|FileCopy|FileMove|FileDelete|IniRead|IniWrite|IniDelete|DirCreate|DirDelete|DirMove|DirCopy|FileExist|DirExist|FileGetSize|FileGetTime|FileGetAttrib|FileSetAttrib|FileSetTime)\b'))
@@ -1918,6 +1968,15 @@ ExtensionEvidenceOperation(name, args)
             return [[1, "unknown", "file"]]
     }
     return []
+}
+
+ExtensionEvidencePathHint(name, operation, argument)
+{
+    hint := RegExMatch(argument, "i)\A[a-z_][a-z0-9_]{0,63}\z") ? ", variable " argument : ""
+    ; Retain only a controlled access category, never raw mode or path data.
+    if StrLower(name) = "fileopen" && (operation[2] = "read" || operation[2] = "write")
+        hint .= ", mode " operation[2]
+    return name " (path argument " operation[1] hint ")"
 }
 
 ExtensionEvidenceAdd(scan, item)
@@ -2101,9 +2160,8 @@ ExtensionEvidenceScanText(source, file, simple := false)
                         if !ExtensionEvidenceStandardStream(call.Name, operation[1], args[operation[1]])
                         {
                             argument := Trim(args[operation[1]])
-                            variableHint := RegExMatch(argument, "i)\A[a-z_][a-z0-9_]{0,63}\z") ? ", variable " argument : ""
                             ExtensionScanNote(scan, "The path could not be resolved to a fixed location. Check how the path argument is constructed.",
-                                file, lineNo, call.Name " (path argument " operation[1] variableHint ")")
+                                file, lineNo, ExtensionEvidencePathHint(call.Name, operation, argument))
                         }
                         rewriteSafe := false
                         continue
@@ -3163,13 +3221,13 @@ ExtensionReviewGroupAnalysisNotes(notes)
 
 ExtensionReviewAnalysisAccessHint(operation)
 {
-    ; Use only the retained path-argument identifier and existing operation
-    ; definitions. FileOpen's mode was not retained, so do not guess it.
-    if !RegExMatch(operation, "i)^([a-z_][a-z0-9_]*) \(path argument ([0-9]+)(?:, variable [a-z_][a-z0-9_]*)?\)$", &match)
+    ; Use only retained identifiers and the controlled FileOpen access mode.
+    ; Old diagnostics and dynamic/unsupported modes remain unknown.
+    if !RegExMatch(operation, "i)^([a-z_][a-z0-9_]*) \(path argument ([0-9]+)(?:, variable [a-z_][a-z0-9_]*)?(?:, mode (read|write))?\)$", &match)
         return ""
     name := StrLower(match[1])
     if name = "fileopen" && match[2] + 0 = 1
-        return "Unknown"
+        return match[3] = "read" ? "Read Only" : match[3] = "write" ? "Write / Modify" : "Unknown"
     for item in ExtensionEvidenceOperation(name, [])
         if item[1] = match[2] + 0
         {

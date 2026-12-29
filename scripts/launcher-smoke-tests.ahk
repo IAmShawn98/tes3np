@@ -11729,6 +11729,60 @@ CheckExtensionLocalLogEvidenceFixture()
 }
 
 
+CheckExtensionConfigAndHotkeyEvidenceFixture()
+{
+    legacy := {Paths: [], Hotkeys: [], Unknown: false}
+    source := 'Hotkey("!^F8 Up", Callback)' Chr(10)
+        . '~$^!F8::' Chr(10) 'Hotkey("^!F8", Callback)' Chr(10)
+        . 'Hotkey("F9", "Off")' Chr(10) 'try Hotkey(previousKey, "Off")'
+    ExtensionScanText(source, "FixedKeys.ahk", false, legacy)
+    if legacy.Unknown || legacy.Hotkeys.Length != 1 || legacy.Hotkeys[1] != "^!f8"
+        return false
+    for unsafe in [
+        'Hotkey(selected, Callback, "On")',
+        'Hotkey(GetKey(), "Off")',
+        'Hotkey(selected, Callback, "Off")',
+        'Hotkey(selected, "Toggle")',
+        'Hotkey(selected, "Off"), Hotkey(other, Callback)',
+        'receiver.Hotkey(selected, "Off")',
+        'register := Hotkey',
+        'Hotkey("*F8", Callback)']
+    {
+        legacy := {Paths: [], Hotkeys: [], Unknown: false}
+        ExtensionScanText(unsafe, "UncertainKeys.ahk", false, legacy)
+        if !legacy.Unknown || !legacy.HasOwnProp("HotkeyUnverified")
+            return false
+    }
+    ; Distinct ordinary modifier chords are not merged; complex forms retain raw evidence.
+    if ExtensionHotkeyKey("F8 Up") != "f8" || ExtensionHotkeyKey("!F8") = ExtensionHotkeyKey("^F8")
+        || ExtensionHotkeyKey("<^F8") != "<^f8" || ExtensionHotkeyKey("*F8") != "*f8"
+        return false
+    user := 'A_MyDocuments "\My Games\OpenMW\input_v3.xml"'
+    system := 'A_ProgramFiles "\OpenMW\tes3mp-client-default.cfg"'
+    source := 'read := ReadBounded(' user ', 1048576, () => FileOpen(' user ', "r", "UTF-8"))' Chr(10)
+        . 'read := ReadBounded(' system ', 262144, () => FileOpen(' system ', "r", "UTF-8"))'
+    scan := ExtensionEvidenceScanText(source, "ExternalRead.ahk", true)
+    if scan.Records.Length != 2 || scan.Groups.Length
+        || scan.Records[1].Key != ExtensionPathKey(A_MyDocuments "\My Games\OpenMW\input_v3.xml")
+        || scan.Records[2].Key != ExtensionPathKey(A_ProgramFiles "\OpenMW\tes3mp-client-default.cfg")
+        || scan.Records[1].Access != "read" || scan.Records[2].Access != "read"
+        || scan.Records[1].Kind != "file" || scan.Records[2].Kind != "file"
+        return false
+    legacy := {Paths: [], Hotkeys: [], Unknown: false}
+    ExtensionScanText('targetDir := A_ProgramFiles "\OpenMW"', "ProgramFiles.ahk", true, legacy)
+    scan := ExtensionEvidenceScanText('targetDir := A_ProgramFiles "\OpenMW"' Chr(10)
+        . 'FileOpen(targetDir "\tes3mp-client-default.cfg", "r")', "ProgramFiles.ahk", true)
+    if legacy.Paths.Length != 1 || legacy.Paths[1].Rewrite || scan.Groups.Length
+        || scan.Records.Length != 1 || scan.Records[1].Access != "read"
+        return false
+    dynamic := ExtensionEvidenceScanText('ReadBounded(clientFolder "\tes3mp-client-default.cfg", 262144, () => FileOpen(clientFolder "\tes3mp-client-default.cfg", "r", "UTF-8"))', "ClientRead.ahk", false)
+    return dynamic.Unknown && !dynamic.Records.Length && !dynamic.Groups.Length
+        && dynamic.Notes.Length = 1 && dynamic.Notes[1].Operation = "FileOpen (path argument 1, mode read)"
+        && ExtensionReviewAnalysisAccessHint(dynamic.Notes[1].Operation) = "Read Only"
+        && ExtensionReviewAnalysisAccessHint("FileOpen (path argument 1, variable path, mode write)") = "Write / Modify"
+}
+
+
 CheckExtensionEnvironmentFixture()
 {
     global MacroRoot, MacroItems
@@ -11736,6 +11790,7 @@ CheckExtensionEnvironmentFixture()
         || !CheckExtensionTroubleshootingFixture() || !CheckExtensionConsolidatedDiagnosticsFixture()
         || !CheckExtensionStructuredEvidenceFixture() || !CheckExtensionNumericLocalPathFixture()
         || !CheckExtensionLocalSessionPathFixture() || !CheckExtensionLocalLogEvidenceFixture()
+        || !CheckExtensionConfigAndHotkeyEvidenceFixture()
         return false
     original := MacroRoot, originalItems := MacroItems
     root := A_Temp "\tes3np-environment-check-" NewLauncherFileId()
@@ -11786,6 +11841,19 @@ CheckExtensionEnvironmentFixture()
             unknown.%kind%.Pop()
         }
         FileAppend(code, first "\sample.ahk", "UTF-8-RAW")
+        MacroItems := [{Folder: first, Name: "First fixture", Kind: "Macro", ProcessHandle: 0}]
+        hotkeyIncoming := root "\hotkey-incoming", hotkeyPeer := root "\hotkey-peer"
+        DirCreate(hotkeyIncoming), DirCreate(hotkeyPeer)
+        FileAppend('Hotkey("^!F8 Up", Callback)', hotkeyIncoming "\keys.ahk", "UTF-8-RAW")
+        FileAppend('Hotkey("!^F8", Callback)' Chr(10) 'Hotkey(selected, Callback)' Chr(10)
+            . 'Hotkey("F9", "Off")', hotkeyPeer "\keys.ahk", "UTF-8-RAW")
+        MacroItems := [{Folder: hotkeyPeer, Name: "Hotkey peer", Kind: "Macro", ProcessHandle: 0}]
+        hotkeyReview := ExtensionReviewPaths(hotkeyIncoming)
+        if !hotkeyReview.Unknown || hotkeyReview.Hotkeys.Length != 1 || hotkeyReview.Hotkeys[1].Key != "^!f8"
+            || !InStr(ExtensionReviewAnalysisText(hotkeyReview, "Incoming fixture"), "Hotkey peer:")
+            || !InStr(ExtensionReviewAnalysisText(hotkeyReview, "Incoming fixture"), "Operation: Hotkey")
+            || hotkeyReview.Files.Length || hotkeyReview.Potential.Length || hotkeyReview.External.Length
+            return false
         MacroItems := [{Folder: first, Name: "First fixture", Kind: "Macro", ProcessHandle: 0}]
         review := ExtensionReviewPaths(second)
         if review.Files.Length != 1 || review.Files[1].Peers[1].Name != "First fixture" || review.Hotkeys.Length != 1
