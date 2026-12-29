@@ -1778,11 +1778,13 @@ expect(
     and 'DllCall("GetCurrentProcessId", "UInt")' in expansion_upload
     and 'A_Pid' not in expansion_upload
     and "Preflighting full AutoHotkey launcher source and warning diagnostics" in windows_build
-    and '$launcherOutput = @(& $base /ErrorStdOut $launcherSource' in windows_build
-    and "'AutoHotkey launcher source warnings detected before packaging.'" in windows_build
+    and "$launcherExit = Invoke-BuildProcess $base" in windows_build
+    and "'Launcher source preflight' 45000 -ShowOutput -RejectWarnings" in windows_build
     and "Preflighting generated standalone AutoHotkey source and warning diagnostics" in windows_build
-    and "$stageOutput = @(& $base /ErrorStdOut $stageEntry '--check' 2>&1)" in windows_build
-    and "'Staged AutoHotkey launcher warnings detected before compilation.'" in windows_build
+    and "$stageExit = Invoke-BuildProcess $base" in windows_build
+    and "'Staged launcher source preflight' 45000 -ShowOutput -RejectWarnings" in windows_build
+    and "$process.WaitForExit($TimeoutMs)" in windows_build
+    and "$RejectWarnings -and ($output.Result + $errors.Result) -match" in windows_build
     and 'DirExist(package)' in expansion_upload
     and 'StrLower(extension) = "zip"' in expansion_upload
     and 'ExpansionPackIsEspSelection(package)' in expansion_upload
@@ -2913,7 +2915,8 @@ expect(
     and 'Get-Content -LiteralPath $macroCheckReceipt -Raw -Encoding UTF8' in windows_build
     and 'CheckNativeMacroCopyAlignment()' in launcher_smoke_tests
     and 'CheckMacroRegressionFixtures()' in launcher_smoke_tests
-    and "'--check-macro-regressions'" in windows_build
+    and '--check-macro-regressions' in windows_build
+    and "'Resource-free macro validation' 45000 -ShowOutput -RejectWarnings" in windows_build
     and 'feedbackHeight := NativeMacroStatusHeight(feedback, "")' in macro_menu_ui
     and 'UpdateNativeMacroPanelFeedback(panel, caption)' in macro_menu_ui
     and 'view.Message = "Saved" ? "Settings saved"' in macro_menu_ui

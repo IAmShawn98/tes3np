@@ -18,6 +18,12 @@ RunLauncherChecks(args)
     if !args.Length
         return
 
+    ; Native build probes may invoke production log and settings helpers.
+    ; Give each recognized check a unique disposable root before any of those
+    ; helpers run. Do not redirect normal startup or the updater handshake.
+    if args[1] ~= "^--check(?:-macro-regressions|-reset-restart-handoff|-expansion-ui|-expansion-window|-page-compositor|-cached-character-return|-owned-menu-scaling|-extension-review-input|-game-login-card)?$"
+        InitializeLauncherCheckProfile()
+
     if LauncherCheckUsesThemeFont(args)
     {
         InitializeLauncherMorrowindFont()
@@ -35,7 +41,7 @@ RunLauncherChecks(args)
             if !CheckBackupExecutablePaths()
                 ExitApp(225)
             if !CheckPortableLauncherSnapshot()
-                ExitApp(240)
+                ExitApp(256)
             if !CheckExpansionRecoveryLaunchGate()
                 ExitApp(226)
             if !CheckFirstRunOpenMWConfiguration()
@@ -74,6 +80,27 @@ RunLauncherChecks(args)
         case "--check-game-login-card":
             ExitApp(CheckGameLoginCardStacking() && CheckNativeMacroOverlayStacking() ? 0 : 231)
     }
+}
+
+; Build-only owned root. OnExit discards only the synthetic fixture tree;
+; the real profile and log paths are never assigned to this check process.
+InitializeLauncherCheckProfile()
+{
+    global AppDataDirectory, DataFile, MacroRoot, LauncherLogFile
+    root := A_Temp "\tes3np-launcher-check-" NewLauncherFileId()
+    try
+        ResourceEnsureDirectory(root, true)
+    catch
+        ExitApp(257)
+    AppDataDirectory := root, DataFile := root "\settings.ini"
+    MacroRoot := root "\macros", LauncherLogFile := root "\launcher.log"
+    OnExit(CleanupLauncherCheckProfile.Bind(root))
+}
+
+CleanupLauncherCheckProfile(root, *)
+{
+    try DeleteLauncherStagingTree(root)
+    return 0
 }
 
 ; A successful resource release is true, but OnExit interprets nonzero
@@ -910,9 +937,16 @@ CheckExpansionPackToggleState()
 
 CheckMacroRegressionFixtures()
 {
-    if !CheckOfficialExtensionCatalogContracts() || !CheckExtensionEnvironmentFixture()
-        || !CheckTrackedLauncherWorkerFixture() || !CheckDurableWriterAndResetProfileFixture()
-        ExitApp(240)
+    for fixture in [CheckOfficialExtensionCatalogContracts, CheckExtensionEnvironmentFixture,
+        CheckTrackedLauncherWorkerFixture, CheckDurableWriterAndResetProfileFixture]
+    {
+        if !fixture.Call()
+        {
+            try FileAppend("FAIL | " fixture.Name Chr(10), "**")
+            ExitApp(240)
+        }
+        try FileAppend("PASS | " fixture.Name Chr(10), "*")
+    }
     if !NativeMacroPanelText("Ready", 120)
         || NativeMacroPanelText("bad" Chr(10) "value", 120)
         || NativeMacroPanelText("too long", 4)
@@ -11411,6 +11445,10 @@ CheckExtensionEnvironmentFixture()
         sourceItem := {Folder: first, Name: "Other name", Kind: "Macro", Entry: "sample.ahk", ProcessHandle: 0}
         targetItem := {Folder: third, Name: "Fixture", Kind: "Macro", ProcessHandle: 0}
         MacroItems := [sourceItem, targetItem]
+        ; A descriptor without Entry must not adopt pending portable data,
+        ; and must still discover the existing compatible peer.
+        if IsObject(PortablePendingExtensionSource(targetItem, spec))
+            return false
         candidates := ExtensionTransferSources(targetItem, spec)
         if candidates.Length != 1 || candidates[1].Item != sourceItem || candidates[1].Root != firstData
             return false

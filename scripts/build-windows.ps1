@@ -16,7 +16,7 @@ function Step([string]$Message) { Write-Host "BUILD CHECKPOINT | $Message" }
 
 function Invoke-BuildProcess(
     [string]$Executable, [string]$Arguments, [string]$Label, [int]$TimeoutMs,
-    [string]$WorkingDirectory = $projectRoot, [switch]$ShowOutput, [string]$RequiredReceipt
+    [string]$WorkingDirectory = $projectRoot, [switch]$ShowOutput, [string]$RequiredReceipt, [switch]$RejectWarnings
 ) {
     Step "Starting $Label"
     $start = New-Object Diagnostics.ProcessStartInfo
@@ -46,6 +46,9 @@ function Invoke-BuildProcess(
         if ($ShowOutput -or $exitCode -ne 0) {
             if ($output.Result) { Write-Host $output.Result }
             if ($errors.Result) { Write-Host $errors.Result }
+        }
+        if ($RejectWarnings -and ($output.Result + $errors.Result) -match '(?i)Warning:|This line will never execute|appears to never be assigned') {
+            throw "$Label produced AutoHotkey warnings."
         }
         if ($RequiredReceipt -and ($output.Result -notmatch $RequiredReceipt -or
             ($output.Result + $errors.Result) -match '(?i)Warning:|This line will never execute|appears to never be assigned')) {
@@ -513,32 +516,26 @@ try {
         250 = 'Macro session command protocol'
         251 = 'Launch approval, session journal or disabled recovery session (see fixture output)'
         252 = 'Native macro copy alignment'
+        256 = 'Portable launcher snapshot and restore normalization'
+        257 = 'Disposable launcher check profile initialization'
     }
     Step 'Preflighting full AutoHotkey launcher source and warning diagnostics'
     $launcherSource = Join-Path $projectRoot 'tes3np.ahk'
-    $launcherOutput = @(& $base /ErrorStdOut $launcherSource '--check' 2>&1)
-    $launcherExit = $LASTEXITCODE
-    $launcherOutput | ForEach-Object { Write-Host $_ }
-    if ($null -eq $launcherExit -or $launcherExit -ne 0) {
-        throw 'AutoHotkey launcher source preflight failed before packaging.'
-    }
-    if ($launcherOutput -match '(?i)Warning:|This line will never execute|appears to never be assigned') {
-        throw 'AutoHotkey launcher source warnings detected before packaging.'
+    $launcherExit = Invoke-BuildProcess $base ('/ErrorStdOut "' + $launcherSource + '" --check') 'Launcher source preflight' 45000 -ShowOutput -RejectWarnings
+    if ($launcherExit -ne 0) {
+        $detail = $launcherCheckNames[[int]$launcherExit]
+        if (!$detail) { $detail = 'Unknown check' }
+        throw "Launcher source preflight failed: $detail (exit $launcherExit)."
     }
 
     # The compiled --check intentionally runs before resource extraction.
     # Exercise the same macro fixtures without the source theme font first.
     Step 'Checking resource-free native macro fixtures before compilation'
-    $macroOutput = @(& $base /ErrorStdOut $launcherSource '--check-macro-regressions' 2>&1)
-    $macroExit = $LASTEXITCODE
-    $macroOutput | ForEach-Object { Write-Host $_ }
-    if ($null -eq $macroExit -or $macroExit -ne 0) {
+    $macroExit = Invoke-BuildProcess $base ('/ErrorStdOut "' + $launcherSource + '" --check-macro-regressions') 'Resource-free macro validation' 45000 -ShowOutput -RejectWarnings
+    if ($macroExit -ne 0) {
         $detail = $launcherCheckNames[[int]$macroExit]
         if (!$detail) { $detail = 'Unknown check' }
         throw "Resource-free macro validation failed: $detail (exit $macroExit)."
-    }
-    if ($macroOutput -match '(?i)Warning:|This line will never execute|appears to never be assigned') {
-        throw 'Resource-free macro validation produced AutoHotkey warnings.'
     }
 
     $sdkTest = Join-Path $projectRoot 'sdk\tests\wire-tests.ahk'
@@ -651,14 +648,11 @@ RunLauncherChecks(A_Args)
     # compile, not only the original source. A warning from an otherwise valid
     # compiled startup must fail preflight instead of surprising the user.
     Step 'Preflighting generated standalone AutoHotkey source and warning diagnostics'
-    $stageOutput = @(& $base /ErrorStdOut $stageEntry '--check' 2>&1)
-    $stageExit = $LASTEXITCODE
-    $stageOutput | ForEach-Object { Write-Host $_ }
-    if ($null -eq $stageExit -or $stageExit -ne 0) {
-        throw 'Staged AutoHotkey launcher source preflight failed before compilation.'
-    }
-    if ($stageOutput -match '(?i)Warning:|This line will never execute|appears to never be assigned') {
-        throw 'Staged AutoHotkey launcher warnings detected before compilation.'
+    $stageExit = Invoke-BuildProcess $base ('/ErrorStdOut "' + $stageEntry + '" --check') 'Staged launcher source preflight' 45000 -ShowOutput -RejectWarnings
+    if ($stageExit -ne 0) {
+        $detail = $launcherCheckNames[[int]$stageExit]
+        if (!$detail) { $detail = 'Unknown check' }
+        throw "Staged launcher source preflight failed: $detail (exit $stageExit)."
     }
     $source = $stageEntry; $executable = Join-Path $package 'tes3np.exe'
     $arguments = '/in "' + $source + '" /out "' + $executable + '" /icon "' + (Join-Path $projectRoot 'assets\icons\tes3np.ico') + '" /base "' + $base + '" /compress 0 /silent verbose'

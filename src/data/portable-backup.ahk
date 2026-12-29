@@ -741,8 +741,14 @@ CopyPortablePendingData(folder, payload, key, manifest)
 PortablePendingExtensionSource(item, spec)
 {
     global AppDataDirectory
+    ; A data-transfer descriptor can lack an executable entry. In that case
+    ; no exact portable identity can be established; retain normal peer/legacy
+    ; transfer behavior without adopting any pending archive data.
+    if !IsObject(item) || !IsObject(spec) || !item.HasOwnProp("Folder")
+        || !item.HasOwnProp("Entry") || !item.HasOwnProp("Kind")
+        return 0
     identity := PortableExtensionIdentity(item.Folder, item.Entry, item.Kind)
-    if !IsObject(identity) || !IsObject(spec)
+    if !IsObject(identity)
         return 0
     key := PortableExtensionKey(identity, spec.Family)
     parent := AppDataDirectory "\portable-extension-data"
