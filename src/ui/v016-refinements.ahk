@@ -149,14 +149,45 @@ ApplyV016MeasuredRows(groups, measureNormal := false)
     return plan.Extra
 }
 
-GrowV016SettingsParchment(settings, extra)
+; The visible view owns its measured footer, not the tallest visited page.
+; Keep the existing baseline roll clearance (590 - 513 design units).
+; Signed extra allows compact views as well as accessible wrapped content.
+V016ParchmentExtraFromFooter(control)
 {
-    if extra <= settings.ParchmentExtra
+    control.GetPos(, &y, , &height)
+    return y + height - V016S(513)
+}
+
+SetV016SettingsParchment(settings, extra)
+{
+    if extra = settings.ParchmentExtra
         return false
-    settings.ParchmentExtra := extra
     settings.Parchment.Move(, , , V016S(650) + extra)
     settings.Parchment.Value := A_ScriptDir "\\assets\\controls\\scroll-panel.png"
+    settings.ParchmentExtra := extra
     return true
+}
+
+; Call under the existing resize-capable interface frame cover. Reconcile
+; both directions, remove stale scroll ranges and center at the actual owner.
+ResizeV016SettingsView(settings, extra, restoreScroll := 0, center := true)
+{
+    global LauncherGui
+    SetV016SettingsScroll(settings)
+    changed := SetV016SettingsParchment(settings, extra)
+    available := V016SettingsWorkHeight()
+    viewport := PlanV016SettingsViewport(V016S(590) + extra, available)
+    if changed || !settings.HasOwnProp("V016ViewportHeight")
+        || settings.V016ViewportHeight != viewport.Height
+        || settings.V016ScrollLimit != viewport.Limit
+    {
+        ShowV016SettingsViewport(settings, "Resize", available)
+        center := true
+    }
+    if center
+        PositionOwnedMenuAtParent(settings, LauncherGui)
+    if restoreScroll
+        SetV016SettingsScroll(settings, restoreScroll)
 }
 
 GetV016SettingsFitScale(requiredHeight := 626)
@@ -261,8 +292,50 @@ ShowV016SettingsViewport(settings, options, availableHeight := unset)
         settings.Opt("+0x200000") ; WS_VSCROLL
     else
         settings.Opt("-0x200000")
-    settings.Show(options " w" V016S(512) " h" viewport.Height)
+    if options = "Resize"
+        ResizeV016SettingsNativeWindow(settings, V016S(512), viewport.Height, !!viewport.Limit)
+    else
+        settings.Show(options " w" V016S(512) " h" viewport.Height)
     UpdateV016SettingsScrollInfo(settings)
+}
+
+; Resize existing HWND without Show/Hide/activation. A report completion can
+; arrive while the launcher is minimized or its owned group is hidden.
+; Retain the same AHK DPI units and explicitly include the native scrollbar.
+ResizeV016SettingsNativeWindow(settings, width, height, scroll)
+{
+    dpi := A_ScreenDPI, hwnd := settings.Hwnd
+    style := DllCall("GetWindowLongW", "Ptr", hwnd, "Int", -16, "UInt")
+    exStyle := DllCall("GetWindowLongW", "Ptr", hwnd, "Int", -20, "UInt")
+    rect := Buffer(16, 0)
+    clientW := Round(width * dpi / 96), clientH := Round(height * dpi / 96)
+    if scroll
+    {
+        bar := 0
+        try bar := DllCall("user32\GetSystemMetricsForDpi", "Int", 2, "UInt", dpi, "Int")
+        if !bar
+            bar := DllCall("GetSystemMetrics", "Int", 2, "Int")
+        clientW += bar
+    }
+    NumPut("Int", clientW, "Int", clientH, rect, 8)
+    ; AdjustWindowRectEx excludes native scrollbars; the explicit width
+    ; above includes it exactly once, regardless of API version.
+    style &= ~0x200000
+    adjusted := false
+    try adjusted := DllCall("user32\AdjustWindowRectExForDpi", "Ptr", rect,
+        "UInt", style, "Int", 0, "UInt", exStyle, "UInt", dpi, "Int")
+    if !adjusted
+    {
+        NumPut("Int", 0, "Int", 0, "Int", clientW, "Int", clientH, rect)
+        if !DllCall("AdjustWindowRectEx", "Ptr", rect, "UInt", style,
+            "Int", 0, "UInt", exStyle, "Int")
+            throw OSError()
+    }
+    ; NOMOVE | NOZORDER | NOACTIVATE | FRAMECHANGED. Never reveal a dormant GUI.
+    if !DllCall("SetWindowPos", "Ptr", hwnd, "Ptr", 0, "Int", 0, "Int", 0,
+        "Int", NumGet(rect, 8, "Int") - NumGet(rect, 0, "Int"),
+        "Int", NumGet(rect, 12, "Int") - NumGet(rect, 4, "Int"), "UInt", 0x0036, "Int")
+        throw OSError()
 }
 
 HandleV016SettingsScroll(wParam, lParam, msg, hwnd)
@@ -497,7 +570,7 @@ BuildV016MainSettingsRows(settings)
         [mainRows[8]], [mainRows[9]], [mainRows[10]],
         [mainRows[11], mainRows[12]], [mainRows[13], mainRows[14]], [mainRows[15]]], true)
     UpdateV016SettingsAction(settings)
-    return {Rows: mainRows, Extra: copyExtra}
+    return {Rows: mainRows, Extra: V016ParchmentExtraFromFooter(mainRows[15])}
 }
 
 ; Settings shares the Character Book's native dimmer and owner chain.
@@ -567,8 +640,8 @@ OpenLauncherSettingsV016(*)
             settings.ParchmentExtra := 0
 
             layout := BuildV016MainSettingsRows(settings)
-            copyExtra := layout.Extra
-            GrowV016SettingsParchment(settings, copyExtra)
+            settings.MainParchmentExtra := layout.Extra
+            SetV016SettingsParchment(settings, settings.MainParchmentExtra)
             ; Use the measured height, including wrapped text and accessibility
             ; reflow, before showing the parchment on a smaller monitor.
             requiredHeight := (V016S(590) + settings.ParchmentExtra + 4) / V016SettingsScale
@@ -814,10 +887,7 @@ BuildV016LauncherDataRows(settings)
             rows.Push(control)
     ApplyV016MeasuredRows([[rows[1]], [rows[2]], [rows[3]], [rows[4]],
         [rows[5], rows[6]], [rows[7]], [rows[8]], [rows[9]], [rows[10], rows[11]], [rows[12]], [rows[13]]])
-    ; Grow only when the finished content exceeds the existing safe bottom.
-    ; This avoids stretching the shared parchment for space already available.
-    rows[13].GetPos(, &backY, , &backHeight)
-    return {Rows: rows, Extra: Max(0, backY + backHeight - V016S(513))}
+    return {Rows: rows, Extra: V016ParchmentExtraFromFooter(rows[13])}
 }
 
 OpenAppDataSettingsV016(settings, *)
@@ -828,9 +898,8 @@ OpenAppDataSettingsV016(settings, *)
         return
     if V016SettingsDataActive
         return
-    ; Snapshot the current parchment and suspend redraw while controls change.
-    ; Quick cached transitions keep the old frame, without a loading card.
-    BeginInterfaceUpdate(settings, "Opening Launcher Data...", false, 0, false, !V016SettingsDataControls.Length)
+    ; Both first and cached visits can resize and recenter the parchment.
+    BeginInterfaceUpdate(settings, "Opening Launcher Data...", false, 0, false, true)
     try
     {
     SetV016SettingsScroll(settings)
@@ -840,18 +909,7 @@ OpenAppDataSettingsV016(settings, *)
         layout := BuildV016LauncherDataRows(settings)
         V016SettingsDataControls := layout.Rows
         AttachSettingsParchmentPainter(settings)
-        copyExtra := layout.Extra
-        ; Prepare destination visibility before changing the parchment size.
-        for index, control in V016SettingsMainControls
-            if index > 1
-                SetBookControlVisible(control, false)
-        if GrowV016SettingsParchment(settings, copyExtra)
-        {
-            if settings.HasOwnProp("V016ScrollLimit") || V016S(590) + settings.ParchmentExtra > V016SettingsWorkHeight()
-                ShowV016SettingsViewport(settings, "NA")
-            else
-                settings.Show("NA h" (V016S(590) + settings.ParchmentExtra))
-        }
+        settings.DataParchmentExtra := layout.Extra
     }
     ; Hide only the main view; keep the shared parchment picture visible.
     V016SettingsDataActive := true
@@ -860,6 +918,7 @@ OpenAppDataSettingsV016(settings, *)
             SetBookControlVisible(control, false)
     for control in V016SettingsDataControls
         SetBookControlVisible(control, true)
+    ResizeV016SettingsView(settings, settings.DataParchmentExtra)
     ; EndInterfaceUpdate performs the single final redraw under the frame cover.
     }
     finally EndInterfaceUpdate()
@@ -870,7 +929,7 @@ CloseLauncherDataV016(settings, *)
     global V016SettingsMainControls, V016SettingsDataControls, V016SettingsDataActive
     if !V016SettingsDataActive || !DllCall("IsWindow", "Ptr", settings.Hwnd)
         return
-    BeginInterfaceUpdate(settings, "Returning to Launcher Settings...", false)
+    BeginInterfaceUpdate(settings, "Returning to Launcher Settings...", false, 0, false, true)
     try
     {
     SetV016SettingsScroll(settings)
@@ -880,6 +939,7 @@ CloseLauncherDataV016(settings, *)
         if index > 1
             SetBookControlVisible(control, true)
     V016SettingsDataActive := false
+    ResizeV016SettingsView(settings, settings.MainParchmentExtra)
     ; EndInterfaceUpdate performs the single final redraw under the frame cover.
     }
     finally EndInterfaceUpdate()

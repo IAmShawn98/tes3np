@@ -2414,11 +2414,14 @@ expect(
     "Launcher Settings reserves its original geometry and reflows overflowing help text",
     'label.GetPos(, , , &measuredHeight)' in settings_ui
     and 'return Max(0, measuredHeight - reserved)' in settings_ui
-    and 'if extra <= settings.ParchmentExtra' in settings_ui
+    and 'if extra = settings.ParchmentExtra' in settings_ui
+    and 'return y + height - V016S(513)' in settings_ui
+    and 'ResizeV016SettingsView(settings, settings.MainParchmentExtra)' in settings_ui
+    and 'ResizeV016SettingsView(settings, settings.DataParchmentExtra)' in settings_ui
     and 'settings.Parchment.Value := A_ScriptDir' in settings_ui
     and 'AddV016SettingsCopy(settings, 32, V016S(196), 448, 40,' in settings_main
     and 'AddV016SettingsCopy(settings, 32, V016S(269) + copyExtra, 448, 30,' in settings_main
-    and in_order(settings_open, "layout := BuildV016MainSettingsRows(settings)", "GrowV016SettingsParchment(settings, copyExtra)", "staged := SetPageCompositorCloak(settings, true)")
+    and in_order(settings_open, "layout := BuildV016MainSettingsRows(settings)", "SetV016SettingsParchment(settings, settings.MainParchmentExtra)", "staged := SetPageCompositorCloak(settings, true)")
     and "FitV016SettingsSelector(scaleLabel, scaleList, choices)" in settings_main
     and "FitV016SettingsSelector(textLabel, textList, textChoices)" in settings_main
     and "[mainRows[15]]], true)" in settings_main
@@ -2438,7 +2441,7 @@ expect(
     and 'V016S(203) + copyHeight' in settings_ui
     and 'V016S(452) + copyHeight' in settings_ui
     and 'V016S(502) + copyHeight' in settings_ui
-    and 'Max(0, backY + backHeight - V016S(513))' in settings_ui
+    and 'V016ParchmentExtraFromFooter(rows[13])' in settings_ui
     and 'Diagnostics labels or reading order changed.' in launcher_smoke_tests
     and 'layout := BuildV016LauncherDataRows(panel)' in launcher_smoke_tests
     and 'CheckV016DiagnosticsSpacing()' in launcher_smoke_tests,

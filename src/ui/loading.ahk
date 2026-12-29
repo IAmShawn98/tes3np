@@ -52,8 +52,8 @@ BeginInterfaceUpdate(gui := 0, message := "", showLoading := false, totalSteps :
 
 ; Only measured Book and Settings transitions opt in. Their final heights
 ; are not known before the old frame is captured; reserve the maximum
-; onscreen vertical lane, not the whole monitor. Book resize re-centers
-; at the launcher, while Settings retains its top-left and may add a scrollbar.
+; onscreen vertical lane, not the whole monitor. Both pages re-center
+; at the launcher; Settings may add or remove a native scrollbar.
 ; The capture remains memory-only and is released by EndInterfaceUpdate.
 InterfaceResizeDestination(gui)
 {
@@ -75,14 +75,12 @@ InterfaceResizeDestination(gui)
     ow := NumGet(ownerRect, 8, "Int") - ox, oh := NumGet(ownerRect, 12, "Int") - oy
     monitor := MonitorFromPoint(ox + ow // 2, oy + oh // 2)
     MonitorGetWorkArea(monitor, &left, &top, &right, &bottom)
-    if book
-        return {X: Max(left, Min(right - width, ox + (ow - width) // 2)),
-            Y: top, Width: width, Height: bottom - top}
-    ; Existing Settings Show retains its top-left. Limit the extra native
-    ; capture to the visible monitor lane and possible vertical scrollbar.
-    extraWidth := DllCall("GetSystemMetrics", "Int", 2, "Int")
-    return {X: x, Y: y, Width: Max(width, Min(right - x, width + extraWidth)),
-        Height: Max(height, bottom - y)}
+    ; The widest possible centered destination contains the narrower
+    ; scrollbar-free view as well. CaptureInterfaceFrame unions the old
+    ; dragged rectangle before any overlay appears.
+    laneWidth := book ? width : Min(right - left, width + DllCall("GetSystemMetrics", "Int", 2, "Int"))
+    return {X: Max(left, Min(right - laneWidth, ox + (ow - laneWidth) // 2)),
+        Y: top, Width: laneWidth, Height: bottom - top}
 }
 
 LiveInterfaceWindowHwnd(window)

@@ -2953,12 +2953,16 @@ CheckV016DiagnosticsSpacing()
                     rows[3].GetPos(, &openY)
                     rows[4].GetPos(, &resetY)
                     rows[7].GetPos(, &logsY)
-                    if titleY != V016S(110) || layout.Extra != Max(0, previousBottom - V016S(513))
+                    if titleY != V016S(110) || layout.Extra != previousBottom - V016S(513)
                         throw Error("Diagnostics parchment growth must follow actual content bounds.")
                     if mode = "Normal" && (copyY != V016S(150)
                         || openY != V016S(162) + copyH || resetY != V016S(203) + copyH
                         || logsY != V016S(286) + copyH || backY != V016S(452) + copyH)
                         throw Error("Diagnostics log and Go Back spacing must follow the measured warning.")
+                    ; Use the actual report layout at each existing scale/text
+                    ; combination; no picker, file access or live report send.
+                    BuildBugReportPage(panel)
+                    CheckMeasuredBugReportContext(panel)
                 }
                 finally
                 {
@@ -2976,6 +2980,66 @@ CheckV016DiagnosticsSpacing()
         V016SettingsScale := savedScale
     }
     try FileAppend("PASS: compact diagnostics production layout at 50/70/100 percent and all text sizes" Chr(10), "*")
+}
+
+CheckMeasuredBugReportContext(panel)
+{
+    heights := []
+    for count in [0, 1, 5, 0]
+    {
+        panel.ReportScreenshots := []
+        Loop count
+            panel.ReportScreenshots.Push({Name: "fixture-" A_Index ".png"})
+        panel.ReportEmpty.Visible := !count
+        for index, row in panel.ReportRows
+        {
+            row.Name.Text := index <= count ? panel.ReportScreenshots[index].Name : ""
+            SetBookControlVisible(row.Name, index <= count)
+            SetBookControlVisible(row.Remove, index <= count)
+        }
+        panel.ReportStatus.Text := count = 5 ? "A longer fixture status confirms the full message remains readable." : ""
+        extra := LayoutBugReportPage(panel)
+        panel.ReportBox.GetPos(&boxX, &boxY, &boxW, &boxH)
+        panel.ReportNote.GetPos(, &noteY, , &noteH)
+        panel.ReportSend.GetPos(&sendX, &sendY, &sendW, &sendH)
+        panel.ReportCancel.GetPos(&cancelX, &cancelY, &cancelW, &cancelH)
+        if boxY + boxH > noteY || noteY + noteH > sendY
+            || sendX + sendW > cancelX || sendY != cancelY || sendH != cancelH
+            || sendY + sendH + V016S(590) - V016S(513) != V016S(590) + extra
+            throw Error("Measured report content or footer clearance is incorrect.")
+        if !count
+        {
+            panel.ReportEmpty.GetPos(, &emptyY, , &emptyH)
+            if emptyY < boxY || emptyY + emptyH > boxY + boxH || panel.ReportStatus.Visible
+                throw Error("Empty report guidance or status is not compact.")
+        }
+        else
+        {
+            previous := boxY
+            Loop count
+            {
+                row := panel.ReportRows[A_Index]
+                row.Name.GetPos(&nx, &ny, &nw, &nh)
+                row.Remove.GetPos(&rx, &ry, &rw, &rh)
+                if ny < previous || ny != ry || nh != rh || nx + nw > rx
+                    || rx + rw > boxX + boxW || ny + nh > boxY + boxH
+                    throw Error("Screenshot rows exceed the measured attachment box.")
+                previous := ny + nh
+            }
+            if panel.ReportStatus.Text != ""
+            {
+                panel.ReportStatus.GetPos(, &statusY, &statusW, &statusH)
+                if statusY < noteY + noteH || statusY + statusH > sendY
+                    || statusH < MeasureAccessibleWrappedText(panel.ReportStatus, panel.ReportStatus.Text, Max(1, statusW - V016S(4)))
+                    throw Error("Report status overlaps action row or clips.")
+            }
+        }
+        heights.Push({Box: boxH, Footer: sendY + sendH})
+    }
+    if heights[3].Box <= heights[1].Box || heights[3].Box <= heights[2].Box
+        || heights[3].Footer <= heights[1].Footer
+        || heights[1].Box != heights[4].Box || heights[1].Footer != heights[4].Footer
+        throw Error("Report attachment layout failed to grow and return to its compact initial bounds.")
 }
 
 CheckMeasuredV016SettingsCopy()
@@ -6544,7 +6608,7 @@ CheckPR01PendingLoadingPresentation()
 CheckDisplaySettingsAndReleaseNotes()
 {
     global LauncherGui, LauncherHeading, LauncherScale, LauncherScaleMode, LauncherRequestedScale, ButtonFaces
-    global V016SettingsGuiHwnd, InterfaceFrameCover
+    global V016SettingsGuiHwnd, InterfaceFrameCover, V016SettingsScale, BundledResourceRoot
     RunMenuSmokeCase("Destroyed owner cleanup", () => CheckDestroyedInterfaceUpdateTarget())
     RunMenuSmokeCase("PR01 passive loading presentation", () => CheckPR01PendingLoadingPresentation())
     RunMenuSmokeCase("Prepared and replacement prompts", () => CheckPreparedNativePromptPresentation())
@@ -6637,10 +6701,68 @@ CheckDisplaySettingsAndReleaseNotes()
                 if IsObject(InterfaceFrameCover)
                     && !DllCall("user32\IsWindowVisible", "Ptr", settings.Hwnd, "Int")
                     throw Error("Covered Settings unexpectedly lost WS_VISIBLE.")
+                savedSettingsScale := V016SettingsScale
+                try
+                {
+                    V016SettingsScale := 0.5
+                    assetRoot := A_IsCompiled ? BundledResourceRoot : A_ScriptDir
+                    settings.Parchment := settings.Add("Picture", "x0 y0 w" V016S(544) " h" V016S(650),
+                        assetRoot "\assets\controls\scroll-panel.png")
+                    settings.ParchmentExtra := 0
+                    overflow := V016SettingsWorkHeight() - V016S(590) + V016S(30)
+                    for index, extra in [overflow, V016S(-60), V016S(100)]
+                    {
+                        ResizeV016SettingsView(settings, extra)
+                        settings.Parchment.GetPos(, , , &pictureH)
+                        viewport := PlanV016SettingsViewport(V016S(590) + extra, V016SettingsWorkHeight())
+                        if settings.ParchmentExtra != extra || pictureH != V016S(650) + extra
+                            || settings.V016ContentHeight != V016S(590) + extra
+                            || settings.V016ViewportHeight != viewport.Height
+                            || settings.V016ScrollLimit != viewport.Limit || settings.V016ScrollOffset
+                            throw Error("Live Settings parchment did not follow active content height.")
+                        client := Buffer(16, 0)
+                        if !DllCall("GetClientRect", "Ptr", settings.Hwnd, "Ptr", client)
+                            || Abs(NumGet(client, 8, "Int") - Round(V016S(512) * A_ScreenDPI / 96)) > 1
+                            || Abs(NumGet(client, 12, "Int") - Round(viewport.Height * A_ScreenDPI / 96)) > 1
+                            throw Error("Live Settings client viewport has incorrect DPI or scrollbar sizing.")
+                        hasScroll := !!(DllCall("GetWindowLongW", "Ptr", settings.Hwnd, "Int", -16, "UInt") & 0x200000)
+                        if hasScroll != !!viewport.Limit
+                            throw Error("Live Settings retained the wrong native scroll style.")
+                        if index = 1
+                            SetV016SettingsScroll(settings, viewport.Limit)
+                        ownerRect := Buffer(16, 0), viewRect := Buffer(16, 0)
+                        if !DllCall("GetWindowRect", "Ptr", LauncherGui.Hwnd, "Ptr", ownerRect)
+                            || !DllCall("GetWindowRect", "Ptr", settings.Hwnd, "Ptr", viewRect)
+                            throw OSError()
+                        ox := NumGet(ownerRect, 0, "Int"), oy := NumGet(ownerRect, 4, "Int")
+                        ow := NumGet(ownerRect, 8, "Int") - ox, oh := NumGet(ownerRect, 12, "Int") - oy
+                        vw := NumGet(viewRect, 8, "Int") - NumGet(viewRect, 0, "Int")
+                        vh := NumGet(viewRect, 12, "Int") - NumGet(viewRect, 4, "Int")
+                        monitor := MonitorFromPoint(ox + ow // 2, oy + oh // 2)
+                        MonitorGetWorkArea(monitor, &left, &top, &right, &bottom)
+                        expectedX := Max(left, Min(right - vw, ox + (ow - vw) // 2))
+                        expectedY := Max(top, Min(bottom - vh, oy + (oh - vh) // 2))
+                        if NumGet(viewRect, 0, "Int") != expectedX || NumGet(viewRect, 4, "Int") != expectedY
+                            throw Error("Resized Settings did not remain centered at its owner.")
+                    }
+                }
+                finally V016SettingsScale := savedSettingsScale
             }
             finally EndInterfaceUpdate()
             if !DllCall("user32\IsWindowVisible", "Ptr", settings.Hwnd, "Int")
                 throw Error("Settings did not remain visible after the native transition.")
+            ; Background report completion may occur while this owned view
+            ; is hidden. A resize must not turn it into a live desktop window.
+            settings.Hide()
+            savedSettingsScale := V016SettingsScale
+            try
+            {
+                V016SettingsScale := 0.5
+                ResizeV016SettingsView(settings, V016S(-60), 0, false)
+                if DllCall("IsWindowVisible", "Ptr", settings.Hwnd)
+                    throw Error("A dormant Settings content resize revealed its HWND.")
+            }
+            finally V016SettingsScale := savedSettingsScale
         }
         finally V016SettingsGuiHwnd := previousSettingsHwnd
     }

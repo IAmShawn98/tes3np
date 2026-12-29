@@ -3,7 +3,7 @@ OpenBugReportPage(settings, *)
     global V016SettingsDataControls, V016SettingsDataActive
     if !V016SettingsDataActive || IsBugReportPageVisible(settings)
         return
-    BeginInterfaceUpdate(settings, "Opening Report A Bug...", false)
+    BeginInterfaceUpdate(settings, "Opening Report A Bug...", false, 0, false, true)
     try
     {
         SetV016SettingsScroll(settings)
@@ -16,7 +16,7 @@ OpenBugReportPage(settings, *)
             SetBookControlVisible(control, false)
         for control in settings.ReportControls
             SetBookControlVisible(control, true)
-        RefreshBugReportScreenshots(settings)
+        RefreshBugReportScreenshots(settings, true)
         settings.ReportMessage.Focus()
     }
     finally EndInterfaceUpdate()
@@ -26,10 +26,10 @@ BuildBugReportPage(settings)
 {
     global LauncherMorrowindFont
     SetAccessibleTextFont(settings, "s" V016Font(17) " Norm c241408", LauncherMorrowindFont)
-    heading := settings.Add("Text", "x" V016S(32) " y" V016S(126) " w" V016S(448)
+    settings.ReportHeading := settings.Add("Text", "x" V016S(32) " y" V016S(126) " w" V016S(448)
         " h" V016S(32) " Center BackgroundTrans", "Report A Bug")
     SetAccessibleTextFont(settings, "s" V016Font(12) " Norm c382314", LauncherMorrowindFont)
-    prompt := settings.Add("Text", "x" V016S(32) " y" V016S(165) " w" V016S(448)
+    settings.ReportPrompt := settings.Add("Text", "x" V016S(32) " y" V016S(165) " w" V016S(448)
         " h" V016S(22) " BackgroundTrans", "What happened?")
     SetAccessibleTextFont(settings, "s" V016Font(10) " Norm c382314", LauncherThemeFont())
     settings.ReportMessage := AddThemedEdit(settings, "x" V016S(32) " y" V016S(190)
@@ -38,7 +38,7 @@ BuildBugReportPage(settings)
     settings.ReportAdd := AddStyledButton(settings, V016S(32), V016S(273), V016S(214), V016S(30),
         "Add Screenshots (0)", AddBugReportScreenshots.Bind(settings))
     SetAccessibleTextFont(settings, "s" V016Font(10) " Norm c382314", LauncherThemeFont())
-    box := settings.Add("Text", "x" V016S(32) " y" V016S(309) " w" V016S(448)
+    settings.ReportBox := settings.Add("Text", "x" V016S(32) " y" V016S(309) " w" V016S(448)
         " h" V016S(112) " +Border BackgroundE2CEA2")
     settings.ReportEmpty := settings.Add("Text", "x" V016S(41) " y" V016S(320) " w" V016S(430)
         " h" V016S(36) " BackgroundE2CEA2", "Up to 5 PNG or JPEG screenshots (8 MB total).")
@@ -54,7 +54,7 @@ BuildBugReportPage(settings)
         settings.ReportRows.Push({Name: name, Remove: remove})
     }
     SetAccessibleTextFont(settings, "s" V016Font(10) " Norm c382314", LauncherThemeFont())
-    note := settings.Add("Text", "x" V016S(32) " y" V016S(426) " w" V016S(448)
+    settings.ReportNote := settings.Add("Text", "x" V016S(32) " y" V016S(426) " w" V016S(448)
         " h" V016S(19) " BackgroundTrans", "Recent diagnostic logs are attached automatically.")
     settings.ReportStatus := settings.Add("Text", "x" V016S(32) " y" V016S(448)
         " w" V016S(448) " h" V016S(32) " BackgroundTrans")
@@ -63,8 +63,8 @@ BuildBugReportPage(settings)
     settings.ReportCancel := AddStyledButton(settings, V016S(266), V016S(483), V016S(214), V016S(30),
         "Cancel", CloseBugReportPage.Bind(settings))
 
-    settings.ReportControls := [heading, prompt, settings.ReportMessage, settings.ReportAdd,
-        box, settings.ReportEmpty, note, settings.ReportStatus,
+    settings.ReportControls := [settings.ReportHeading, settings.ReportPrompt, settings.ReportMessage, settings.ReportAdd,
+        settings.ReportBox, settings.ReportEmpty, settings.ReportNote, settings.ReportStatus,
         settings.ReportSend, settings.ReportCancel]
     for row in settings.ReportRows
         settings.ReportControls.Push(row.Name, row.Remove)
@@ -85,7 +85,7 @@ CloseBugReportPage(settings, *)
     global V016SettingsDataControls
     if !IsBugReportPageVisible(settings) || settings.ReportBusy
         return
-    BeginInterfaceUpdate(settings, "Returning to Launcher Data...", false)
+    BeginInterfaceUpdate(settings, "Returning to Launcher Data...", false, 0, false, true)
     try
     {
         SetV016SettingsScroll(settings)
@@ -96,6 +96,7 @@ CloseBugReportPage(settings, *)
             SetBookControlVisible(control, false)
         for control in V016SettingsDataControls
             SetBookControlVisible(control, true)
+        ResizeV016SettingsView(settings, settings.DataParchmentExtra)
         settings.ReportPageButton.Focus()
     }
     finally EndInterfaceUpdate()
@@ -110,6 +111,7 @@ AddBugReportScreenshots(settings, *)
     catch
     {
         settings.ReportStatus.Text := "The screenshot picker couldn’t open."
+        RefreshBugReportScreenshots(settings)
         return
     }
     if !IsObject(paths) || !paths.Length
@@ -168,19 +170,109 @@ RemoveBugReportScreenshot(settings, index, *)
         settings.ReportAdd.Focus()
 }
 
-RefreshBugReportScreenshots(settings)
+; Measure each real native control at its own font and current scale.
+; Heights use design minima, never shrink captions to squeeze into fixed rows.
+MoveBugReportText(control, x, y, width, minimum := 0)
 {
+    height := Max(minimum, MeasureAccessibleWrappedText(control, control.Text,
+        Max(1, width - V016S(4))) + Max(2, V016S(4)))
+    control.Move(x, y, width, height)
+    return height
+}
+
+BugReportActionHeight(control, width, minimum)
+{
+    return Max(minimum, MeasureAccessibleWrappedText(control, control.Text,
+        Max(1, width - V016S(8))) + Max(2, V016S(6)))
+}
+
+MoveBugReportAction(control, x, y, width, height)
+{
+    global ButtonFaces
+    face := ButtonFaces[control.Hwnd]
+    face.NoAccessibleDownfit := true
+    face.AccessibleWrappedButton := true
+    MoveStyledButton(control, x, y, width, height)
+}
+
+; Plan from immutable anchors, not coordinates from a previously taller
+; view. Only occupied screenshot rows consume height; the note and action
+; row follow the actual content. No send/attachment limits change.
+LayoutBugReportPage(settings)
+{
+    x := V016S(32), width := V016S(448)
+    half := V016S(214), other := V016S(266)
+    pad := Max(2, V016S(9)), gap := Max(2, V016S(7))
+    y := V016S(126)
+    y += MoveBugReportText(settings.ReportHeading, x, y, width, V016S(32)) + gap
+    y += MoveBugReportText(settings.ReportPrompt, x, y, width, V016S(22)) + V016S(3)
+    lineHeight := MeasureAccessibleSingleLineText(settings.ReportMessage, "Ag").Height
+    messageHeight := Max(V016S(76), lineHeight * 4 + V016S(8))
+    settings.ReportMessage.Move(x, y, width, messageHeight)
+    y += messageHeight + gap
+    height := BugReportActionHeight(settings.ReportAdd, half, V016S(30))
+    MoveBugReportAction(settings.ReportAdd, x, y, half, height)
+    y += height + gap
+    boxTop := y
     count := settings.ReportScreenshots.Length
-    SetPaintedLabelText(settings.ReportAdd, "Add Screenshots (" count ")")
-    settings.ReportEmpty.Visible := count = 0
-    for index, row in settings.ReportRows
+    if !count
     {
-        attached := index <= count
-        row.Name.Text := attached ? settings.ReportScreenshots[index].Name : ""
-        SetBookControlVisible(row.Name, attached)
-        SetBookControlVisible(row.Remove, attached)
+        emptyH := MoveBugReportText(settings.ReportEmpty, x + pad, y + pad,
+            width - pad * 2, V016S(22))
+        boxHeight := emptyH + pad * 2
     }
-    UpdateBugReportScreenshotButtons(settings)
+    else
+    {
+        y += pad
+        Loop count
+        {
+            row := settings.ReportRows[A_Index]
+            nameW := V016S(392), removeW := V016S(32)
+            rowH := Max(V016S(21), MeasureAccessibleSingleLineText(row.Name, "Ag").Height + V016S(4),
+                BugReportActionHeight(row.Remove, removeW, V016S(20)))
+            row.Name.Move(V016S(41), y, nameW, rowH)
+            MoveBugReportAction(row.Remove, V016S(441), y, removeW, rowH)
+            y += rowH + V016S(2)
+        }
+        boxHeight := y - boxTop + pad - V016S(2)
+    }
+    settings.ReportBox.Move(x, boxTop, width, boxHeight)
+    y := boxTop + boxHeight + gap
+    y += MoveBugReportText(settings.ReportNote, x, y, width, V016S(19))
+    ; Empty status text must not reserve a blank two-line panel.
+    SetBookControlVisible(settings.ReportStatus, settings.ReportStatus.Text != "")
+    if settings.ReportStatus.Text != ""
+        y += gap + MoveBugReportText(settings.ReportStatus, x, y + gap, width, V016S(19))
+    y += V016S(13)
+    height := Max(BugReportActionHeight(settings.ReportSend, half, V016S(30)),
+        BugReportActionHeight(settings.ReportCancel, half, V016S(30)))
+    MoveBugReportAction(settings.ReportSend, x, y, half, height)
+    MoveBugReportAction(settings.ReportCancel, other, y, half, height)
+    return V016ParchmentExtraFromFooter(settings.ReportSend)
+}
+
+RefreshBugReportScreenshots(settings, center := false)
+{
+    BeginInterfaceUpdate(settings, "Updating report layout...", false, 0, false, true)
+    try
+    {
+        oldScroll := settings.HasOwnProp("V016ScrollOffset") ? settings.V016ScrollOffset : 0
+        SetV016SettingsScroll(settings)
+        count := settings.ReportScreenshots.Length
+        SetPaintedLabelText(settings.ReportAdd, "Add Screenshots (" count ")")
+        settings.ReportEmpty.Visible := count = 0
+        for index, row in settings.ReportRows
+        {
+            attached := index <= count
+            row.Name.Text := attached ? settings.ReportScreenshots[index].Name : ""
+            SetBookControlVisible(row.Name, attached)
+            SetBookControlVisible(row.Remove, attached)
+        }
+        UpdateBugReportScreenshotButtons(settings)
+        extra := LayoutBugReportPage(settings)
+        ResizeV016SettingsView(settings, extra, oldScroll, center)
+    }
+    finally EndInterfaceUpdate()
 }
 
 UpdateBugReportScreenshotButtons(settings)
@@ -199,12 +291,14 @@ SendBugReport(settings, *)
     if Trim(message, " `t`r`n") = ""
     {
         settings.ReportStatus.Text := "Describe what happened before sending."
+        RefreshBugReportScreenshots(settings)
         settings.ReportMessage.Focus()
         return
     }
     if RegExMatch(message, "i)(?:[a-z][a-z0-9+.-]*://|\b(?:www\.|mailto:|(?:discord|steam|file):)|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|edu|gov|io|gg|dev|app|info|biz|xyz|me|co|uk|ca|au|de|fr|ru|cn)(?=$|[^\w-]))")
     {
         settings.ReportStatus.Text := "Remove links from the description before sending."
+        RefreshBugReportScreenshots(settings)
         settings.ReportMessage.Focus()
         return
     }
@@ -294,7 +388,6 @@ PollBugReport(settings)
                 settings.ReportMessage.Value := ""
                 count := settings.ReportScreenshots.Length
                 settings.ReportScreenshots := []
-                RefreshBugReportScreenshots(settings)
                 status := count ? "Report sent with " count (count = 1 ? " screenshot." : " screenshots.") : "Report sent."
                 SetBugReportBusy(settings, false, status " ID " receipt[1] ".")
                 return
@@ -344,7 +437,7 @@ SetBugReportBusy(settings, busy, status)
     settings.ReportSend.Enabled := !busy
     settings.ReportCancel.Enabled := !busy
     settings.ReportStatus.Text := status
-    UpdateBugReportScreenshotButtons(settings)
+    RefreshBugReportScreenshots(settings)
 }
 
 ReadBugReportScreenshot(path, remaining)
