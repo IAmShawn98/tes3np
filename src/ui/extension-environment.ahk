@@ -240,18 +240,41 @@ ExtensionScanText(source, file, simple, scan)
         }
         if trimmed = "" || SubStr(trimmed, 1, 1) = ";"
             continue
+        if StrLen(line) > 65536
+        {
+            ExtensionScanNote(scan, "The source line exceeds the supported lexical review length.", file, lineNo)
+            continue
+        }
         if RegExMatch(trimmed, "i)^#Include")
             ExtensionScanNote(scan, "An include directive was found. The scan does not verify all include targets.", file, lineNo, "#Include")
         else if RegExMatch(trimmed, "i)\b(?:RegWrite|RegDelete)\b", &registry)
             ExtensionScanNote(scan, "A possible registry operation was detected. Registry targets are not verified by this scan.", file, lineNo, registry[0])
+        lex := RegExMatch(line, "i)\b(?:Hotkey|EnvGet)\s*\(") ? ExtensionEvidenceLine(line) : {Mask: ""}
         if RegExMatch(trimmed, 'i)^([~*$<>^!+#a-z0-9_ &]{1,48})::', &hotkey)
             ExtensionAddHotkey(scan, hotkey[1], file, lineNo)
-        else if RegExMatch(trimmed, 'i)\bHotkey\s*\(\s*"([^"\r\n]{1,48})"', &hotkey)
-            ExtensionAddHotkey(scan, hotkey[1], file, lineNo)
-        else if RegExMatch(trimmed, "i)\bHotkey\s*\(")
-            ExtensionScanNote(scan, "The keyboard shortcut is not a supported fixed literal.", file, lineNo, "Hotkey")
-        if RegExMatch(trimmed, "i)\bEnvGet\s*\(") && !InStr(trimmed, 'EnvGet("TES3NP_EXTENSION_DATA")')
-            ExtensionScanNote(scan, "The environment-dependent value cannot be verified as a fixed location.", file, lineNo, "EnvGet")
+        if RegExMatch(lex.Mask, "i)\bHotkey\s*\(")
+        {
+            sites := ExtensionEvidenceNamedCalls(lex, 'i)\b(Hotkey)\s*\(')
+            if !lex.Complete || sites.Unknown
+                ExtensionScanNote(scan, "The keyboard shortcut is not a supported fixed literal.", file, lineNo, "Hotkey")
+            for site in sites.Calls
+            {
+                key := site.Args.Length ? ExtensionEvidenceLiteral(site.Args[1]) : ""
+                if key = "" || StrLen(key) > 48
+                    ExtensionScanNote(scan, "The keyboard shortcut is not a supported fixed literal.", file, lineNo, "Hotkey")
+                else
+                    ExtensionAddHotkey(scan, key, file, lineNo)
+            }
+        }
+        if RegExMatch(lex.Mask, "i)\bEnvGet\s*\(")
+        {
+            sites := ExtensionEvidenceNamedCalls(lex, 'i)\b(EnvGet)\s*\(')
+            if !lex.Complete || sites.Unknown
+                ExtensionScanNote(scan, "The environment-dependent value cannot be verified as a fixed location.", file, lineNo, "EnvGet")
+            for site in sites.Calls
+                if site.Args.Length != 1 || site.Args[1] != '"TES3NP_EXTENSION_DATA"'
+                    ExtensionScanNote(scan, "The environment-dependent value cannot be verified as a fixed location.", file, lineNo, "EnvGet")
+        }
         position := 1, found := false
         pattern := 'i)\b(' basePattern ')\s+"(\\[^"\r\n]+)"'
         while position := RegExMatch(line, pattern, &m, position)
@@ -1451,13 +1474,17 @@ ExtensionEvidenceLine(source)
         else
             mask .= char
     }
-    return {Code: Trim(code), Mask: Trim(mask), Complete: quote = "" && !escaped}
+    ; Preserve exact character offsets between code and masked strings for call scanning.
+    first := StrLen(code) - StrLen(LTrim(code)) + 1
+    code := Trim(code)
+    return {Code: code, Mask: Trim(mask), AlignedMask: SubStr(mask, first, StrLen(code)),
+        Complete: quote = "" && !escaped}
 }
 
 ; Split only top-level call arguments. Refuse malformed strings and delimiters.
 ExtensionEvidenceArguments(source)
 {
-    args := [], part := "", quote := "", depth := 0, escaped := false
+    args := [], part := "", quote := "", stack := [], escaped := false
     for char in StrSplit(source)
     {
         if escaped
@@ -1477,24 +1504,160 @@ ExtensionEvidenceArguments(source)
         if char = Chr(34) || char = Chr(39)
             quote := char
         else if InStr("([{", char)
-            depth += 1
+            stack.Push(char)
         else if InStr(")]}", char)
         {
-            depth -= 1
-            if depth < 0
+            if !stack.Length || InStr(")]}", char) != InStr("([{", stack.Pop())
                 return 0
         }
-        else if char = "," && !depth
+        else if char = "," && !stack.Length
         {
             args.Push(Trim(part)), part := ""
             continue
         }
         part .= char
     }
-    if depth || quote != "" || escaped
+    if stack.Length || quote != "" || escaped
         return 0
     args.Push(Trim(part))
     return args
+}
+
+; Only an exactly balanced parenthesized expression is a call. Strings have
+; already been masked without changing positions. Never execute package code.
+ExtensionEvidenceCallEnd(mask, opening)
+{
+    stack := []
+    Loop StrLen(mask) - opening + 1
+    {
+        position := opening + A_Index - 1, char := SubStr(mask, position, 1)
+        if InStr("([{", char)
+            stack.Push(char)
+        else if InStr(")]}", char)
+        {
+            if !stack.Length || InStr(")]}", char) != InStr("([{", stack.Pop())
+                return 0
+            if !stack.Length
+                return position
+        }
+    }
+    return 0
+}
+
+ExtensionEvidenceWholeCall(source)
+{
+    lex := ExtensionEvidenceLine(source)
+    if !lex.Complete || !RegExMatch(lex.AlignedMask, 'i)\A([a-z_][a-z0-9_]*)\s*\(', &match)
+        return 0
+    opening := StrLen(match[0])
+    if ExtensionEvidenceCallEnd(lex.AlignedMask, opening) != StrLen(lex.Code)
+        return 0
+    return {Name: match[1], Text: SubStr(lex.Code, opening + 1, StrLen(lex.Code) - opening - 1)}
+}
+
+; Recognize only explicit call sites, including nested calls and calls in
+; assignments/conditions. A method or malformed call never becomes proof.
+ExtensionEvidenceFileCalls(lex)
+{
+    names := 'FileRead|IniRead|FileGetSize|FileAppend|IniWrite|IniDelete|FileDelete|FileCopy|FileMove|FileSetAttrib|FileSetTime|FileGetTime|FileGetAttrib|DirCreate|DirDelete|DirCopy|DirMove|FileExist|DirExist|FileOpen'
+    pattern := 'i)\b(' names ')\s*\('
+    result := ExtensionEvidenceNamedCalls(lex, pattern)
+    ; Function references and other indirect uses are not verified calls.
+    remaining := RegExReplace(lex.AlignedMask, pattern, " ")
+    if RegExMatch(remaining, 'i)\b(?:' names ')\b')
+        result.Unknown := true
+    return result
+}
+
+ExtensionEvidenceNamedCalls(lex, pattern)
+{
+    result := {Calls: [], Unknown: false}
+    position := 1, visited := 0
+    while found := RegExMatch(lex.AlignedMask, pattern, &match, position)
+    {
+        opening := found + StrLen(match[0]) - 1
+        position := opening + 1
+        if ++visited > 128
+        {
+            result.Unknown := true
+            break
+        }
+        ; A call through a property, object or dynamic receiver is not a
+        ; verified built-in operation.
+        if found > 1 && RegExMatch(RTrim(SubStr(lex.AlignedMask, 1, found - 1)), '\.\z')
+        {
+            result.Unknown := true
+            continue
+        }
+        ending := ExtensionEvidenceCallEnd(lex.AlignedMask, opening)
+        if !ending
+        {
+            result.Unknown := true
+            continue
+        }
+        arguments := ExtensionEvidenceArguments(SubStr(lex.Code, opening + 1, ending - opening - 1))
+        if !IsObject(arguments)
+        {
+            result.Unknown := true
+            continue
+        }
+        result.Calls.Push({Name: match[1], Args: arguments})
+    }
+    return result
+}
+
+; Complex statements cannot confer rewrite eligibility or carry aliases
+; through branches/unknown calls. Only independently fixed arguments can
+; contribute evidence; unresolved paths still generate actionable warnings.
+ExtensionEvidenceStandardStream(name, position, argument)
+{
+    ; A stdout/stderr marker is special only at FileAppend's output position.
+    ; A wildcard delete, move, or other file operand remains uncertain.
+    return StrLower(name) = "fileappend" && position = 2 && (argument = '"*"' || argument = '"**"')
+}
+
+ExtensionEvidenceReviewComplex(scan, lex, file, lineNo, sites := 0)
+{
+    if !IsObject(sites)
+        sites := ExtensionEvidenceFileCalls(lex)
+    aliases := ExtensionEvidenceMap()
+    for call in sites.Calls
+    {
+        for operation in ExtensionEvidenceOperation(call.Name, call.Args)
+        {
+            if call.Args.Length < operation[1]
+            {
+                ExtensionScanNote(scan, "The expected path argument could not be identified.", file, lineNo,
+                    call.Name " (path argument " operation[1] ")")
+                continue
+            }
+            argument := call.Args[operation[1]]
+            value := ExtensionEvidenceExpression(argument, aliases)
+            if !IsObject(value)
+            {
+                if !ExtensionEvidenceStandardStream(call.Name, operation[1], argument)
+                {
+                    hint := RegExMatch(argument, "i)\A[a-z_][a-z0-9_]{0,63}\z") ? ", variable " argument : ""
+                    ExtensionScanNote(scan, "The path could not be resolved to a fixed location. Check how the path argument is constructed.",
+                        file, lineNo, call.Name " (path argument " operation[1] hint ")")
+                }
+                continue
+            }
+            if !value.Local
+                ExtensionEvidenceAdd(scan, {Key: value.Key, Access: operation[2], Kind: operation[3],
+                    Operation: StrLower(call.Name), File: file, LineNo: lineNo, Group: 0})
+        }
+    }
+    ; Retain uncertainty for unrecognized file-related syntax or external
+    ; base/environment references not explained by a fixed call. This is not
+    ; an interpreter: do not infer what unrelated calls might do.
+    ; The declared environment value may be read for comparison, but it is
+    ; not a proven path. Any subsequent file operation on the value is reviewed.
+    managedEnvRead := RegExMatch(lex.Code, 'i)\A(?:(?:global|local|static)\s+)?[a-z_][a-z0-9_]*\s*:=\s*EnvGet\(\s*"TES3NP_EXTENSION_DATA"\s*\)\z')
+    if sites.Unknown || RegExMatch(lex.Mask, 'i)\b(?:A_AppData(?:Common)?|A_Temp|A_MyDocuments|A_Desktop(?:Common)?|A_WorkingDir|RegWrite|RegDelete)\b')
+        || (!managedEnvRead && RegExMatch(lex.Mask, 'i)\bEnvGet\b'))
+        || (!sites.Calls.Length && RegExMatch(lex.Mask, 'i)\b(?:FileRead|FileAppend|FileOpen|FileCopy|FileMove|FileDelete|IniRead|IniWrite|IniDelete|DirCreate|DirDelete|DirMove|DirCopy|FileExist|DirExist|FileGetSize|FileGetTime|FileGetAttrib|FileSetAttrib|FileSetTime)\b'))
+        ExtensionScanNote(scan, "A file-related expression uses syntax the scanner cannot verify.", file, lineNo)
 }
 
 ExtensionEvidenceLiteral(source)
@@ -1718,8 +1881,7 @@ ExtensionEvidenceScanText(source, file, simple := false)
                     known.Group.Safe := false
             aliases := ExtensionEvidenceMap()
             rewriteSafe := false
-            if RegExMatch(lex.Mask, 'i)\b(?:A_AppData(?:Common)?|A_Temp|A_MyDocuments|A_Desktop(?:Common)?|A_WorkingDir|EnvGet|FileRead|FileAppend|FileOpen|FileCopy|FileMove|FileDelete|IniRead|IniWrite|IniDelete|DirCreate|DirDelete|DirMove|DirCopy|RegWrite|RegDelete)\b')
-                ExtensionScanNote(scan, "A file-related operation appeared in unsupported control-flow syntax.", file, lineNo)
+            ExtensionEvidenceReviewComplex(scan, lex, file, lineNo)
             continue
         }
         if RegExMatch(lex.Code, 'i)\A(?:(?:global|local|static)\s+)?([a-z_][a-z0-9_]*)\s*:=\s*(.+)\z', &assignment)
@@ -1761,12 +1923,15 @@ ExtensionEvidenceScanText(source, file, simple := false)
         }
         else
             callText := lex.Code
-        if RegExMatch(callText, 'i)\A([a-z_][a-z0-9_]*)\s*\((.*)\)\z', &call)
+        sites := ExtensionEvidenceFileCalls(lex)
+        call := !sites.Unknown && sites.Calls.Length = 1 ? ExtensionEvidenceWholeCall(callText) : 0
+        if IsObject(call)
         {
-            args := ExtensionEvidenceArguments(call[2])
+            args := ExtensionEvidenceArguments(call.Text)
             if !IsObject(args)
             {
-                ExtensionScanNote(scan, "The operation arguments could not be parsed completely.", file, lineNo, call[1])
+                if ExtensionEvidenceOperation(call.Name, []).Length
+                    ExtensionScanNote(scan, "The operation arguments could not be parsed completely.", file, lineNo, call.Name)
                 rewriteSafe := false
                 for variable, known in aliases
                     if IsObject(known.Group)
@@ -1774,7 +1939,7 @@ ExtensionEvidenceScanText(source, file, simple := false)
                 aliases := ExtensionEvidenceMap()
                 continue
             }
-            operations := ExtensionEvidenceOperation(call[1], args)
+            operations := ExtensionEvidenceOperation(call.Name, args)
             if operations.Length
             {
                 used := ExtensionEvidenceMap()
@@ -1783,18 +1948,18 @@ ExtensionEvidenceScanText(source, file, simple := false)
                     if args.Length < operation[1]
                     {
                         ExtensionScanNote(scan, "The expected path argument could not be identified.", file, lineNo,
-                            call[1] " (path argument " operation[1] ")")
+                            call.Name " (path argument " operation[1] ")")
                         continue
                     }
                     value := ExtensionEvidenceExpression(args[operation[1]], aliases)
                     if !IsObject(value)
                     {
-                        if args[operation[1]] != '"*"' && args[operation[1]] != '"**"'
+                        if !ExtensionEvidenceStandardStream(call.Name, operation[1], args[operation[1]])
                         {
                             argument := Trim(args[operation[1]])
                             variableHint := RegExMatch(argument, "i)\A[a-z_][a-z0-9_]{0,63}\z") ? ", variable " argument : ""
                             ExtensionScanNote(scan, "The path could not be resolved to a fixed location. Check how the path argument is constructed.",
-                                file, lineNo, call[1] " (path argument " operation[1] variableHint ")")
+                                file, lineNo, call.Name " (path argument " operation[1] variableHint ")")
                         }
                         rewriteSafe := false
                         continue
@@ -1804,7 +1969,7 @@ ExtensionEvidenceScanText(source, file, simple := false)
                     if value.Local
                         continue
                     item := {Key: value.Key, Access: operation[2], Kind: operation[3],
-                        Operation: StrLower(call[1]), File: file, LineNo: lineNo, Group: value.Group}
+                        Operation: StrLower(call.Name), File: file, LineNo: lineNo, Group: value.Group}
                     ExtensionEvidenceAdd(scan, item)
                     if IsObject(value.Group)
                     {
@@ -1857,8 +2022,7 @@ ExtensionEvidenceScanText(source, file, simple := false)
                     known.Group.Safe := false
             aliases := ExtensionEvidenceMap()
         }
-        if RegExMatch(lex.Mask, 'i)\b(?:A_AppData(?:Common)?|A_Temp|A_MyDocuments|A_Desktop(?:Common)?|A_WorkingDir|EnvGet|FileRead|FileAppend|FileOpen|FileCopy|FileMove|FileDelete|IniRead|IniWrite|IniDelete|DirCreate|DirDelete|DirMove|DirCopy|RegWrite|RegDelete)\b')
-            ExtensionScanNote(scan, "A file-related expression uses syntax the scanner cannot verify.", file, lineNo)
+        ExtensionEvidenceReviewComplex(scan, lex, file, lineNo, sites)
     }
     for group in scan.Groups
     {

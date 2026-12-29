@@ -11515,11 +11515,64 @@ CheckExtensionTroubleshootingFixture()
     return review.AnalysisNotes.Length = 33 && InStr(review.AnalysisNotes[33].Reason, "More analysis findings")
 }
 
+CheckExtensionStructuredEvidenceFixture()
+{
+    ; Exact non-file expressions should not create path-parser diagnostics.
+    clean := 'global Saved := AFBindingDefaults(), Effective := Saved.Clone()' Chr(10)
+        . 'count := RegExMatch(saved, "^(10|[0-9])$") ? saved + 0 : ((first != "") ? 3 : 0)' Chr(10)
+        . 'flag := EnvGet("TES3NP_EXTENSION_DATA")' Chr(10)
+        . 'if !DirExist(A_ScriptDir "\.tes3np-data")' Chr(10)
+        . '    return false' Chr(10)
+        . 'prefs["Toggle"] := IniRead(A_ScriptDir "\.tes3np-data\settings.ini", "Keys", "Toggle", "F8")' Chr(10)
+        . 'setup := Parse(IniRead(A_ScriptDir "\.tes3np-data\settings.ini", "Sequence", "Setup", ""))' Chr(10)
+        . 'enabled := IniRead(A_ScriptDir "\.tes3np-data\settings.ini", "Keys", "Enabled", 0) + 0 = 1' Chr(10)
+        . 'FileAppend("FileDelete(unknown), [)]", "*")' Chr(10)
+        . 'note := "FileDelete(unknown)" ; FileDelete(unknown)'
+    result := ExtensionEvidenceScanText(clean, "Clean.ahk", false)
+    if result.Unknown || result.Records.Length || result.References.Length
+        return false
+    ; An inner unknown or external operation must not disappear behind a
+    ; local outer write, an index assignment, or conditional control flow.
+    nested := 'FileAppend(FileRead(unknown), A_ScriptDir "\.tes3np-data\log.txt")' Chr(10)
+        . 'value := condition ? FileRead("C:\fixture\external.ini") : ""' Chr(10)
+        . 'if ready && FileExist("C:\fixture\external.ini")' Chr(10)
+        . '    FileDelete(A_ScriptDir "\.tes3np-data\..\outside.txt")'
+    result := ExtensionEvidenceScanText(nested, "Nested.ahk", true)
+    if !result.Unknown || result.Records.Length != 2 || result.Groups.Length
+        || result.Records[1].Access != "read" || result.Records[2].Kind != "unknown"
+        || result.Notes.Length != 2 || result.Notes[1].LineNo != 1 || result.Notes[2].LineNo != 4
+        return false
+    ; Branches and unknown function calls cannot preserve an earlier alias.
+    uncertain := 'target := A_ScriptDir "\.tes3np-data\safe.txt"' Chr(10)
+        . 'if condition' Chr(10) '    target := ChoosePath()' Chr(10)
+        . 'FileDelete(target)' Chr(10) 'FileDelete("*")' Chr(10)
+        . 'FileRead(EnvGet("TES3NP_EXTENSION_DATA"))' Chr(10)
+        . 'FileRead(A_ScriptDir "\.tes3np-data\CON.txt")' Chr(10)
+        . 'FileRead(A_ScriptDir "\.tes3np-data\file.txt:stream")' Chr(10)
+        . 'FileRead([path))' Chr(10) 'receiver.FileDelete(path)'
+    result := ExtensionEvidenceScanText(uncertain, "Uncertain.ahk", true)
+    if !result.Unknown || result.Records.Length || result.Notes.Length < 7
+        return false
+    ; Stop a superficially literal prefix from being mistaken for a fixed key;
+    ; preserve a genuine literal and every independent call on a line.
+    legacy := {Paths: [], Hotkeys: [], Unknown: false}
+    ExtensionScanText('Hotkey("F8", Callback), Hotkey("F9" suffix, Callback)' Chr(10)
+        . 'Hotkey(selected, Callback)' Chr(10) 'note := "Hotkey(fake, Callback)"' Chr(10)
+        . 'value := EnvGet("TES3NP_EXTENSION_DATA"), other := EnvGet("HOME")', "Keys.ahk", false, legacy)
+    if !legacy.Unknown || legacy.Hotkeys.Length != 1 || legacy.Hotkeys[1] != "f8"
+        || legacy.Notes.Length != 3 || legacy.Notes[1].LineNo != 1 || legacy.Notes[2].LineNo != 2
+        || legacy.Notes[3].Operation != "EnvGet"
+        return false
+    return !IsObject(ExtensionEvidenceArguments('[path)'))
+        && IsObject(ExtensionEvidenceArguments('Map("key", [1, 2]), "literal,)"'))
+}
+
 CheckExtensionEnvironmentFixture()
 {
     global MacroRoot, MacroItems
     if !CheckExtensionFileEvidenceFixture() || !CheckExtensionGroupedWarningFixture()
         || !CheckExtensionTroubleshootingFixture() || !CheckExtensionConsolidatedDiagnosticsFixture()
+        || !CheckExtensionStructuredEvidenceFixture()
         return false
     original := MacroRoot, originalItems := MacroItems
     root := A_Temp "\tes3np-environment-check-" NewLauncherFileId()
