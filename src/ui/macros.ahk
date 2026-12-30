@@ -7599,6 +7599,7 @@ NativeListV2LayoutPlan(count, width)
 NativeListV2BuildLists(editor, y, width)
 {
     popup := editor.Gui, spec := editor.Spec
+    parchment := spec.HasOwnProp("TrainerParchment") && spec.TrainerParchment
     plan := NativeListV2LayoutPlan(spec.Names.Length, width)
     if spec.HasOwnProp("Content")
     {
@@ -7609,7 +7610,7 @@ NativeListV2BuildLists(editor, y, width)
     }
     editor.ListRows := [], editor.ListLabels := [], editor.ListHeadings := [], editor.ListFocus := [], editor.ScrollBars := []
     headingH := 24
-    SetAccessibleTextFont(popup, "s11 Bold cC5A45C", LauncherThemeFont())
+    SetAccessibleTextFont(popup, parchment ? "s11 Bold c241408" : "s11 Bold cC5A45C", LauncherThemeFont())
     for index, caption in spec.Names
     {
         title := AddGoldPromptText(popup, "x28 y" y " w" plan.Width " BackgroundTrans +Wrap", caption, true)
@@ -7619,7 +7620,7 @@ NativeListV2BuildLists(editor, y, width)
     ; Optional package-supplied explanatory copy uses measured wrapping.
     ; Reserve equal space for both headings so side-by-side lists align.
     editor.ListDescriptionControls := [], descriptionH := 0
-    SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+    SetAccessibleTextFont(popup, parchment ? "s10 Norm c241408" : "s10 Norm cEDE1C9", LauncherThemeFont())
     for index, caption in spec.Names
     {
         copy := spec.HasOwnProp("ListDescriptions") ? spec.ListDescriptions[index] : ""
@@ -7900,11 +7901,12 @@ NativeListV2CenterLowerContent(spec)
 NativeListV2BoundField(editor, parent, field, y, width, metrics)
 {
     popup := editor.Gui
+    parchment := editor.Spec.HasOwnProp("TrainerParchment") && editor.Spec.TrainerParchment
     if !parent.HasOwnProp("Edits") || !parent.Edits.Has(field.Id)
         throw Error("List editor field is unavailable")
     ; Use the same label/font and themed edit/suffix helpers as the main
     ; panel. The label's width never determines the input's height.
-    SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+    SetAccessibleTextFont(popup, parchment ? "s10 Norm c241408" : "s10 Norm cEDE1C9", LauncherThemeFont())
     framed := editor.HasOwnProp("FramedControls") && editor.FramedControls
     origin := framed ? 44 : 28
     if framed
@@ -7956,7 +7958,7 @@ NativeListV2BoundField(editor, parent, field, y, width, metrics)
     y := inputY + height + 8
     if field.HasOwnProp("Description") && field.Description != ""
     {
-        SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+        SetAccessibleTextFont(popup, parchment ? "s10 Norm c241408" : "s10 Norm cEDE1C9", LauncherThemeFont())
         if framed
             y := AddNativeBalancedCopy(popup, origin, y, width, field.Description, true)
         else if centered
@@ -7981,7 +7983,8 @@ NativeListV2Content(popup, parent, spec, view, width)
             highest := Max(highest, row.Id)
         editor.NextIds.Push(highest + 1)
     }
-    y := 18
+    parchment := spec.HasOwnProp("TrainerParchment") && spec.TrainerParchment
+    y := parchment ? 44 : 18
     composition := NativeListV2Composition(spec)
     editor.RowActions := composition.RowActions
     editor.FramedControls := NativeListV2UseControlsFrame(spec, composition)
@@ -7993,10 +7996,10 @@ NativeListV2Content(popup, parent, spec, view, width)
         switch block
         {
             case "title":
-                SetAccessibleTextFont(popup, "s17 Bold cC5A45C", LauncherThemeFont())
+                SetAccessibleTextFont(popup, parchment ? "s17 Bold c241408" : "s17 Bold cC5A45C", LauncherThemeFont())
                 y += 34 + AddGoldPromptCopy(popup, 28, y, width, 34, spec.Title, true) + 6
             case "overview":
-                SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+                SetAccessibleTextFont(popup, parchment ? "s10 Norm c241408" : "s10 Norm cEDE1C9", LauncherThemeFont())
                 help := modern ? (spec.Names.Length = 2 ? "Drag actions to reorder them or move them between lists." : "Drag actions to reorder them.")
                     : "Drag to reorder. Edit or remove individual rows; Apply stages the changes."
                 if modern && spec.HasOwnProp("Description") && spec.Description != ""
@@ -8005,7 +8008,7 @@ NativeListV2Content(popup, parent, spec, view, width)
                 else if !spec.HasOwnProp("Content")
                     y := AddNativeBalancedCopy(popup, 28, y, width, help) + 6
             case "shortcuts":
-                SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+                SetAccessibleTextFont(popup, parchment ? "s10 Norm c241408" : "s10 Norm cEDE1C9", LauncherThemeFont())
                 if modern && spec.HasOwnProp("ShortcutDescription") && spec.ShortcutDescription != ""
                 {
                     y := AddNativeBalancedCopy(popup, 28, y, width, spec.ShortcutDescription, editor.FramedControls)
@@ -8132,7 +8135,7 @@ NativeListV2Content(popup, parent, spec, view, width)
                     y := AddNativeMacroListButtons(popup, editor, [["apply", "Apply"], ["cancel", "Cancel"]], y, lowerWidth, sharedMetrics, "center")
         }
     }
-    editor.Height := y + 16
+    editor.Height := y + (parchment ? 42 : 16)
     if modern
     {
         for index, rows in editor.ListRows
@@ -8269,7 +8272,10 @@ NativeListV2Action(editor, action, *)
         return
     if action = "apply"
     {
-        SendNativeMacroPanelCommand("list-save-v2", "", "", editor.Lists)
+        if editor.HasOwnProp("LocalApply")
+            editor.LocalApply.Call(editor)
+        else
+            SendNativeMacroPanelCommand("list-save-v2", "", "", editor.Lists)
         return
     }
     items := editor.Lists[editor.Index], selected := editor.Rows.Value
