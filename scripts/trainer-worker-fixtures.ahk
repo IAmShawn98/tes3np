@@ -1,0 +1,71 @@
+; Synthetic source fixtures only. No real processes, hotkeys or input.
+CTWorkerFixtureReject(callback)
+{
+    try callback.Call()
+    catch
+        return
+    throw Error("Invalid Trainer worker operation succeeded.")
+}
+
+CheckNativeTrainerWorker()
+{
+    identity := CTWorkerIdentity("0123456789ABCDEF0123456789ABCDEF", 123, 1000, 456, 2000, 789, 3000, 4096)
+    other := CTWorkerIdentity("0123456789ABCDEF0123456789ABCDEF", 123, 1000, 456, 2000, 789, 3001, 4096)
+    ready := CTWorkerFrame(identity, 1, "ready")
+    if CTWorkerParseFrame(ready, identity, 1, CTWorkerNotices()).Kind != "ready"
+        throw Error("Trainer ready message did not round-trip.")
+    CTWorkerFixtureReject(() => CTWorkerParseFrame(ready, other, 1, CTWorkerNotices()))
+    CTWorkerFixtureReject(() => CTWorkerParseFrame(ready, identity, 2, CTWorkerNotices()))
+    CTWorkerFixtureReject(() => CTWorkerParseFrame(ready, identity, 1, CTWorkerHostCommands()))
+    CTWorkerFixtureReject(() => CTWorkerParseFrame(ready "extra", identity, 1, CTWorkerNotices()))
+    CTWorkerFixtureReject(() => CTWorkerFrame(identity, 1, "launch", 0, "anything"))
+    CTWorkerFixtureReject(() => CTWorkerFrame(identity, 1, "stop", 0))
+    CTWorkerFixtureReject(() => CTWorkerFrame(identity, 1, "start", 1, "invalid"))
+    state := CTWorkerNewState(identity), prep := AFSequenceParse("camera,pole")
+    if !CTWorkerArm(state, 7) || CTWorkerBeginRun(state, state.Generation, true)
+        throw Error("Trainer implicitly started on arm.")
+    if CTWorkerIntent(state, "toggle", false, prep) || !CTWorkerIntent(state, "restart", true, prep)
+        throw Error("Trainer intent gate failed.")
+    generation := state.Generation
+    if !CTWorkerBeginRun(state, generation, false) || !CTWorkerCanDispatch(state, identity, generation, false, true)
+        throw Error("Trainer preparation did not start.")
+    if CTWorkerCanDispatch(state, other, generation, false, true) || CTWorkerCanDispatch(state, identity, generation, false, false)
+        throw Error("Trainer dispatched across a lifetime boundary.")
+    if !CTWorkerIntent(state, "toggle", true, prep) || CTWorkerCanDispatch(state, identity, generation, false, true)
+        || CTWorkerIntent(state, "toggle", true, prep)
+        throw Error("Trainer cancellation/unwind gate failed.")
+    if !CTWorkerEndRun(state, generation) || !CTWorkerIntent(state, "toggle", true, prep)
+        throw Error("Trainer quick resume failed.")
+    generation := state.Generation
+    if !CTWorkerBeginRun(state, generation, true) || !CTWorkerStop(state, 7)
+        || CTWorkerCanDispatch(state, identity, generation, true, true) || CTWorkerStopped(state, 7, true)
+        throw Error("Trainer stop did not invalidate an active run.")
+    if !CTWorkerEndRun(state, generation) || CTWorkerStopped(state, 7, false) || !CTWorkerStopped(state, 7, true)
+        throw Error("Trainer stop acknowledgement was premature.")
+    if !CTWorkerArm(state, 7) || !CTWorkerIntent(state, "toggle", true, prep)
+        || !CTWorkerRequestRecovery(state, true) || CTWorkerRequestRecovery(state, true)
+        throw Error("Trainer recovery intent was not single-use.")
+
+    timings := CTTimingDefaults(), timings["FirstPotionMs"] := 1234
+    wait := CTWorkerActionOps(AFSequenceInstance(1, "wait", "100"), 0, timings, false)
+    if wait.Length != 1 || wait[1].Ms != 100
+        throw Error("Trainer wait operation changed.")
+    chat := CTWorkerActionOps(AFSequenceInstance(1, "chat", "/fixture"), 0, timings, false)
+    if chat.Length != 5 || chat[1].Kind != "chat-open" || chat[3].Kind != "chat-text" || chat[4].Kind != "chat-submit"
+        throw Error("Trainer chat operation ordering changed.")
+    fish := CTWorkerActionOps(AFSequenceInstance(1, "fish"), 0, timings, true)
+    if fish[1].Role != "fish" || fish[1].Hold != timings["FishingHoldMs"]
+        throw Error("Trainer fishing hold changed.")
+    roles := AFBindingDefaults(), bindings := CTWorkerBindingSnapshot(identity, roles)
+    changed := roles.Clone(), changed["camera"] := ""
+    if !CTWorkerReconcileBindings(bindings, identity, changed, true)
+        || !bindings.Blocked.Has("camera") || bindings.Effective["camera"] != ""
+        throw Error("Trainer changed binding was not blocked.")
+    if !CTWorkerReconcileBindings(bindings, identity, roles, true)
+        || bindings.Effective["camera"] != ""
+        || CTWorkerReconcileBindings(bindings, other, roles, true)
+        throw Error("Trainer binding was restored or accepted across a lifetime.")
+    CTWorkerFixtureReject(() => CTWorkerLogEntry("personal arbitrary message"))
+    if CTWorkerLogEntry("binding").Category != "error"
+        throw Error("Trainer diagnostic category changed.")
+}

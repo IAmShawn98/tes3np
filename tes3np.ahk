@@ -27,6 +27,10 @@
 #Include src\ui\macros.ahk
 #Include src\trainer\bindings.ahk
 #Include src\trainer\model.ahk
+#Include src\trainer\worker-protocol.ahk
+#Include src\trainer\worker-state.ahk
+#Include src\trainer\worker-actions.ahk
+#Include src\trainer\worker-lifetime.ahk
 #Include src\trainer\storage.ahk
 #Include src\trainer\book.ahk
 #Include src\trainer\draft.ahk
@@ -56,6 +60,7 @@
 #Include scripts\trainer-model-fixtures.ahk
 #Include scripts\trainer-storage-fixtures.ahk
 #Include scripts\trainer-dialog-fixtures.ahk
+#Include scripts\trainer-worker-fixtures.ahk
 #Include scripts\launcher-smoke-tests.ahk
 
 ; Native paint notifications must remain eligible inside timer callbacks.
@@ -67,6 +72,7 @@ if A_Args.Length && A_Args[1] = "--check"
     CheckNativeTrainerStorage()
     CheckNativeTrainerDraft()
     CheckNativeTrainerLogs()
+    CheckNativeTrainerWorker()
 }
 RunLauncherChecks(A_Args)
 
