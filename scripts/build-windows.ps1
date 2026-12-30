@@ -16,7 +16,7 @@ function Step([string]$Message) { Write-Host "BUILD CHECKPOINT | $Message" }
 
 function Invoke-BuildProcess(
     [string]$Executable, [string]$Arguments, [string]$Label, [int]$TimeoutMs,
-    [string]$WorkingDirectory = $projectRoot, [switch]$ShowOutput, [string]$RequiredReceipt, [switch]$RejectWarnings
+    [string]$WorkingDirectory = $projectRoot, [switch]$ShowOutput, [string]$RequiredReceipt, [switch]$RejectWarnings, [int]$ExpectedExitCode = 0
 ) {
     Step "Starting $Label"
     $start = New-Object Diagnostics.ProcessStartInfo
@@ -54,7 +54,7 @@ function Invoke-BuildProcess(
             ($output.Result + $errors.Result) -match '(?i)Warning:|This line will never execute|appears to never be assigned')) {
             throw "$Label did not produce a clean completion receipt."
         }
-        $result = if ($exitCode -eq 0) { 'PASS' } else { "FAIL (exit $exitCode)" }
+        $result = if ($exitCode -eq $ExpectedExitCode) { 'PASS' } else { "FAIL (exit $exitCode)" }
         Step "$Label exited with code $exitCode"
         return $exitCode
     } finally {
@@ -592,6 +592,7 @@ Public redistribution/licensing review remains a separate release gate.
     foreach ($item in @('tes3np.ahk','src','assets','scripts')) {
         Copy-Item (Join-Path $projectRoot $item) $stageRoot -Recurse
     }
+    Copy-Item (Join-Path $projectRoot 'tes3np-trainer-worker.ahk') $stageRoot
     & python (Join-Path $projectRoot 'scripts/generate-bundled-resources.py') $stageRoot
     if ($LASTEXITCODE -ne 0) { throw 'Resource embedding generation failed.' }
     $resourceIdentityPath = Join-Path $stageRoot 'bundled-resource-id.txt'
@@ -654,10 +655,34 @@ RunLauncherChecks(A_Args)
         if (!$detail) { $detail = 'Unknown check' }
         throw "Staged launcher source preflight failed: $detail (exit $stageExit)."
     }
+    # Fixed worker compiled from the exact staged source; pin its bytes in
+    # the launcher before compilation. No worker session or input is started.
+    $trainerSource = Join-Path $stageRoot 'tes3np-trainer-worker.ahk'
+    $trainerExe = Join-Path $package 'tes3np-trainer-worker.exe'
+    Step 'Compiling fixed native Trainer worker'
+    $trainerArguments = '/in "' + $trainerSource + '" /out "' + $trainerExe + '" /base "' + $base + '" /compress 0 /silent verbose'
+    $trainerCode = Invoke-BuildProcess $compiler $trainerArguments 'Native Trainer worker compilation' 120000 -RejectWarnings
+    if ($trainerCode -ne 0 -or !(Test-Path -LiteralPath $trainerExe -PathType Leaf)) {
+        throw 'Native Trainer worker compilation failed.'
+    }
+    $trainerHash = (Get-FileHash -LiteralPath $trainerExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($trainerHash -notmatch '^[0-9a-f]{64}$') { throw 'Invalid native Trainer worker identity.' }
+    $trainerHostSource = Join-Path $stageRoot 'src\trainer\worker-host.ahk'
+    $trainerHostText = [IO.File]::ReadAllText($trainerHostSource)
+    $trainerHashMarker = '(?m)^    ; @trainer-worker-sha256@\r?\n    return ""(?=\r?$)'
+    if ([regex]::Matches($trainerHostText, $trainerHashMarker).Count -ne 1) {
+        throw 'Missing or duplicated native Trainer identity marker.'
+    }
+    $trainerHostText = [regex]::Replace($trainerHostText, $trainerHashMarker, ('    return "' + $trainerHash + '"'))
+    [IO.File]::WriteAllText($trainerHostSource, $trainerHostText)
     $source = $stageEntry; $executable = Join-Path $package 'tes3np.exe'
     $arguments = '/in "' + $source + '" /out "' + $executable + '" /icon "' + (Join-Path $projectRoot 'assets\icons\tes3np.ico') + '" /base "' + $base + '" /compress 0 /silent verbose'
     $compileCode = Invoke-BuildProcess $compiler $arguments 'Current branch tes3np compilation' 120000
     if ($compileCode -ne 0 -or !(Test-Path $executable)) { throw 'Launcher compilation failed.' }
+    $trainerProbeCode = Invoke-BuildProcess $executable '--check-trainer-worker' 'Compiled launcher worker identity probe' 15000
+    if ($trainerProbeCode -ne 0) { throw 'Compiled launcher could not authenticate the packaged Trainer worker.' }
+    $trainerDirectCode = Invoke-BuildProcess $trainerExe '' 'Unauthenticated Trainer worker rejection probe' 15000 -ExpectedExitCode 1 -RejectWarnings
+    if ($trainerDirectCode -ne 1) { throw 'Native Trainer worker did not reject unauthenticated startup.' }
     $macroCheckReceipt = Join-Path $buildRoot 'compiled-macro-check.txt'
     $checkArguments = '--check "' + $macroCheckReceipt + '"'
     $checkCode = Invoke-BuildProcess $executable $checkArguments 'Compiled launcher --check' 30000
@@ -960,7 +985,7 @@ Bethesda Morrowind game data is not bundled and must be supplied by users.
     Step 'Packaging standalone executable'
     [IO.Compression.ZipFile]::CreateFromDirectory($package, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
     Step 'Validating final downloadable Windows ZIP'
-    $packageCheck = @($zip)
+    $packageCheck = @($zip, '--trainer-worker-sha256', $trainerHash)
     if ($consolePayload) { $packageCheck += '--require-console-client' }
     & python (Join-Path $PSScriptRoot 'check-windows-package.py') @packageCheck
     if ($LASTEXITCODE -ne 0) { throw 'Final Windows ZIP integrity validation failed.' }

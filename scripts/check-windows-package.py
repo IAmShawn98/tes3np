@@ -19,6 +19,7 @@ from render_user_guide import GUIDE_FILE, render_user_guide
 
 REQUIRED_FILES = (
     "tes3np.exe",
+    "tes3np-trainer-worker.exe",
     "RELEASE_NOTES.md",
     GUIDE_FILE,
     "runtime/AutoHotkey64.exe",
@@ -43,12 +44,13 @@ REQUIRED_FILES = (
 )
 MINIMUM_SIZE = {
     "tes3np.exe": 100_000,
+    "tes3np-trainer-worker.exe": 100_000,
     "runtime/AutoHotkey64.exe": 100_000,
     "client/tes3mp.exe": 100_000,
     "chat-host/tes3np.ChatHost.exe": 100_000,
 }
 RUNTIME_ROOTS = {"client", "chat-host", "licenses", "runtime"}
-ROOT_FILES = {"tes3np.exe", "release_notes.md", GUIDE_FILE.casefold()}
+ROOT_FILES = {"tes3np.exe", "tes3np-trainer-worker.exe", "release_notes.md", GUIDE_FILE.casefold()}
 
 
 def console_file_map(entries: list[dict]) -> dict[str, str]:
@@ -106,7 +108,22 @@ def check_console_client(archive: zipfile.ZipFile, root: Path, executable: bytes
             raise ValueError(f"Packaged console-client file differs from approved inventory: {name}")
 
 
-def check_package(path: Path, require_console_client: bool = False) -> None:
+def check_trainer_worker(worker: bytes, launcher: bytes, expected_hash: str | None) -> None:
+    # Require the minimal PE signature in addition to the package size gate.
+    # Runtime identity is independently verified by the compiled launcher.
+    if len(worker) < 64 or worker[:2] != b"MZ" or worker == launcher:
+        raise ValueError("Invalid fixed Trainer worker executable")
+    pe_offset = struct.unpack_from("<I", worker, 0x3C)[0]
+    if pe_offset < 64 or pe_offset + 4 > len(worker) or worker[pe_offset:pe_offset + 4] != b"PE\0\0":
+        raise ValueError("Invalid fixed Trainer worker PE signature")
+    if expected_hash is not None and (
+        not re.fullmatch(r"[0-9a-f]{64}", expected_hash)
+        or hashlib.sha256(worker).hexdigest() != expected_hash
+    ):
+        raise ValueError("Packaged Trainer worker differs from compiled launcher identity")
+
+
+def check_package(path: Path, require_console_client: bool = False, trainer_worker_sha256: str | None = None) -> None:
     if not path.is_file():
         raise ValueError(f"Package does not exist: {path}")
     with zipfile.ZipFile(path) as archive:
@@ -143,6 +160,9 @@ def check_package(path: Path, require_console_client: bool = False) -> None:
             if members[name.casefold()].file_size < minimum:
                 raise ValueError(f"Packaged executable is suspiciously small: {name}")
 
+        check_trainer_worker(archive.read(members["tes3np-trainer-worker.exe"]),
+                             archive.read(members["tes3np.exe"]), trainer_worker_sha256)
+
         root = Path(__file__).resolve().parents[1]
         state = (root / "src/state.ahk").read_text(encoding="utf-8-sig")
         version = re.search(r'AppConfig\s*:=\s*\{Version:\s*"([^"]+)"', state)
@@ -178,9 +198,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", nargs="?", type=Path, default=Path("dist/tes3np-windows.zip"))
     parser.add_argument("--require-console-client", action="store_true")
+    parser.add_argument("--trainer-worker-sha256")
     args = parser.parse_args()
     try:
-        check_package(args.path, args.require_console_client)
+        check_package(args.path, args.require_console_client, args.trainer_worker_sha256)
     except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         sys.exit(1)

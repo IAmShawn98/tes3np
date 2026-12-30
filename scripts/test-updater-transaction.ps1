@@ -9,6 +9,7 @@ function New-Fixture {
     $install=Join-Path $root 'live'; $stage=Join-Path $root 'stage\tes3np'; $state=Join-Path $root 'state.ini'
     New-Item $install,$stage -ItemType Directory -Force | Out-Null
     Set-Content (Join-Path $install 'tes3np.exe') 'OLD'; Set-Content (Join-Path $install 'owned.txt') 'OLD OWNED'; Set-Content (Join-Path $install 'user-note.txt') 'KEEP ME'
+    Set-Content (Join-Path $stage 'tes3np-trainer-worker.exe') 'NEW TRAINER WORKER'
     Set-Content (Join-Path $stage 'tes3np.exe') 'NEW'; Set-Content (Join-Path $stage 'owned.txt') 'NEW OWNED'; Set-Content (Join-Path $stage 'new-only.txt') 'REMOVE ON ROLLBACK'
     foreach($relative in @('runtime\AutoHotkey64.exe','RELEASE_NOTES.md','client\tes3mp.exe','client\tes3mp-client-default.cfg','client\defaults.bin','client\openmw.cfg','chat-host\tes3np.ChatHost.exe','chat-host\chat.ini','chat-host\chat.css','licenses\TES3MP\LICENSE','licenses\TES3MP\REDISTRIBUTION-NOTICE.txt')){
         $target=Join-Path $stage $relative
@@ -57,6 +58,7 @@ try {
     $f=New-Fixture; & $updater -InstallDir ($f[0] + [IO.Path]::DirectorySeparatorChar) -StageDir $f[1] -StateFile $f[2] -Version '9.9.9-alpha' -TestMode
     if ($LASTEXITCODE -ne 0) { throw 'Successful transaction fixture failed.' }
     if ((Get-Content (Join-Path $f[0] 'tes3np.exe') -Raw).Trim() -ne 'NEW') { throw 'New launcher not installed.' }
+    if ((Get-Content (Join-Path $f[0] 'tes3np-trainer-worker.exe') -Raw).Trim() -ne 'NEW TRAINER WORKER') { throw 'Native worker not installed.' }
     if ((Get-Content (Join-Path $f[0] 'user-note.txt') -Raw).Trim() -ne 'KEEP ME') { throw 'Unrelated install file was destroyed.' }
     if ((Get-Content (Join-Path $f[0] 'chat-host\chat.ini') -Raw).Trim() -ne 'CUSTOM USER CHAT SIZE') { throw 'Update overwrote saved chat layout.' }
     if ((Get-Content (Join-Path $f[0] 'chat-host\chat.css') -Raw).Trim() -ne 'CUSTOM USER CHAT STYLE') { throw 'Update overwrote saved chat theme.' }
@@ -106,6 +108,15 @@ try {
         throw 'Overlapping paths altered staged/live content.'
     }
     Write-Host 'PASS: overlapping staging and installation paths are rejected.'
+    # Incomplete built-in worker payload must fail before changing live bytes.
+    $f=New-Fixture
+    Remove-Item -LiteralPath (Join-Path $f[1] 'tes3np/tes3np-trainer-worker.exe')
+    $code=Invoke-UpdaterExpectedFailure $f ''
+    if ($code -eq 0 -or (Get-Content (Join-Path $f[0] 'tes3np.exe') -Raw).Trim() -ne 'OLD') {
+        throw 'Missing Trainer worker payload was accepted or changed live bytes.'
+    }
+    Write-Host 'PASS: missing Trainer worker is rejected before installation.'
+
 
     # Ensure the updater cannot accept a payload root buried in arbitrary subfolders.
     $f=New-Fixture
@@ -181,17 +192,20 @@ try {
     if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $pending)) { throw 'Idempotent exact recovery did not complete.' }
     Write-Host 'PASS: interrupted exact recovery preserves concurrent changes, retains conflicts and retries without staging.'
 
-    # Local mode installs only the four dependency trees and root executable,
+    # Local mode installs only the four dependency trees and fixed root executables,
     # including packaged editable configuration, but leaves source notes alone.
     $f = New-Fixture
     Set-Content -LiteralPath (Join-Path $f[0] 'RELEASE_NOTES.md') 'SOURCE NOTES'
+    Set-Content -LiteralPath (Join-Path $f[0] 'tes3np-trainer-worker.exe') 'OLD TRAINER WORKER'
     & $updater -InstallDir $f[0] -StageDir $f[1] -StateFile $f[2] -Version 'local-build' -LocalBuild -TestMode
     if ($LASTEXITCODE -ne 0 -or
         (Get-Content (Join-Path $f[0] 'RELEASE_NOTES.md') -Raw).Trim() -ne 'SOURCE NOTES' -or
         (Get-Content (Join-Path $f[0] 'chat-host/chat.css') -Raw).Trim() -ne 'TEST PAYLOAD' -or
         (Get-Content (Join-Path $f[0] 'owned.txt') -Raw).Trim() -ne 'OLD OWNED' -or
+        (Get-Content (Join-Path $f[0] 'tes3np-trainer-worker.exe') -Raw).Trim() -ne 'NEW TRAINER WORKER' -or
         (Get-Content (Join-Path $f[0] 'tes3np.exe') -Raw).Trim() -ne 'NEW') { throw 'Local install scope was incorrect.' }
     $f = New-Fixture
+    Set-Content -LiteralPath (Join-Path $f[0] 'tes3np-trainer-worker.exe') 'OLD TRAINER WORKER'
     $oldPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'Continue'
@@ -201,6 +215,7 @@ try {
     if ($code -eq 0 -or (Get-Content $f[2] -Raw) -notmatch 'State=ROLLED_BACK' -or
         (Get-Content (Join-Path $f[0] 'chat-host/chat.css') -Raw).Trim() -ne 'CUSTOM USER CHAT STYLE' -or
         (Get-Content (Join-Path $f[0] 'tes3np.exe') -Raw).Trim() -ne 'OLD' -or
+        (Get-Content (Join-Path $f[0] 'tes3np-trainer-worker.exe') -Raw).Trim() -ne 'OLD TRAINER WORKER' -or
         (Test-Path -LiteralPath (Join-Path $f[0] 'runtime/AutoHotkey64.exe'))) { throw 'Local installation failure left mixed dependency bytes.' }
     $global:LASTEXITCODE = 0
     Write-Host 'PASS: local root installation has bounded scope and rolls back dependency changes.'

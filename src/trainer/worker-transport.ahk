@@ -1,7 +1,7 @@
 ; Private inherited pipe transport. The launcher must create a fresh pair
 ; with explicit inheritable handle allowlist (only worker ends), close its
 ; copies of worker ends, and give the worker held read-only process handles.
-; No named endpoints, ambient environment, paths, or arbitrary script args.
+; No endpoint names, ambient environment, paths, or arbitrary script args.
 CTWorkerTick()
 {
     return DllCall("Kernel32\GetTickCount64", "UInt64")
@@ -83,7 +83,7 @@ CTWorkerPipeRead(pipe, target, count)
 
 ; Incremental bounded read: never waits for a partial header or payload.
 ; All accepted frames contain canonical ASCII (profile text is hex encoded).
-CTWorkerReadFrame(channel)
+CTWorkerReadFrame(channel, allowed := 0, maxLength := 1300256)
 {
     if !IsObject(channel.Body)
     {
@@ -91,7 +91,7 @@ CTWorkerReadFrame(channel)
             return 0
         CTWorkerPipeRead(channel.Reader, channel.Header.Ptr, 4)
         length := NumGet(channel.Header, 0, "UInt")
-        if !length || length > 1300256
+        if !length || length > maxLength
             throw Error("Trainer frame length invalid.")
         channel.Body := Buffer(length + 1, 0), channel.Offset := 0
     }
@@ -107,7 +107,7 @@ CTWorkerReadFrame(channel)
     if StrLen(text) != channel.Offset || RegExMatch(text, "[^\x09\x0A\x20-\x7E]")
         throw Error("Trainer frame encoding invalid.")
     channel.Body := 0, channel.Offset := 0
-    frame := CTWorkerParseFrame(text, channel.Identity, channel.Received + 1, CTWorkerHostCommands())
+    frame := CTWorkerParseFrame(text, channel.Identity, channel.Received + 1, IsObject(allowed) ? allowed : CTWorkerHostCommands())
     channel.Received += 1
     return frame
 }

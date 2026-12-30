@@ -74,3 +74,34 @@ CheckNativeTrainerWorker()
     if CTWorkerLogEntry("binding").Category != "error"
         throw Error("Trainer diagnostic category changed.")
 }
+
+CheckNativeTrainerHost()
+{
+    identity := CTWorkerIdentity("0123456789ABCDEF0123456789ABCDEF", 123, 1000, 456, 2000, 789, 3000, 4096)
+    host := {Identity: identity, Phase: "starting", Ready: false, ActiveId: 0,
+        Recovery: false, StoppedAck: false, ChatPending: false, Closing: false,
+        Sent: 0, Queued: [], Deadline: 0, ExitCode: -1}
+    log := (*) => true
+    CTHostNotice(host, {Kind: "ready", Id: 0}, log)
+    if host.Phase != "ready" || !CTHostStatus(host).Idle
+        throw Error("Trainer host ready transition failed.")
+    CTWorkerFixtureReject(() => CTHostNotice(host, {Kind: "ready", Id: 0}, log))
+    host.Phase := "arming", host.ActiveId := 7
+    CTWorkerFixtureReject(() => CTHostNotice(host, {Kind: "armed", Id: 8}, log))
+    CTWorkerFixtureReject(() => CTHostNotice(host, {Kind: "running", Id: 7}, log))
+    CTHostNotice(host, {Kind: "armed", Id: 7}, log)
+    CTHostNotice(host, {Kind: "running", Id: 7}, log)
+    CTHostNotice(host, {Kind: "paused", Id: 7}, log)
+    if host.Phase != "paused" || CTHostStatus(host).Idle || !CTHostStop(host, 7)
+        throw Error("Trainer host stop transition failed.")
+    if host.Queued.Length != 1 || host.Queued[1].Kind != "stop" || CTHostStatus(host).CleanStop
+        throw Error("Trainer host falsely acknowledged stop.")
+    CTHostNotice(host, {Kind: "chat-pending", Id: 7}, log)
+    CTHostNotice(host, {Kind: "stopped", Id: 7}, log)
+    if !host.StoppedAck || !host.ChatPending || host.Queued.Length != 2 || host.Queued[2].Kind != "shutdown"
+        || CTHostStatus(host).Idle || CTHostStatus(host).CleanStop
+        throw Error("Trainer host failed to wait for process exit.")
+    host.Phase := "exited", host.ExitCode := 0
+    if !CTHostStatus(host).CleanStop || !CTHostStatus(host).Idle
+        throw Error("Trainer host clean stop transition failed.")
+}

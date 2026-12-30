@@ -217,6 +217,7 @@ function Assert-CompletePayload([string]$Root){
     # Validate before backing up or writing anything to the live install.
     $required=@(
         'tes3np.exe',
+        'tes3np-trainer-worker.exe',
         'runtime\AutoHotkey64.exe',
         'RELEASE_NOTES.md',
         'client\tes3mp.exe',
@@ -331,7 +332,7 @@ function New-InstallPlan([string]$Payload, [string]$Destination, [string]$Backup
         Sort-Object { $_.FullName -ieq (Join-Path $Payload 'tes3np.exe') }, FullName
     foreach ($file in $files) {
         $relative = $file.FullName.Substring($Payload.Length).TrimStart([char[]]@('\','/'))
-        if ($LocalBuild -and $relative -ine 'tes3np.exe' -and
+        if ($LocalBuild -and $relative -notin @('tes3np.exe','tes3np-trainer-worker.exe') -and
             $relative -notmatch '^(client|runtime|licenses|chat-host)[\\/]') { continue }
         $target = Resolve-TransactionFile $Destination $relative
         $old = Get-TransactionHash $target

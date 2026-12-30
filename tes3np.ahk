@@ -32,6 +32,8 @@
 #Include src\trainer\worker-state.ahk
 #Include src\trainer\worker-actions.ahk
 #Include src\trainer\worker-lifetime.ahk
+#Include src\trainer\worker-transport.ahk
+#Include src\trainer\worker-host.ahk
 #Include src\trainer\storage.ahk
 #Include src\trainer\book.ahk
 #Include src\trainer\draft.ahk
@@ -74,7 +76,10 @@ if A_Args.Length && A_Args[1] = "--check"
     CheckNativeTrainerDraft()
     CheckNativeTrainerLogs()
     CheckNativeTrainerWorker()
+    CheckNativeTrainerHost()
 }
+if A_Args.Length = 1 && A_Args[1] == "--check-trainer-worker"
+    ExitApp(CTHostVerifyWorkerFile() ? 0 : 1)
 RunLauncherChecks(A_Args)
 
 ; An updater restart validates its pending state and confirms only after startup.
