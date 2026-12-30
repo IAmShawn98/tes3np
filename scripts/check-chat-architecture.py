@@ -3793,12 +3793,23 @@ expect(
         'card.Details.Enabled := hasDetails', 'incoming := incomingName',
         'ExtensionReviewAnalysisNoteText(note)', 'ExtensionReviewWarningInstalledNames(rows)',
         'ExtensionReviewGroupAnalysisNotes(review.AnalysisNotes)', 'ExtensionReviewAnalysisAccessHint(operation)',
-        'group.SeenLines.Has(lineNo)', '"File Usage: " usage', 'return "Unknown"',
+        'group.SeenLines.Has(lineNo)', '"File Usage: " usage',
         'return "Delete"', 'name := row.Owner',
         'ExtensionReviewExternalDetails(row.Entries)', 'Other locations (type unverified)',
         'OwnerIdentity: identity', 'seen.Has(row.OwnerIdentity)', '", ") name',
     ))
+    and in_order(
+        section_between(extension_environment, "\nExtensionReviewAnalysisAccessHint(", "\nExtensionReviewAnalysisNoteText("),
+        'if !RegExMatch(operation,', 'return ""', 'name := StrLower(match[1])',
+        'if name = "fileopen" && match[2] + 0 = 1',
+        'return match[3] = "read" ? "Read Only" : match[3] = "write" ? "Write / Modify" : "Unknown"',
+        'for item in ExtensionEvidenceOperation(name, [])',
+        'return item[2] = "read" ? "Read Only" : item[2] = "write" ? "Write / Modify" : "Unknown"')
     and all(token in launcher_smoke_tests for token in (
+        'ExtensionReviewAnalysisAccessHint("FileOpen (path argument 1)") != "Unknown"',
+        'ExtensionReviewAnalysisAccessHint("FileOpen (path argument 2)") != ""',
+        'ExtensionReviewAnalysisAccessHint(dynamic.Notes[1].Operation) = "Read Only"',
+        'ExtensionReviewAnalysisAccessHint("FileOpen (path argument 1, variable path, mode write)") = "Write / Modify"',
         '"warning-accept", "warning-cancel", "warning-extra"',
         'CheckExtensionWarningVisibleCopy(panel)',
         'A short warning summary requires scrolling.',
