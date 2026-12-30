@@ -449,6 +449,18 @@ ExtensionReviewPaths(folder, exclude := "")
     {
         if represented.Has(item.Key)
             continue
+        if item.Operation = "getfileattributesw" && item.Access = "read"
+        {
+            concrete := false
+            for access in incoming.Evidence.Records
+                if access.Key = item.Key && access.Kind = "file" && access.Access = "read"
+                {
+                    concrete := true
+                    break
+                }
+            if concrete
+                continue
+        }
         if item.Operation = "dircreate"
         {
             covered := false
@@ -1536,11 +1548,13 @@ ExtensionEvidenceLine(source)
 }
 
 ; Split only top-level call arguments. Refuse malformed strings and delimiters.
-ExtensionEvidenceArguments(source)
+ExtensionEvidenceArguments(source, spans := 0)
 {
     args := [], part := "", quote := "", stack := [], escaped := false
+    offset := 0, start := 1
     for char in StrSplit(source)
     {
+        offset += StrLen(char)
         if escaped
         {
             part .= char, escaped := false
@@ -1567,6 +1581,9 @@ ExtensionEvidenceArguments(source)
         else if char = "," && !stack.Length
         {
             args.Push(Trim(part)), part := ""
+            if IsObject(spans)
+                spans.Push({Start: start, Length: offset - start})
+            start := offset + 1
             continue
         }
         part .= char
@@ -1574,6 +1591,8 @@ ExtensionEvidenceArguments(source)
     if stack.Length || quote != "" || escaped
         return 0
     args.Push(Trim(part))
+    if IsObject(spans)
+        spans.Push({Start: start, Length: offset - start + 1})
     return args
 }
 
@@ -1620,12 +1639,40 @@ ExtensionEvidenceFileCalls(lex)
     remaining := RegExReplace(lex.AlignedMask, pattern, " ")
     if RegExMatch(remaining, 'i)\b(?:' names ')\b')
         result.Unknown := true
+    ; Only this explicit native read-only metadata signature is supported.
+    ; Do not treat arbitrary DllCall or a custom wrapper as file evidence.
+    if InStr(lex.Code, "GetFileAttributes")
+    {
+        native := ExtensionEvidenceNamedCalls(lex, 'i)\b(DllCall)\s*\(')
+        if native.Unknown
+            result.Unknown := true
+        for site in native.Calls
+        {
+            target := site.Args.Length ? ExtensionEvidenceLiteral(site.Args[1]) : ""
+            if !site.Args.Length || !InStr(site.Args[1], "GetFileAttributes")
+                continue
+            if site.Args.Length = 4 && target == "GetFileAttributesW"
+                && ExtensionEvidenceLiteral(site.Args[2]) = "WStr"
+                && ExtensionEvidenceLiteral(site.Args[4]) = "UInt"
+            {
+                site.Name := "GetFileAttributesW"
+                result.Calls.Push(site)
+            }
+            else
+                result.Unknown := true
+        }
+    }
     return result
 }
 
 ExtensionEvidenceNamedCalls(lex, pattern)
 {
     result := {Calls: [], Unknown: false}
+    if !lex.Complete || StrLen(lex.AlignedMask) != StrLen(lex.Code)
+    {
+        result.Unknown := true
+        return result
+    }
     position := 1, visited := 0
     while found := RegExMatch(lex.AlignedMask, pattern, &match, position)
     {
@@ -1649,13 +1696,16 @@ ExtensionEvidenceNamedCalls(lex, pattern)
             result.Unknown := true
             continue
         }
-        arguments := ExtensionEvidenceArguments(SubStr(lex.Code, opening + 1, ending - opening - 1))
+        spans := []
+        arguments := ExtensionEvidenceArguments(SubStr(lex.Code, opening + 1, ending - opening - 1), spans)
         if !IsObject(arguments)
         {
             result.Unknown := true
             continue
         }
-        result.Calls.Push({Name: match[1], Args: arguments})
+        for span in spans
+            span.Start += opening
+        result.Calls.Push({Name: match[1], Args: arguments, Spans: spans})
     }
     return result
 }
@@ -1799,6 +1849,7 @@ ExtensionEvidenceReviewComplex(scan, lex, file, lineNo, sites := 0)
     if !IsObject(sites)
         sites := ExtensionEvidenceFileCalls(lex)
     aliases := ExtensionEvidenceMap()
+    unexplained := lex.AlignedMask
     for call in sites.Calls
     {
         for operation in ExtensionEvidenceOperation(call.Name, call.Args)
@@ -1826,6 +1877,18 @@ ExtensionEvidenceReviewComplex(scan, lex, file, lineNo, sites := 0)
             if !value.Local
                 ExtensionEvidenceAdd(scan, {Key: value.Key, Access: operation[2], Kind: operation[3],
                     Operation: StrLower(call.Name), File: file, LineNo: lineNo, Group: 0})
+            ; A fully resolved argument can account for only its own lexical
+            ; span. Do not clear identical strings or external bases elsewhere.
+            span := call.Spans[operation[1]]
+            if span.Start < 1 || span.Length < 1 || span.Start + span.Length - 1 > StrLen(unexplained)
+                || Trim(SubStr(lex.Code, span.Start, span.Length)) !== argument
+            {
+                sites.Unknown := true
+                continue
+            }
+            unexplained := SubStr(unexplained, 1, span.Start - 1)
+                . RegExReplace(SubStr(unexplained, span.Start, span.Length), ".", " ")
+                . SubStr(unexplained, span.Start + span.Length)
         }
     }
     ; Retain uncertainty for unrecognized file-related syntax or external
@@ -1834,7 +1897,7 @@ ExtensionEvidenceReviewComplex(scan, lex, file, lineNo, sites := 0)
     ; The declared environment value may be read for comparison, but it is
     ; not a proven path. Any subsequent file operation on the value is reviewed.
     managedEnvRead := RegExMatch(lex.Code, 'i)\A(?:(?:global|local|static)\s+)?[a-z_][a-z0-9_]*\s*:=\s*EnvGet\(\s*"TES3NP_EXTENSION_DATA"\s*\)\z')
-    if sites.Unknown || (RegExMatch(lex.Mask, 'i)\b(?:A_AppData(?:Common)?|A_Temp|A_MyDocuments|A_Desktop(?:Common)?|A_ProgramFiles|A_WorkingDir)\b') && !ExtensionEvidenceTextTransform(lex))
+    if sites.Unknown || (RegExMatch(unexplained, 'i)\b(?:A_AppData(?:Common)?|A_Temp|A_MyDocuments|A_Desktop(?:Common)?|A_ProgramFiles|A_WorkingDir)\b') && !ExtensionEvidenceTextTransform(lex))
         || RegExMatch(lex.Mask, 'i)\b(?:RegWrite|RegDelete)\b')
         || (!managedEnvRead && RegExMatch(lex.Mask, 'i)\bEnvGet\b'))
         || (!sites.Calls.Length && RegExMatch(lex.Mask, 'i)\b(?:FileRead|FileAppend|FileOpen|FileCopy|FileMove|FileDelete|IniRead|IniWrite|IniDelete|DirCreate|DirDelete|DirMove|DirCopy|FileExist|DirExist|FileGetSize|FileGetTime|FileGetAttrib|FileSetAttrib|FileSetTime)\b'))
@@ -1949,6 +2012,10 @@ ExtensionEvidenceOperation(name, args)
             return [[2, "write", "unknown"]]
         case "filegettime", "filegetattrib":
             return [[1, "read", "unknown"]]
+        case "getfileattributesw":
+            ; Reached only through exact parsed DllCall signature, not a
+            ; user-defined GetFileAttributesW function. Its target may be a directory.
+            return [[3, "read", "unknown"]]
         case "dircreate", "dirdelete":
             return [[1, "write", "directory"]]
         case "dircopy":
@@ -2116,7 +2183,8 @@ ExtensionEvidenceScanText(source, file, simple := false)
             callText := lex.Code
         sites := ExtensionEvidenceFileCalls(lex)
         call := !sites.Unknown && sites.Calls.Length = 1 ? ExtensionEvidenceWholeCall(callText) : 0
-        if IsObject(call)
+        if IsObject(call) && StrLower(call.Name) = StrLower(sites.Calls[1].Name)
+            && StrLower(call.Name) != "getfileattributesw"
         {
             args := ExtensionEvidenceArguments(call.Text)
             if !IsObject(args)
@@ -2372,6 +2440,21 @@ ExtensionEvidenceConflicts(incoming, peers)
                     || (item.Access = "read" && other.Access = "read")
                     continue
                 identity := peer.HasOwnProp("Folder") ? peer.Folder : peer.Name
+                ; The exact same-key read metadata is additional context
+                ; for an already confirmed file collision with this peer.
+                if item.Key = other.Key && (item.Operation = "getfileattributesw" || other.Operation = "getfileattributesw")
+                    && seen.Has(item.Key)
+                {
+                    confirmed := false
+                    for knownPeer in seen[item.Key].Peers
+                        if knownPeer.Identity = identity
+                        {
+                            confirmed := true
+                            break
+                        }
+                    if confirmed
+                        continue
+                }
                 ; Idempotent creation of a directory is context, not a
                 ; second collision for a known shared file. Retain other
                 ; directory operations and distinct-file shared roots.

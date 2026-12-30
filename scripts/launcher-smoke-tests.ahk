@@ -11762,7 +11762,7 @@ CheckExtensionConfigAndHotkeyEvidenceFixture()
     source := 'read := ReadBounded(' user ', 1048576, () => FileOpen(' user ', "r", "UTF-8"))' Chr(10)
         . 'read := ReadBounded(' system ', 262144, () => FileOpen(' system ', "r", "UTF-8"))'
     scan := ExtensionEvidenceScanText(source, "ExternalRead.ahk", true)
-    if scan.Records.Length != 2 || scan.Groups.Length
+    if !scan.Unknown || scan.Records.Length != 2 || scan.Groups.Length
         || scan.Records[1].Key != ExtensionPathKey(A_MyDocuments "\My Games\OpenMW\input_v3.xml")
         || scan.Records[2].Key != ExtensionPathKey(A_ProgramFiles "\OpenMW\tes3mp-client-default.cfg")
         || scan.Records[1].Access != "read" || scan.Records[2].Access != "read"
@@ -11780,6 +11780,79 @@ CheckExtensionConfigAndHotkeyEvidenceFixture()
         && dynamic.Notes.Length = 1 && dynamic.Notes[1].Operation = "FileOpen (path argument 1, mode read)"
         && ExtensionReviewAnalysisAccessHint(dynamic.Notes[1].Operation) = "Read Only"
         && ExtensionReviewAnalysisAccessHint("FileOpen (path argument 1, variable path, mode write)") = "Write / Modify"
+        && CheckExtensionMetadataEvidenceFixture()
+}
+
+
+CheckExtensionMetadataEvidenceFixture()
+{
+    path := 'A_MyDocuments "\My Games\OpenMW\input_v3.xml"'
+    native := 'DllCall("GetFileAttributesW", "WStr", ' path ', "UInt")'
+    open := 'FileOpen(' path ', "r", "UTF-8")'
+    code := 'attributes := ' native Chr(10) 'attributeError := A_LastError' Chr(10)
+        . 'result := ReadBounded(attributes, attributeError, 1048576, () => ' open ')'
+    scan := ExtensionEvidenceScanText(code, "Metadata.ahk", true)
+    if scan.Unknown || scan.Groups.Length || scan.Records.Length != 2
+        || scan.Records[1].Operation != "getfileattributesw" || scan.Records[1].Kind != "unknown"
+        || scan.Records[2].Operation != "fileopen" || scan.Records[2].Kind != "file"
+        || scan.Records[1].Key != ExtensionPathKey(A_MyDocuments "\My Games\OpenMW\input_v3.xml")
+        || scan.Records[1].Key != scan.Records[2].Key
+        || scan.Records[1].Access != "read" || scan.Records[2].Access != "read"
+        return false
+    ; A same-key exact file collision is not duplicated by metadata evidence.
+    writer := ExtensionEvidenceScanText('FileAppend("fixture", ' path ')', "Peer.ahk", false)
+    peers := [{Name: "Writer fixture", Folder: "writer", Scan: writer}]
+    review := ExtensionEvidenceConflicts(scan, peers)
+    if review.Files.Length != 1 || review.Potential.Length || review.Files[1].Eligible
+        return false
+    metadataOnly := ExtensionEvidenceScanText('attributes := ' native, "MetadataOnly.ahk", false)
+    review := ExtensionEvidenceConflicts(metadataOnly, peers)
+    if review.Files.Length || review.Potential.Length != 1 || metadataOnly.Unknown
+        return false
+    ; An exact path span does not account for another occurrence on the same
+    ; line, another argument, a custom operation or an unresolved expression.
+    for unsafe in [
+        'ReadBounded(' path ', 1048576, () => ' open ')',
+        'ReadBounded(A_AppData "\fixture", () => ' open ')',
+        'ReadBounded(' path ', ' native ')',
+        'ReadBounded(' native ', A_ProgramFiles "\OpenMW")',
+        'if ' open ' && OtherCall(' path ')',
+        StrReplace(native, '"WStr"', '"Ptr"'),
+        StrReplace(native, '"UInt"', '"Ptr"'),
+        StrReplace(native, '"GetFileAttributesW"', '"GetFileAttributesW" suffix'),
+        StrReplace(native, '"GetFileAttributesW"', '"GetFileAttributesA"'),
+        'receiver.' native,
+        'GetFileAttributesW(' path ')',
+        'GetFileAttributesW(' native ')',
+        'DllCall("GetFileAttributesW", "WStr", ' path ', "UInt", extra)',
+        'DllCall("GetFileAttributesW", "WStr", A_MyDocuments "\..\outside.cfg", "UInt")']
+    {
+        result := ExtensionEvidenceScanText(unsafe, "UncertainMetadata.ahk", false)
+        ; Passing the scalar result of a real metadata call is permitted.
+        ; The same spelling as a custom function alone never confers evidence.
+        if unsafe = 'GetFileAttributesW(' native ')'
+        {
+            if result.Unknown || result.Records.Length != 1 || result.Records[1].Operation != "getfileattributesw"
+                return false
+        }
+        else if !result.Unknown
+            return false
+    }
+    dynamic := ExtensionEvidenceScanText('attributes := DllCall("GetFileAttributesW", "WStr", clientFolder "\tes3mp-client-default.cfg", "UInt")', "DynamicMetadata.ahk", false)
+    if !dynamic.Unknown || dynamic.Records.Length || dynamic.Notes.Length != 1
+        || dynamic.Notes[1].Operation != "GetFileAttributesW (path argument 3)"
+        || ExtensionReviewAnalysisAccessHint(dynamic.Notes[1].Operation) != "Read Only"
+        return false
+    ; Spans retain exact 1-based offsets after nested calls and quoted commas.
+    spans := []
+    args := ExtensionEvidenceArguments(' "a,b", Format("{:d}", 1), A_MyDocuments "\fixture" ', spans)
+    if !IsObject(args) || args.Length != 3 || spans.Length != 3
+        return false
+    input := ' "a,b", Format("{:d}", 1), A_MyDocuments "\fixture" '
+    for index, span in spans
+        if Trim(SubStr(input, span.Start, span.Length)) != args[index]
+            return false
+    return true
 }
 
 
