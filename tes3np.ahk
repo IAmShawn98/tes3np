@@ -24,6 +24,7 @@
 #Include src\ui\server-map.ahk
 #Include src\ui\happy-hour.ahk
 #Include src\ui\characters.ahk
+#Include src\data\list-value-model.ahk
 #Include src\ui\macros.ahk
 #Include src\trainer\bindings.ahk
 #Include src\trainer\model.ahk

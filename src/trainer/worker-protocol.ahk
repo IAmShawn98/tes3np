@@ -41,7 +41,7 @@ CTWorkerFrame(identity, serial, kind, id := 0, payload := "")
             throw Error("Unexpected Trainer payload.")
         switch kind
         {
-            case "ready", "shutdown":
+            case "ready", "shutdown", "lease":
                 if id
                     throw Error("Unexpected Trainer ID.")
             case "armed", "stop", "stopped", "running", "paused", "failed", "recover", "chat-pending":
@@ -80,7 +80,7 @@ CTWorkerParseFrame(value, identity, nextSerial, allowed)
 
 CTWorkerHostCommands()
 {
-    return ["start", "stop", "shutdown"]
+    return ["start", "stop", "shutdown", "lease"]
 }
 
 CTWorkerNotices()

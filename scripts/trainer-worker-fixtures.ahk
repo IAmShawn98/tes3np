@@ -14,6 +14,11 @@ CheckNativeTrainerWorker()
     ready := CTWorkerFrame(identity, 1, "ready")
     if CTWorkerParseFrame(ready, identity, 1, CTWorkerNotices()).Kind != "ready"
         throw Error("Trainer ready message did not round-trip.")
+    lease := CTWorkerFrame(identity, 1, "lease")
+    if CTWorkerParseFrame(lease, identity, 1, CTWorkerHostCommands()).Kind != "lease"
+        throw Error("Trainer lease message did not round-trip.")
+    CTWorkerFixtureReject(() => CTWorkerParseFrame(lease, identity, 1, CTWorkerNotices()))
+    CTWorkerFixtureReject(() => CTWorkerFrame(identity, 1, "lease", 7))
     CTWorkerFixtureReject(() => CTWorkerParseFrame(ready, other, 1, CTWorkerNotices()))
     CTWorkerFixtureReject(() => CTWorkerParseFrame(ready, identity, 2, CTWorkerNotices()))
     CTWorkerFixtureReject(() => CTWorkerParseFrame(ready, identity, 1, CTWorkerHostCommands()))

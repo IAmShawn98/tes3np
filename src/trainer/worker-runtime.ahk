@@ -1,0 +1,294 @@
+; Fixed executable runtime. The launcher owns all UI, persistence and game
+; recovery. Worker only consumes its authenticated immutable profile and
+; emits bounded notices. No extension API, script runner, or game launch.
+CTWorkerHotkeyName(value)
+{
+    parts := StrSplit(value, "+"), result := ""
+    Loop parts.Length - 1
+        result .= Map("ctrl", "^", "alt", "!", "shift", "+", "win", "#")[StrLower(parts[A_Index])]
+    return result parts[parts.Length] " Up"
+}
+
+CTWorkerHotkeyScope(runtime, *)
+{
+    try return !runtime.Closing && runtime.State.ActiveId && CTWorkerLive(runtime.Channel, true)
+    catch
+        return false
+}
+
+CTWorkerRemoveHotkeys(runtime)
+{
+    remaining := []
+    HotIf(runtime.Scope)
+    try
+    {
+        for key in runtime.Hotkeys
+        {
+            try Hotkey(key, "Off")
+            catch
+                remaining.Push(key)
+        }
+    }
+    finally HotIf()
+    runtime.Hotkeys := remaining
+    return !remaining.Length
+}
+
+CTWorkerInstallHotkeys(runtime)
+{
+    if runtime.Hotkeys.Length || !ValidFishingBindings(runtime.Snapshot.Toggle, runtime.Snapshot.Restart, runtime.Snapshot.Key)
+        return false
+    HotIf(runtime.Scope)
+    try
+    {
+        for index, value in [runtime.Snapshot.Toggle, runtime.Snapshot.Restart]
+        {
+            key := CTWorkerHotkeyName(value)
+            ; Record before registration, so a partial failure is rolled back.
+            runtime.Hotkeys.Push(key)
+            Hotkey(key, CTWorkerHotkeyIntent.Bind(runtime, index = 1 ? "toggle" : "restart"), "On T1")
+        }
+        return true
+    }
+    catch
+    {
+        CTWorkerRemoveHotkeys(runtime)
+        return false
+    }
+    finally HotIf()
+}
+
+CTWorkerHotkeyIntent(runtime, intent, *)
+{
+    old := Critical("On")
+    try
+    {
+        if !CTWorkerHotkeyScope(runtime) || !CTWorkerIntent(runtime.State, intent, true, runtime.Snapshot.Prep)
+            return
+        runtime.NextRun := CTWorkerTick()
+        if runtime.State.Phase = "running" || runtime.State.Phase = "preparing"
+            runtime.Started := CTWorkerTick()
+        ; Notices are emitted by the poll timer, not inside the key callback.
+        runtime.PendingNotice := runtime.State.Phase = "paused" ? "paused" : "running"
+    }
+    finally Critical(old)
+}
+
+CTWorkerRuntimeNew(channel)
+{
+    runtime := {Channel: channel, State: CTWorkerNewState(channel.Identity),
+        Snapshot: 0, Bindings: 0, BindingTick: 0, Hotkeys: [], MouseHeld: "", KeyHeld: "", BackgroundHeld: 0,
+        Closing: false, PendingNotice: "", NextRun: 0, Started: 0, Scope: 0}
+    runtime.Scope := CTWorkerHotkeyScope.Bind(runtime)
+    return runtime
+}
+
+CTWorkerPreflight(runtime, events, loopMode)
+{
+    snapshot := runtime.Snapshot
+    for event in events
+        for op in CTWorkerActionOps(event, snapshot.Plan, snapshot.Timings, loopMode)
+        {
+            if op.Kind = "role" && CTWorkerInputRole(runtime, op.Role) = ""
+                return false
+            if op.Kind = "custom" && CTWorkerSafeCustom(runtime, op.Key) = ""
+                return false
+            if op.Kind = "chat-open" && CTWorkerInputRole(runtime, "chat") = ""
+                return false
+        }
+    return true
+}
+
+CTWorkerStartProfile(runtime, frame)
+{
+    if runtime.State.ActiveId || runtime.Hotkeys.Length || !CTWorkerLive(runtime.Channel)
+        throw Error("Trainer start unavailable.")
+    runtime.Snapshot := CTWorkerSnapshot(frame.Payload)
+    if !CTWorkerArm(runtime.State, frame.Id)
+        throw Error("Trainer arm rejected.")
+    ; Never reset the binding snapshot within the same game lifetime.
+    if !CTWorkerRefreshInput(runtime) || !CTWorkerPreflight(runtime, runtime.Snapshot.Prep, false)
+        || !CTWorkerPreflight(runtime, runtime.Snapshot.Repeat, true) || !CTWorkerInstallHotkeys(runtime)
+    {
+        CTWorkerFail(runtime.State)
+        CTWorkerRemoveHotkeys(runtime)
+        CTWorkerWriteNotice(runtime.Channel, "failed", frame.Id)
+        return
+    }
+    CTWorkerWriteNotice(runtime.Channel, "armed", frame.Id)
+}
+
+CTWorkerClose(runtime)
+{
+    runtime.Closing := true
+    if runtime.State.ActiveId
+        CTWorkerStop(runtime.State, runtime.State.ActiveId)
+}
+
+CTWorkerPoll(runtime)
+{
+    old := Critical("On")
+    try
+    {
+        if !CTWorkerLive(runtime.Channel)
+            CTWorkerClose(runtime)
+        if !runtime.Closing
+        {
+            ; Bound work per tick to keep cancellation/lease checks responsive.
+            Loop 16
+            {
+                frame := CTWorkerReadFrame(runtime.Channel)
+                if !IsObject(frame)
+                    break
+                if frame.Kind = "lease"
+                    runtime.Channel.Lease := CTWorkerTick()
+                else if frame.Kind = "start"
+                    CTWorkerStartProfile(runtime, frame)
+                else if frame.Kind = "stop"
+                {
+                    if !CTWorkerStop(runtime.State, frame.Id)
+                        throw Error("Trainer stop ID mismatch.")
+                    runtime.PendingNotice := ""
+                }
+                else if frame.Kind = "shutdown"
+                {
+                    CTWorkerClose(runtime)
+                    break
+                }
+            }
+            if runtime.PendingNotice != "" && runtime.State.ActiveId && runtime.State.Phase != "stopping"
+            {
+                CTWorkerWriteNotice(runtime.Channel, runtime.PendingNotice, runtime.State.ActiveId)
+                if runtime.State.ChatPending && runtime.State.Phase != "running"
+                    CTWorkerWriteNotice(runtime.Channel, "chat-pending", runtime.State.ActiveId)
+                runtime.PendingNotice := ""
+            }
+        }
+        if runtime.State.Phase = "stopping" && !runtime.State.RunGeneration
+        {
+            id := runtime.State.ActiveId
+            released := CTWorkerReleaseOwned(runtime)
+            if runtime.State.ChatPending && !runtime.Closing
+                CTWorkerWriteNotice(runtime.Channel, "chat-pending", id)
+            if CTWorkerRemoveHotkeys(runtime) && CTWorkerStopped(runtime.State, id, released)
+            {
+                runtime.Snapshot := 0
+                if !runtime.Closing
+                    CTWorkerWriteNotice(runtime.Channel, "stopped", id)
+            }
+            else
+                CTWorkerClose(runtime)
+        }
+        if runtime.Closing && !runtime.State.RunGeneration
+            ExitApp()
+    }
+    catch
+    {
+        CTWorkerClose(runtime)
+        if !runtime.State.RunGeneration
+            ExitApp(1)
+    }
+    finally Critical(old)
+}
+
+CTWorkerRunList(runtime, generation, loopMode)
+{
+    snapshot := runtime.Snapshot, events := loopMode ? snapshot.Repeat : snapshot.Prep
+    if !CTWorkerRefreshInput(runtime) || !CTWorkerPreflight(runtime, events, loopMode)
+        return false
+    resetCamera := !loopMode && runtime.State.Camera && FishingSequenceHas(events, "camera")
+    resetPole := !loopMode && runtime.State.Pole && FishingSequenceHas(events, "pole")
+    for event in events
+    {
+        Sleep(-1)
+        if !CTWorkerDispatchReady(runtime, generation, loopMode)
+            return false
+        if resetCamera && event.Kind = "camera"
+        {
+            if !CTWorkerDispatchOperation(runtime, {Kind: "role", Role: "camera", Hold: snapshot.Timings["KeyHoldMs"]}, generation, false)
+                || !CTWorkerWait(runtime, snapshot.Timings["CameraPauseMs"], generation, false)
+                return false
+            resetCamera := false
+        }
+        if resetPole && (event.Kind = "pole" || event.Kind = "quick" || RegExMatch(event.Kind, "^legacy(first|key|nav)$"))
+        {
+            if !CTWorkerDispatchOperation(runtime, {Kind: "role", Role: "pole", Hold: snapshot.Timings["KeyHoldMs"]}, generation, false)
+                || !CTWorkerWait(runtime, snapshot.Timings["UnsheathMs"], generation, false)
+                return false
+            resetPole := false
+        }
+        for op in CTWorkerActionOps(event, snapshot.Plan, snapshot.Timings, loopMode)
+            if !CTWorkerDispatchOperation(runtime, op, generation, loopMode)
+                return false
+    }
+    return CTWorkerDispatchReady(runtime, generation, loopMode)
+}
+
+CTWorkerRunTimer(runtime)
+{
+    old := Critical("On")
+    try
+    {
+        state := runtime.State, loopMode := state.Phase = "running"
+        if runtime.Closing || state.RunGeneration || !CTWorkerLive(runtime.Channel)
+            || (state.Phase != "preparing" && !loopMode) || CTWorkerTick() < runtime.NextRun
+            return
+        reboot := runtime.Snapshot.Timings["MaintenanceMinutes"] * 60000
+        if loopMode && reboot && CTWorkerTick() - runtime.Started >= reboot
+            && CTWorkerRequestRecovery(state, true)
+        {
+            runtime.PendingNotice := "recover"
+            return
+        }
+        generation := state.Generation
+        if !CTWorkerBeginRun(state, generation, loopMode)
+            return
+    }
+    finally Critical(old)
+    ok := false
+    try
+        ok := CTWorkerRunList(runtime, generation, loopMode)
+    catch
+        ok := false
+    finally
+    {
+        old := Critical("On")
+        try
+        {
+            if state.Generation = generation
+            {
+                if !ok
+                {
+                    CTWorkerFail(state)
+                    runtime.PendingNotice := "failed"
+                }
+                else if !loopMode
+                    CTWorkerPrepared(state, runtime.Channel.Identity, generation, CTWorkerLive(runtime.Channel))
+                runtime.NextRun := CTWorkerTick() + (loopMode ? runtime.Snapshot.Timings["FishingSeconds"] * 1000 : 0)
+            }
+            CTWorkerEndRun(state, generation)
+        }
+        finally Critical(old)
+    }
+}
+
+CTWorkerExit(runtime, *)
+{
+    runtime.Closing := true
+    try CTWorkerRemoveHotkeys(runtime)
+    try CTWorkerReleaseOwned(runtime)
+    ; OS closes inherited handles at exit. No game process termination here.
+}
+
+CTWorkerMain(args)
+{
+    channel := CTWorkerBootstrap(args), runtime := CTWorkerRuntimeNew(channel)
+    OnExit(CTWorkerExit.Bind(runtime))
+    InstallMouseHook()
+    Thread("Interrupt", 0)
+    CoordMode("Mouse", "Screen")
+    CTWorkerWriteNotice(channel, "ready")
+    SetTimer(CTWorkerPoll.Bind(runtime), 50)
+    SetTimer(CTWorkerRunTimer.Bind(runtime), 50)
+    Persistent()
+}
