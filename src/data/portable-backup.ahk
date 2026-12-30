@@ -173,6 +173,7 @@ CapturePortableLauncherSnapshot(stage)
         ResourceEnsureDirectory(payload "\preferences", false)
         PortableBackupCopy(path, payload "\preferences\" filename, 262144)
     }
+    CaptureNativeTrainerBackup(payload)
     result := CapturePortableExtensionInventory(stage, payload)
     if LauncherSettingsIdentity(DataFile) != before
         throw Error("Settings changed during backup capture.")
@@ -532,7 +533,7 @@ PortableReadDataManifest(folder)
 
 NormalizePortableLauncherRestore(stage)
 {
-    global DataFile, MaxCharacters
+    global DataFile, MaxCharacters, AppDataDirectory
     payload := stage "\payload", normalized := stage "\normalized"
     if !ResourcePlainDirectory(payload)
         throw Error("Invalid backup staging.")
@@ -639,11 +640,12 @@ NormalizePortableLauncherRestore(stage)
             throw Error("Invalid machine-specific preference.")
         IniWrite(value, intent, "LocalIntent", key)
     }
+    trainer := NormalizeNativeTrainerBackup(payload, normalized, AppDataDirectory)
     inventory := NormalizePortableExtensionRestore(stage, payload, normalized)
     if LauncherSettingsIdentity(DataFile) != before
         throw Error("Live launcher settings changed during restore preparation.")
     return {Count: count, Portraits: portraits.Count, Extensions: inventory.Count, Pending: inventory.Pending,
-        Unsupported: inventory.Unsupported, Expected: before}
+        Unsupported: inventory.Unsupported, Expected: before, Trainer: trainer}
 }
 
 NormalizePortableExtensionRestore(stage, payload, normalized)
@@ -957,6 +959,9 @@ RunPortableLauncherDataAction(mode, settings, allowLegacy := false)
             . "Importing replaces your saved character list and portable launcher preferences. Present launcher-specific installation paths are kept. "
             . "Re-select any custom game or installation paths if needed; previous paths are saved for reference in portable-local-intent.ini in Launcher AppData." Chr(10) Chr(10)
             . "Extension programs are not installed by importing. Reinstall matching extensions and confirm their saved data when prompted."
+        if IsObject(restored.Trainer)
+            warning .= Chr(10) Chr(10) "This backup contains " restored.Trainer.Incoming.Profiles.Length
+                . " trainer(s). Importing replaces your saved Trainer library and its global hotkeys."
         if restored.Unsupported
             warning .= Chr(10) Chr(10) restored.Unsupported " inventoried extension(s) have no supported portable data."
         warning .= Chr(10) Chr(10) "Import this data? TES3NP will restart automatically after a successful restore."
@@ -964,6 +969,7 @@ RunPortableLauncherDataAction(mode, settings, allowLegacy := false)
             return
         if !PortableBackupWritersReady() || !LauncherProfileWritersStopped(AppDataDirectory)
             || LauncherSettingsIdentity(DataFile) != restored.Expected
+            || (IsObject(restored.Trainer) && !CTStorageSame(CTStorageLoad(), restored.Trainer.Before))
             throw Error("Launcher data changed before restoration.")
         ; If the helper dies after publishing any live file, its durable
         ; journal is recovered before the next launcher starts.
@@ -980,6 +986,7 @@ RunPortableLauncherDataAction(mode, settings, allowLegacy := false)
         }
         if !FileExist(stage "\restore-committed") || !FileExist(stage "\restore-journal.json")
             || LauncherSettingsIdentity(DataFile) != proposedHash
+            || (IsObject(restored.Trainer) && !CTStorageSame(CTStorageLoad(), restored.Trainer.Incoming))
         {
             recoveryRequired := true
             throw Error("The completion of the restore could not be verified. Reopen TES3NP to recover safely.")

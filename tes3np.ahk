@@ -27,6 +27,8 @@
 #Include src\ui\macros.ahk
 #Include src\trainer\bindings.ahk
 #Include src\trainer\model.ahk
+#Include src\trainer\storage.ahk
+#Include src\trainer\book.ahk
 #Include src\trainer\editor-model.ahk
 #Include src\ui\extension-catalog.ahk
 #Include src\ui\extension-environment.ahk
@@ -47,13 +49,17 @@
 #Include src\data\cleanup.ahk
 #Include src\app\bootstrap.ahk
 #Include scripts\trainer-model-fixtures.ahk
+#Include scripts\trainer-storage-fixtures.ahk
 #Include scripts\launcher-smoke-tests.ahk
 
 ; Native paint notifications must remain eligible inside timer callbacks.
 Thread("Interrupt", 0)
 CoordMode("Mouse", "Screen")
 if A_Args.Length && A_Args[1] = "--check"
+{
     CheckNativeTrainerModel()
+    CheckNativeTrainerStorage()
+}
 RunLauncherChecks(A_Args)
 
 ; An updater restart validates its pending state and confirms only after startup.

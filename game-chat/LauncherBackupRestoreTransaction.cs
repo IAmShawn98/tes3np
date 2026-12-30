@@ -22,6 +22,7 @@ internal static class LauncherBackupRestoreTransaction
     internal static bool ValidTarget(string name)
     {
         if (name == "settings.ini" || name == "portable-extension-inventory.ini" || name == "portable-local-intent.ini" ||
+            name == "trainer/trainers-v1.txt" ||
             Preferences.Contains(name) || Portrait.IsMatch(name)) return true;
         return Pending.IsMatch(name) && LauncherBackupArchive.ValidPayloadName(
             "extensions/" + name["portable-extension-data/".Length..]);
@@ -304,6 +305,10 @@ internal static class LauncherBackupRestoreTransaction
             string preference = Path.Combine(root, "chat-display-mode.txt");
             File.WriteAllText(settings, "original settings");
             File.WriteAllText(preference, "original preference");
+            string trainer = "trainer/trainers-v1.txt";
+            string trainerPath = Resolve(root, trainer);
+            Directory.CreateDirectory(Path.GetDirectoryName(trainerPath)!);
+            File.WriteAllText(trainerPath, "original trainer");
             string stage = Path.Combine(root, "backup-stage-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(stage);
             string portrait = "portraits/0123456789abcdef0123456789abcdef.png";
@@ -311,20 +316,23 @@ internal static class LauncherBackupRestoreTransaction
             {
                 ["settings.ini"] = "new settings"u8.ToArray(),
                 ["chat-display-mode.txt"] = "new preference"u8.ToArray(),
-                [portrait] = new byte[] { 1, 2, 3 }
+                [portrait] = new byte[] { 1, 2, 3 },
+                [trainer] = "ct-v1\t4638\t4639"u8.ToArray()
             };
             bool failed = false;
-            try { Apply(root, stage, files, n => { if (n == 2) throw new IOException("fixture interruption"); }); }
+            try { Apply(root, stage, files, n => { if (n == 3) throw new IOException("fixture interruption"); }); }
             catch { failed = true; }
             if (!failed || File.ReadAllText(settings) != "original settings" ||
                 File.ReadAllText(preference) != "original preference" || File.Exists(Resolve(root, portrait)) ||
+                File.ReadAllText(trainerPath) != "original trainer" ||
                 !Recover(root, stage))
                 return false;
             string next = Path.Combine(root, "backup-stage-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(next);
             Apply(root, next, files);
             if (!Recover(root, next) || File.ReadAllText(settings) != "new settings" ||
-                File.ReadAllText(preference) != "new preference" || !File.Exists(Resolve(root, portrait)))
+                File.ReadAllText(preference) != "new preference" || !File.Exists(Resolve(root, portrait)) ||
+                !File.ReadAllBytes(trainerPath).SequenceEqual(files[trainer]))
                 return false;
             // A committed stale journal must not roll back later user changes.
             File.WriteAllText(settings, "subsequent edit");
@@ -336,7 +344,8 @@ internal static class LauncherBackupRestoreTransaction
             try { Apply(root, conflict, files); } catch { failed = true; }
             return failed && File.ReadAllText(settings) == "subsequent edit" &&
                 File.ReadAllBytes(Resolve(root, portrait)).SequenceEqual(new byte[] { 1, 2, 3 }) &&
-                !ValidTarget("../settings.ini") && !ValidTarget("macros/extension.exe");
+                !ValidTarget("../settings.ini") && !ValidTarget("macros/extension.exe") &&
+                !ValidTarget("trainer/other.txt") && !ValidTarget("trainer/script.exe");
         }
         catch { return false; }
         finally { try { Directory.Delete(root, true); } catch { } }

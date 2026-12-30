@@ -37,7 +37,7 @@ internal static class LauncherBackupArchive
 
     internal static bool ValidPayloadName(string name)
     {
-        if (name == "settings.ini" || name == "extension-inventory.ini" ||
+        if (name == "settings.ini" || name == "extension-inventory.ini" || name == "trainer/trainers-v1.txt" ||
             PreferenceNames.Contains(name) || Portrait.IsMatch(name))
             return true;
         return Extension.IsMatch(name) && !Device.IsMatch(name[(name.LastIndexOf('/') + 1)..]);
@@ -292,6 +292,7 @@ internal static class LauncherBackupArchive
                 ["settings.ini"] = "test profile; not a real password"u8.ToArray(),
                 ["portraits/0123456789abcdef0123456789abcdef.png"] = new byte[] { 0, 1, 2, 255 },
                 ["preferences/chat-display-mode.txt"] = "compact"u8.ToArray(),
+                ["trainer/trainers-v1.txt"] = "ct-v1\t4638\t4639"u8.ToArray(),
                 ["extensions/" + new string('a', 64) + "/data/user.ini"] = "a=b"u8.ToArray()
             };
             byte[] raw = Pack(fake, null), locked = Pack(fake, "test-only passphrase");
@@ -309,7 +310,7 @@ internal static class LauncherBackupArchive
             // Reject path traversal, executable payloads, reserved device names,
             // case-folded duplicates and Unix symlinks without ever writing files.
             foreach (string name in new[] { "../settings.ini", "C:/settings.ini", "settings.ini:stream",
-                "extensions/" + new string('a', 64) + "/data/script.exe",
+                "trainer/script.exe", "trainer/other.txt", "extensions/" + new string('a', 64) + "/data/script.exe",
                 "extensions/" + new string('a', 64) + "/data/CON.ini" })
             {
                 var invalid = new Dictionary<string, byte[]>(fake) { [name] = new byte[] { 1 } };
