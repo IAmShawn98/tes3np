@@ -45,6 +45,17 @@ class TrainerPackageTests(unittest.TestCase):
         for name in ("import-macro.ps1", "extension-catalog.ps1"):
             self.assertNotIn(f'"scripts/{name}"', generator)
             self.assertIn(f'name = "{name}"', cache)
+        # The standalone client cache must not depend on the retired macro UI.
+        resolver = cache.split("\nBundledWorkerPath(name)\n{", 1)[1].split("\n}", 1)[0]
+        self.assertNotIn("LegacyExtensionsRetired", resolver)
+        self.assertIn('if name = "import-macro.ps1" || name = "extension-catalog.ps1"\n        return ""', resolver)
+        standalone = (root / "scripts/test-custom-client-cache.ahk").read_text()
+        self.assertIn("#Warn VarUnset, StdOut", standalone)
+        self.assertIn("#Warn Unreachable, StdOut", standalone)
+        self.assertIn('FixtureAssert(BundledWorkerPath("import-macro.ps1") = ""', standalone)
+        self.assertIn('&& BundledWorkerPath("extension-catalog.ps1") = ""', standalone)
+        build = (root / "scripts/build-windows.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn(r"COMPLETE \| Custom client cache fixtures \| 32\r?$", build)
         self.assertNotIn("SetTimer(StartOfficialCatalogMonitoring", bootstrap)
         self.assertIn("RecoverOfficialExtensionUpdates()", bootstrap)
         macros = (root / "src/ui/macros.ahk").read_text(encoding="utf-8-sig")
@@ -56,6 +67,18 @@ class TrainerPackageTests(unittest.TestCase):
         for signature in ("StartOfficialCatalogWorker(mode, entry := 0, item := 0)",
                           "StartOfficialPackageImport(entry, target := 0)"):
             self.assertIn(signature + "\n{\n    if LegacyExtensionsRetired()", catalog)
+
+    def test_diagnostics_trainer_warning_contract(self):
+        root = Path(__file__).resolve().parents[1]
+        ui = (root / "src/ui/v016-refinements.ahk").read_text(encoding="utf-8-sig")
+        smoke = (root / "scripts/launcher-smoke-tests.ahk").read_text(encoding="utf-8-sig")
+        copy_contract = "including your saved characters, personal settings, Trainer data, and game logs"
+        for source in (ui, smoke):
+            self.assertIn(copy_contract, source)
+            self.assertNotIn("personal settings, extension data, and game logs", source)
+            self.assertIn("Your backup contains sensitive personal and character information.", source)
+        self.assertIn('throw Error("Diagnostics backup warning text changed.")', smoke)
+        self.assertIn('throw Error("Diagnostics labels or reading order changed.")', smoke)
 
     def test_native_and_legacy_package_profiles(self):
         item = zipfile.ZipInfo("runtime/AutoHotkey64.exe")

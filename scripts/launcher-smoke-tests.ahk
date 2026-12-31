@@ -2942,9 +2942,10 @@ CheckV016DiagnosticsSpacing()
                         || rows[8].Text != "Copy All Diagnostic Logs" || rows[9].Text != "Copy Launcher Logs"
                         || rows[10].Text != "Copy Expansion Pack Logs" || rows[11].Text != "Copy Rendering Logs"
                         || rows[12].Text != "Go Back"
-                        || rows[2].Text != ("The launcher stores most of its important data, including your saved characters, personal settings, extension data, and game logs, within %AppData%\TES3NP. Before modifying or deleting these files, use 'Export Launcher Data' to create a backup and store it somewhere safe."
-                            . Chr(10) Chr(10) "Your backup contains sensitive personal and character information. Do not share it or upload it anywhere that could compromise your data.")
                         throw Error("Diagnostics labels or reading order changed.")
+                    if rows[2].Text != ("The launcher stores most of its important data, including your saved characters, personal settings, Trainer data, and game logs, within %AppData%\TES3NP. Before modifying or deleting these files, use 'Export Launcher Data' to create a backup and store it somewhere safe."
+                        . Chr(10) Chr(10) "Your backup contains sensitive personal and character information. Do not share it or upload it anywhere that could compromise your data.")
+                        throw Error("Diagnostics backup warning text changed.")
                     previousBottom := 0
                     for group in [[rows[1]], [rows[2]], [rows[3]], [rows[4]], [rows[5], rows[6]],
                         [rows[7]], [rows[8]], [rows[9]], [rows[10], rows[11]], [rows[12]], [rows[13]]]

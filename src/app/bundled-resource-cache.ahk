@@ -308,7 +308,9 @@ InitializeBundledResourceCache(manifest, version, extract, probe := false)
 BundledWorkerPath(name)
 {
     global BundledResourceRoot, BundledResourceManifest
-    if LegacyExtensionsRetired() && (name = "import-macro.ps1" || name = "extension-catalog.ps1")
+    ; Retired worker names are permanently denied, even in standalone
+    ; resource/cache fixtures that do not load the legacy UI module.
+    if name = "import-macro.ps1" || name = "extension-catalog.ps1"
         return ""
     relative := "scripts\" name
     if !A_IsCompiled

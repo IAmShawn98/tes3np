@@ -1,5 +1,9 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Off
+; Preserve the default warning types, but report to the guarded build rather
+; than blocking on a desktop warning dialog. The build rejects warnings.
+#Warn VarUnset, StdOut
+#Warn Unreachable, StdOut
 ; Native, inert files only. No game process, real AppData or network.
 #Include ..\src\data\file-identity.ahk
 #Include ..\src\app\client-detection.ahk
@@ -41,6 +45,8 @@ LogLauncherEvent(message)
 root := "", owned := false, operation := 0, result := 1
 try
 {
+    FixtureAssert(BundledWorkerPath("import-macro.ps1") = ""
+        && BundledWorkerPath("extension-catalog.ps1") = "", "Retired workers denied in standalone cache fixture")
     root := GetFullPath(A_Temp "\tes3np-client-fixture-" NewLauncherFileId())
     ResourceEnsureDirectory(root, true)
     owned := true
