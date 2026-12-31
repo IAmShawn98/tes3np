@@ -57,6 +57,39 @@ CheckNativeTrainerDraft()
     if !IsObject(view) || view.Lists.Length != 2 || spec.Names[1] != "Run Once At Start"
         || spec.ShortcutDescription != "F8 toggles repeating actions."
         throw Error("Native Action List did not reuse the approved model.")
+    CheckNativeTrainerListOwner()
+}
+
+; Pure owner-routing fixture: no GUI, file publication, or live extension.
+CheckNativeTrainerListOwner()
+{
+    calls := [], editor := {Closed: false, Busy: false, Child: 0,
+        ApplyAction: (owned) => calls.Push({Kind: "apply", Editor: owned}),
+        CloseAction: (owned) => calls.Push({Kind: "cancel", Editor: owned})}
+    if !NativeListV2InvokeOwner(editor, "apply") || calls.Length != 1
+        || calls[1].Kind != "apply" || calls[1].Editor != editor
+        throw Error("Native Action List did not route apply to its own owner.")
+    editor.Busy := true
+    if NativeListV2InvokeOwner(editor, "apply") || calls.Length != 1
+        throw Error("Busy Action List allowed apply.")
+    editor.Busy := false, editor.Child := {}
+    if NativeListV2InvokeOwner(editor, "apply") || calls.Length != 1
+        throw Error("Nested property dialog allowed parent apply.")
+    editor.Child := 0
+    if NativeListV2InvokeOwner(editor, "external") || !NativeListV2InvokeOwner(editor, "cancel")
+        || calls.Length != 2 || calls[2].Kind != "cancel" || calls[2].Editor != editor
+        throw Error("Native Action List did not route cancel to its own owner.")
+    editor.ApplyAction := 0, editor.CloseAction := 0
+    if NativeListV2InvokeOwner(editor, "apply") || NativeListV2InvokeOwner(editor, "cancel")
+        || calls.Length != 2
+        throw Error("Passive list acquired an implicit owner.")
+    editor.Closed := true, editor.ApplyAction := (owned) => calls.Push(owned)
+    if NativeListV2InvokeOwner(editor, "apply") || calls.Length != 2
+        throw Error("Closed Action List accepted a callback.")
+    context := {ListEditor: editor}
+    CTCloseTrainerActionList(context, {})
+    if context.ListEditor != editor
+        throw Error("Stale list callback disconnected the current editor.")
 }
 
 CheckNativeTrainerLogs()

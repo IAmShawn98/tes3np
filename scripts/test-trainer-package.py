@@ -89,6 +89,37 @@ class TrainerPackageTests(unittest.TestCase):
         self.assertIn("--require-console-client --legacy-update-compatibility", publisher)
         self.assertNotIn(package.LEGACY_RUNTIME, package.REQUIRED_FILES)
 
+    def test_native_list_modules_and_owner_boundary(self):
+        root = Path(__file__).resolve().parents[1]
+        read = lambda path: (root / path).read_text(encoding="utf-8-sig")
+        launcher = read("tes3np.ahk")
+        worker = read("tes3np-trainer-worker.ahk")
+        codec = read("src/data/list-view-model.ahk")
+        ui = read("src/ui/ordered-list.ahk")
+        legacy = read("src/ui/macros.ahk")
+        trainer = read("src/trainer/action-list.ahk")
+        for path in ("src/data/list-view-model.ahk", "src/ui/ordered-list.ahk"):
+            directive = "#Include " + path.replace("/", "\\")
+            self.assertEqual(launcher.count(directive), 1)
+            self.assertNotIn(directive, worker)
+        self.assertIn("ListV2ParseView(text, expectedAck, expectedLists", codec)
+        self.assertNotIn("ListV2ParseView(text, expectedAck, expectedLists", legacy)
+        self.assertIn("NativeListV2Content(popup, parent, spec, view, width,", ui)
+        self.assertNotIn("NativeListV2Content(popup, parent, spec, view, width,", legacy)
+        for token in ("FileRead(", "FileAppend(", "IniRead(", "IniWrite(", "Run(", "Gui("):
+            self.assertNotIn(token, codec)
+        for token in ("SendNativeMacroPanelCommand(", "NativeMacroPanel,",
+                      "ReadNativeListV2View(", "OpenNativeListV2Editor("):
+            self.assertNotIn(token, ui)
+        self.assertIn("ReadNativeListV2View(link, spec)", legacy)
+        self.assertIn('NativeListV2InvokeOwner(editor, "apply")', ui)
+        self.assertIn("NativeListV2DispatchAction(editor, action, *)", ui)
+        self.assertIn("editor.Version = 2 ? NativeListV2DispatchAction : NativeMacroListAction", legacy)
+        self.assertIn("CTApplyTrainerActionList.Bind(context), CTCloseTrainerActionList.Bind(context)", trainer)
+        self.assertNotIn("CloseNativeMacroListEditor(", trainer)
+        self.assertIn("global NativeMacroPanel\n    if LegacyExtensionsRetired()\n        return", legacy)
+        self.assertIn("CheckNativeTrainerListOwner()", read("scripts/trainer-dialog-fixtures.ahk"))
+
     def test_invalid_executable(self):
         for data in (b"", b"MZ" + bytes(100), bytes(100)):
             with self.subTest(data=data), self.assertRaises(ValueError):

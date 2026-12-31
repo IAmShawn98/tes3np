@@ -25,6 +25,8 @@
 #Include src\ui\happy-hour.ahk
 #Include src\ui\characters.ahk
 #Include src\data\list-value-model.ahk
+#Include src\data\list-view-model.ahk
+#Include src\ui\ordered-list.ahk
 #Include src\ui\macros.ahk
 #Include src\trainer\bindings.ahk
 #Include src\trainer\binding-config.ahk

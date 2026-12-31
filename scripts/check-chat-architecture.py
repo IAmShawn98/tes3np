@@ -2372,7 +2372,11 @@ expect(
     and 'ShowLauncherWindow(true)\n    probeBook.Hide()' in launcher_smoke_tests
     and 'if !ButtonFaces.Has(probeHandle)' in launcher_smoke_tests,
 )
-macro_menu_ui = (ROOT / "src" / "ui" / "macros.ahk").read_text(encoding="utf-8-sig")
+legacy_macro_ui = (ROOT / "src" / "ui" / "macros.ahk").read_text(encoding="utf-8-sig")
+ordered_list_ui = (ROOT / "src" / "ui" / "ordered-list.ahk").read_text(encoding="utf-8-sig")
+list_view_model = (ROOT / "src" / "data" / "list-view-model.ahk").read_text(encoding="utf-8-sig")
+# Historical UI contracts now span the same actual launcher include modules.
+macro_menu_ui = "\n".join((legacy_macro_ui, list_view_model, ordered_list_ui))
 expect(
     "Native panel layout replacement retains the presented backdrop until the next panel is ready",
     'previous := NativeMacroPanel.Gui' in macro_menu_ui
@@ -3319,6 +3323,7 @@ native_font_paths = [
     "src/ui/front-page.ahk",
     "src/ui/login-progress.ahk",
     "src/ui/macros.ahk",
+    "src/ui/ordered-list.ahk",
     "src/ui/patcher.ahk",
     "src/ui/update-dialogs.ahk",
     "src/ui/update-notes.ahk",
@@ -3581,7 +3586,7 @@ expect(
     and 'NativeListV2PaintProbe(editor, editor.Rows' in launcher_smoke_tests
     and 'CheckNativeListV2Paint(editor)' in launcher_smoke_tests,
 )
-v2_open = section_between(macro_menu_ui, "\nOpenNativeListV2Editor(panel)\n{", "\nCloseNativeListV2Editor(editor)")
+v2_open = section_between(legacy_macro_ui, "\nOpenNativeListV2Editor(panel)\n{", "\nLegacyExtensionsRetired()")
 expect(
     "List instance popup completes geometry and row population before reveal",
     in_order(v2_open, 'ScaleOwnedMenuContent(popup, scale)', 'NativeListV2SetItemHeights(editor)',

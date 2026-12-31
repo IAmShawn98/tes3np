@@ -54,14 +54,14 @@ CTOpenTrainerActionList(context, *)
             popup := CTParchmentPrompt(context.Gui, spec.Title, spec.Content.NarrowWidth, 680)
             width := spec.Content.NarrowWidth
         }
-        editor := NativeListV2Content(popup, context, spec, view, width - 56)
+        editor := NativeListV2Content(popup, context, spec, view, width - 56,
+            CTApplyTrainerActionList.Bind(context), CTCloseTrainerActionList.Bind(context))
         context.ListEditor := editor
-        editor.LocalApply := CTApplyTrainerActionList.Bind(context)
         if !AttachNativeMacroListDrag(editor) || !NativeListV2AttachControls(editor)
             throw Error("Could not initialize native Action List controls.")
         CTParchmentResize(popup, editor.Height)
-        popup.OnEvent("Escape", CloseNativeMacroListEditor.Bind(context))
-        popup.OnEvent("Close", CloseNativeMacroListEditor.Bind(context))
+        popup.OnEvent("Escape", CTCloseTrainerActionList.Bind(context, editor))
+        popup.OnEvent("Close", CTCloseTrainerActionList.Bind(context, editor))
         editor.ParentWasEnabled := !!DllCall("IsWindowEnabled", "Ptr", context.Gui.Hwnd)
         DllCall("EnableWindow", "Ptr", context.Gui.Hwnd, "Int", 0)
         scale := Min(GetOwnedMenuScale(), GetOwnedMenuFitScale(popup.NativePromptBackdrop, width, editor.Height))
@@ -73,11 +73,22 @@ CTOpenTrainerActionList(context, *)
     catch as err
     {
         if IsObject(context.ListEditor)
-            CloseNativeMacroListEditor(context)
+            CTCloseTrainerActionList(context)
         else if IsObject(popup)
             try CloseGoldNativePrompt(popup)
         CTDialogError(context, err.Message)
     }
+}
+
+; Native close never visits the retired extension panel or pending command
+; state. Only the current editor can detach itself from the Trainer draft.
+CTCloseTrainerActionList(context, editor := 0, *)
+{
+    if !IsObject(context.ListEditor) || (IsObject(editor) && editor != context.ListEditor)
+        return
+    closing := context.ListEditor
+    context.ListEditor := 0
+    CloseNativeListV2Editor(closing)
 }
 
 CTApplyTrainerActionList(context, editor)
@@ -91,7 +102,7 @@ CTApplyTrainerActionList(context, editor)
             throw Error("The Action List is no longer current.")
         CTDraftApplyLists(context.Draft, editor.Lists, editor.BoundEdit.Value)
         context.Edits["interval"].Value := context.Draft.Timings["FishingSeconds"]
-        CloseNativeMacroListEditor(context)
+        CTCloseTrainerActionList(context, editor)
     }
     catch as err
         SetNativeGoldCaption(editor.Feedback, err.Message)

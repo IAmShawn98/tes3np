@@ -467,7 +467,9 @@ def check(allow_missing_payload: bool = False) -> None:
         if not passing:
             errors.append(f"Favorite selection regression: {label}")
 
-    macro = (ROOT / "src/ui/macros.ahk").read_text(encoding="utf-8-sig")
+    macro = "\n".join((ROOT / path).read_text(encoding="utf-8-sig") for path in (
+        "src/ui/macros.ahk", "src/data/list-view-model.ahk", "src/ui/ordered-list.ahk",
+    ))
     cleanup_checks = {
         "temporary build cleanup is nonfatal and isolated":
             "Step 'Cleaning temporary build directory (best effort)'" in build_source

@@ -103,7 +103,7 @@ CTDialogClose(context, *)
         return
     context.Closed := true
     if context.HasOwnProp("ListEditor") && IsObject(context.ListEditor)
-        CloseNativeMacroListEditor(context)
+        CTCloseTrainerActionList(context)
     if context.ParentWasEnabled && DllCall("IsWindow", "Ptr", context.Owner.Hwnd)
         DllCall("EnableWindow", "Ptr", context.Owner.Hwnd, "Int", 1)
     CloseGoldNativePrompt(context.Gui)
