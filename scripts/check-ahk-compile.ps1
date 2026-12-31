@@ -250,6 +250,37 @@ if ($bookProcess.ExitCode -ne 0) {
     throw "Cached Character Book close smoke test failed with code $($bookProcess.ExitCode)."
 }
 Write-Host 'PASS: cached Character Book closes without a global control redraw.'
+Write-Host 'Testing native Character Trainer desktop controls with a disposable profile.'
+$trainerGuiOut = Join-Path $work 'trainer-gui-stdout.txt'
+$trainerGuiErr = Join-Path $work 'trainer-gui-stderr.txt'
+$trainerGuiReceipt = Join-Path $work 'trainer-gui-receipt.txt'
+if (Test-Path -LiteralPath $trainerGuiReceipt) { throw 'Trainer GUI source receipt must start absent.' }
+$trainerGuiArgs = '/ErrorStdOut "' + $launcher + '" --check-trainer-gui "' + $trainerGuiReceipt + '"'
+$trainerGuiProcess = Start-Process -FilePath $base -WorkingDirectory $projectRoot -ArgumentList $trainerGuiArgs -PassThru -RedirectStandardOutput $trainerGuiOut -RedirectStandardError $trainerGuiErr
+if (!$trainerGuiProcess.WaitForExit(45000)) {
+    try { Stop-Process -Id $trainerGuiProcess.Id -Force -ErrorAction SilentlyContinue } catch {}
+    throw 'Native Trainer GUI source smoke test timed out.'
+}
+$trainerGuiOutput = @()
+if (Test-Path $trainerGuiOut) { $trainerGuiOutput += @(Get-Content $trainerGuiOut) }
+if (Test-Path $trainerGuiErr) { $trainerGuiOutput += @(Get-Content $trainerGuiErr) }
+$trainerGuiOutput | ForEach-Object { Write-Host $_ }
+if ($trainerGuiProcess.ExitCode -ne 0 -or $trainerGuiOutput -match '(?i)Warning:|appears to never be assigned|This line will never execute' -or !(Test-Path -LiteralPath $trainerGuiReceipt -PathType Leaf)) {
+    throw "Native Trainer GUI source smoke test failed with code $($trainerGuiProcess.ExitCode) or missing receipt."
+}
+$trainerGuiLines = @(Get-Content -LiteralPath $trainerGuiReceipt -Encoding UTF8)
+if ($trainerGuiLines.Count -eq 0 -or $trainerGuiLines[-1] -cne 'COMPLETE | Native Trainer GUI smoke test | 5' -or
+    @($trainerGuiLines | Where-Object { $_ -match '^(FAIL:|TEST \| .+ \| FAIL \|)' }).Count -ne 0) {
+    throw 'Native Trainer GUI source smoke test lacked positive completion.'
+}
+foreach ($case in @('Themed input isolation', 'Trainer book inline controls', 'Trainer editor and nested dialogs',
+    'Trainer settings and logs', 'Trainer overlay presentation')) {
+    if (@($trainerGuiLines | Where-Object { $_ -ceq "TEST | $case | START" }).Count -ne 1 -or
+        @($trainerGuiLines | Where-Object { $_ -cmatch ('^TEST \| ' + [regex]::Escape($case) + ' \| PASS \| [0-9]+ ms$') }).Count -ne 1) {
+        throw "Native Trainer GUI source smoke test missing a complete case: $case"
+    }
+}
+Write-Host 'PASS: native Trainer book, dialogs, settings and overlay smoke receipt.'
 Write-Host 'Testing menu scale and owner-relative placement after moving parent on Windows.'
 $menuOut = Join-Path $work 'menu-scale-stdout.txt'
 $menuErr = Join-Path $work 'menu-scale-stderr.txt'

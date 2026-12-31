@@ -13,7 +13,7 @@ $buildStarted = [DateTime]::UtcNow.ToString('o')
 $buildCompleted = $false
 $resourceFixtureSet = $false
 $menuReceipt = $null
-$extensionReviewReceipt = $null
+$trainerGuiReceipt = $null
 
 function Step([string]$Message) { Write-Host "BUILD CHECKPOINT | $Message" }
 
@@ -81,10 +81,10 @@ function Save-RegressionReport {
         $status = if ($buildCompleted) { 'PASS' } else { 'FAILED OR INCOMPLETE' }
         $lines = @("Build started UTC: $buildStarted", "Distribution build: $status")
         $lines += @($script:RegressionResults.ToArray())
-        foreach ($receipt in @($extensionReviewReceipt, $menuReceipt)) {
+        foreach ($receipt in @($trainerGuiReceipt, $menuReceipt)) {
             if ($receipt -and (Test-Path -LiteralPath $receipt -PathType Leaf)) {
                 $lines += @(Get-Content -LiteralPath $receipt -Encoding UTF8 |
-                    Where-Object { $_ -match '^(PHASE \| [A-Za-z0-9 /-]+|TEST \| [A-Za-z0-9 /-]+ \| (START|(?:PASS|FAIL) \| [0-9]+ ms)|COMPLETE \| Compiled (?:menu|extension review) smoke test)$' })
+                    Where-Object { $_ -match '^(PHASE \| [A-Za-z0-9 /-]+|TEST \| [A-Za-z0-9 /-]+ \| (START|(?:PASS|FAIL) \| [0-9]+ ms)|COMPLETE \| Compiled menu smoke test|COMPLETE \| Native Trainer GUI smoke test \| 5)$' })
             }
         }
         Set-Content -LiteralPath (Join-Path $reportFolder 'regression-summary.txt') -Value $lines -Encoding UTF8
@@ -913,35 +913,44 @@ Bethesda Morrowind game data is not bundled and must be supplied by users.
     # compilation and logic validation. Preserve their actual visible windows,
     # z-order, foreground and pixel assertions rather than hiding the desktop.
     Step 'Desktop regression phase: temporary test windows may appear; avoid interacting with them.'
-    # Keep both suites mandatory and independently bounded. Extension input
-    # fixtures have their own watchdogs and must not inherit elapsed menu time.
-    $extensionReviewReceipt = Join-Path $buildRoot 'extension-review-smoke-failure.txt'
-    if (Test-Path -LiteralPath $extensionReviewReceipt) {
-        throw 'Compiled extension review smoke receipt must start absent.'
+    # Keep both suites mandatory and independently bounded. The native Trainer
+    # replaces the obsolete extension-upload review; the shared menu, modal
+    # and recovery probes remain separate and mandatory.
+    $trainerGuiReceipt = Join-Path $buildRoot 'trainer-gui-smoke-failure.txt'
+    if (Test-Path -LiteralPath $trainerGuiReceipt) {
+        throw 'Compiled Trainer GUI smoke receipt must start absent.'
     }
-    $extensionReviewArguments = '--check-extension-review-input "' + $extensionReviewReceipt + '"'
-    $extensionReviewCode = Invoke-BuildProcess $executable $extensionReviewArguments 'Compiled extension review smoke test' 30000 `
-        -WorkingDirectory $package -ShowOutput
-    if ($extensionReviewCode -ne 0) {
-        if (Test-Path -LiteralPath $extensionReviewReceipt -PathType Leaf) {
-            Write-Host (Get-Content -LiteralPath $extensionReviewReceipt -Raw -Encoding UTF8)
+    $trainerGuiArguments = '--check-trainer-gui "' + $trainerGuiReceipt + '"'
+    $trainerGuiCode = Invoke-BuildProcess $executable $trainerGuiArguments 'Compiled Trainer GUI smoke test' 45000 `
+        -WorkingDirectory $package -ShowOutput -RejectWarnings
+    if ($trainerGuiCode -ne 0) {
+        if (Test-Path -LiteralPath $trainerGuiReceipt -PathType Leaf) {
+            Write-Host (Get-Content -LiteralPath $trainerGuiReceipt -Raw -Encoding UTF8)
         }
-        throw "Compiled extension review smoke test failed with code $extensionReviewCode."
+        throw "Compiled Trainer GUI smoke test failed with code $trainerGuiCode."
     }
-    if (!(Test-Path -LiteralPath $extensionReviewReceipt -PathType Leaf)) {
-        throw 'Compiled extension review smoke test did not produce a completion receipt.'
+    if (!(Test-Path -LiteralPath $trainerGuiReceipt -PathType Leaf)) {
+        throw 'Compiled Trainer GUI smoke test did not produce a completion receipt.'
     }
-    $extensionReviewLines = @(Get-Content -LiteralPath $extensionReviewReceipt -Encoding UTF8)
-    if ($extensionReviewLines.Count -eq 0 -or $extensionReviewLines[-1] -cne 'COMPLETE | Compiled extension review smoke test' -or
-        @($extensionReviewLines | Where-Object { $_ -match '^(FAIL:|TEST \| .+ \| FAIL \|)' }).Count -ne 0) {
-        throw 'Compiled extension review smoke test exited without successful completion of all checks.'
+    $trainerGuiLines = @(Get-Content -LiteralPath $trainerGuiReceipt -Encoding UTF8)
+    $trainerGuiCases = @('Themed input isolation', 'Trainer book inline controls', 'Trainer editor and nested dialogs',
+        'Trainer settings and logs', 'Trainer overlay presentation')
+    if ($trainerGuiLines.Count -eq 0 -or $trainerGuiLines[-1] -cne 'COMPLETE | Native Trainer GUI smoke test | 5' -or
+        @($trainerGuiLines | Where-Object { $_ -match '^(FAIL:|TEST \| .+ \| FAIL \|)' }).Count -ne 0) {
+        throw 'Compiled Trainer GUI smoke test exited without successful completion of all checks.'
     }
-    Step 'Compiled extension review smoke completion receipt verified.'
+    foreach ($case in $trainerGuiCases) {
+        if (@($trainerGuiLines | Where-Object { $_ -ceq "TEST | $case | START" }).Count -ne 1 -or
+            @($trainerGuiLines | Where-Object { $_ -cmatch ('^TEST \| ' + [regex]::Escape($case) + ' \| PASS \| [0-9]+ ms$') }).Count -ne 1) {
+            throw "Compiled Trainer GUI smoke test missing a complete case: $case"
+        }
+    }
+    Step 'Compiled Trainer GUI smoke completion receipt verified.'
     $menuReceipt = Join-Path $buildRoot 'menu-smoke-failure.txt'
     if (Test-Path -LiteralPath $menuReceipt) {
         throw 'Compiled menu smoke receipt must start absent.'
     }
-    $menuArguments = '--check-owned-menu-scaling "' + $menuReceipt + '" --extension-review-tested-separately'
+    $menuArguments = '--check-owned-menu-scaling "' + $menuReceipt + '"'
     $menuCode = Invoke-BuildProcess $executable $menuArguments 'Compiled menu smoke test' 30000 `
         -WorkingDirectory $package -ShowOutput
     if ($menuCode -ne 0) {

@@ -1,0 +1,427 @@
+; Desktop-only native Trainer regression. All files belong to the disposable
+; launcher check profile. A typed fake worker exercises the book/controller
+; without opening any game, starting a process, registering a game hotkey or
+; importing an extension. Actual themed HWND messages drive visible controls.
+
+CTGuiFixtureWait(predicate, message)
+{
+    began := A_TickCount
+    while !predicate.Call()
+    {
+        if A_TickCount - began >= 3000
+            throw Error(message)
+        Sleep(15)
+    }
+}
+
+CTGuiFixtureAssert(condition, message)
+{
+    if !condition
+        throw Error(message)
+}
+
+CTGuiFixtureButton(panel, caption)
+{
+    global ButtonFaces
+    found := 0
+    for _, face in ButtonFaces
+        if face.Gui = panel && !face.HasOwnProp("IsLabel") && face.Control.Text = caption
+        {
+            if IsObject(found)
+                throw Error("Ambiguous Trainer fixture button.")
+            found := face.Control
+        }
+    if !IsObject(found)
+        throw Error("Missing Trainer fixture button: " caption)
+    return found
+}
+
+CTGuiFixtureActivate(control, predicate, mouse := false)
+{
+    global PressedButton, ButtonFaces
+    handle := control.Hwnd
+    CTGuiFixtureAssert(ButtonFaces.Has(handle) && control.Enabled && control.Visible
+        && DllCall("IsWindowVisible", "Ptr", handle)
+        && DllCall("IsWindowEnabled", "Ptr", ButtonFaces[handle].Window),
+        "Native Trainer control was not ready for input.")
+    if mouse
+    {
+        CTGuiFixtureAssert(!PressedButton && !DllCall("GetCapture", "Ptr"), "Trainer input inherited capture.")
+        point := 5 | (5 << 16)
+        CTGuiFixtureAssert(DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0201, "Ptr", 1, "Ptr", point, "Int"),
+            "Trainer button press could not be posted.")
+        CTGuiFixtureWait(() => PressedButton = handle && DllCall("GetCapture", "Ptr") = handle,
+            "Trainer button did not acquire capture.")
+        CTGuiFixtureAssert(DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0202, "Ptr", 0, "Ptr", point, "Int"),
+            "Trainer button release could not be posted.")
+    }
+    else
+        CTGuiFixtureAssert(DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int"),
+            "Trainer button key could not be posted.")
+    CTGuiFixtureWait(predicate, "Native Trainer control did not complete its action.")
+    CTGuiFixtureAssert(!PressedButton && !DllCall("GetCapture", "Ptr"), "Trainer action retained capture.")
+}
+
+; Only the exact same-process, owner-bound standard Windows dialog can be
+; answered. Never send desktop-wide keys or acknowledge an unrelated prompt.
+CTGuiFixtureReply(owner, title, button, state)
+{
+    if state.Seen
+        return
+    for handle in WinGetList(title " ahk_class #32770 ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
+    {
+        if WinGetTitle("ahk_id " handle) != title || DllCall("GetWindow", "Ptr", handle, "UInt", 4, "Ptr") != owner
+            continue
+        child := DllCall("GetDlgItem", "Ptr", handle, "Int", button, "Ptr")
+        if !child || !DllCall("IsWindowVisible", "Ptr", handle)
+            continue
+        if DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0111, "Ptr", button, "Ptr", child, "Int")
+            state.Seen := true
+        return
+    }
+}
+
+CTGuiFixturePromptAction(owner, control, title, button, predicate)
+{
+    state := {Seen: false}
+    reply := CTGuiFixtureReply.Bind(owner.Hwnd, title, button, state)
+    SetTimer(reply, 25)
+    try
+    {
+        CTGuiFixtureActivate(control, () => state.Seen && predicate.Call())
+        CTGuiFixtureAssert(state.Seen, "Expected native Windows confirmation was not presented.")
+    }
+    finally SetTimer(reply, 0)
+}
+
+CTGuiFixturePrompt(panel, owner, parchment)
+{
+    dim := panel.NativePromptBackdrop
+    CTGuiFixtureAssert(DllCall("IsWindowVisible", "Ptr", panel.Hwnd)
+        && DllCall("IsWindowVisible", "Ptr", dim.Hwnd)
+        && DllCall("GetWindow", "Ptr", panel.Hwnd, "UInt", 4, "Ptr") = dim.Hwnd
+        && DllCall("GetWindow", "Ptr", dim.Hwnd, "UInt", 4, "Ptr") = owner.Hwnd
+        && !DllCall("IsWindowEnabled", "Ptr", owner.Hwnd),
+        "Trainer modal lost its visible backdrop or immediate owner lock.")
+    CTGuiFixtureAssert(panel.HasOwnProp("TrainerParchment") = parchment, "Trainer modal used the wrong visual surface.")
+    if parchment
+        CTGuiFixtureAssert(DllCall("IsWindowVisible", "Ptr", panel.TrainerParchment.Hwnd),
+            "Trainer parchment control was not displayed.")
+    WinGetClientPos(, , &width, &height, "ahk_id " panel.Hwnd)
+    for control in panel
+    {
+        if !control.Visible
+            continue
+        control.GetPos(&x, &y, &w, &h)
+        CTGuiFixtureAssert(x >= 0 && y >= 0 && x + w <= width + 2 && y + h <= height + 2,
+            "A visible Trainer modal control exceeded its client bounds.")
+    }
+    return [panel.Hwnd, dim.Hwnd]
+}
+
+CTGuiFixtureAssertGone(handles)
+{
+    for handle in handles
+        CTGuiFixtureAssert(!DllCall("IsWindow", "Ptr", handle), "A closed Trainer modal retained its panel or backdrop.")
+}
+
+CTGuiFixtureWorkerStart(state, record, toggle, restart)
+{
+    CTGuiFixtureAssert(state.Idle && record.Id = 6 && toggle = "F8" && restart = "F9",
+        "Book dispatched a wrong Trainer record or hotkey pair.")
+    state.Idle := false, state.ActiveId := record.Id, state.Starts += 1
+}
+
+CTGuiFixtureWorkerStop(state, id)
+{
+    CTGuiFixtureAssert(!state.Idle && id = state.ActiveId, "Book dispatched a stale Trainer stop.")
+    state.Idle := true, state.ActiveId := 0, state.Stops += 1
+}
+
+CTGuiFixtureBook(controller, state)
+{
+    panel := controller.Panel
+    CTGuiFixtureAssert(panel.PageLabel.Text = "Page 1 / 2" && panel.Next.Enabled && !panel.Previous.Enabled
+        && panel.Rows.Length = 5 && !panel.Empty.Visible, "Trainer five-row pagination changed.")
+    for control in controller.Page
+        CTGuiFixtureAssert(control.Type != "ListView" && control.Type != "ListBox", "Trainer book acquired a scrolling list.")
+    for row in panel.Rows
+        CTGuiFixtureAssert(row.Name.Visible && !row.Run.Visible && !row.Edit.Visible && !row.Delete.Visible,
+            "Unselected Trainer showed inline actions.")
+    CTGuiFixtureActivate(panel.Rows[2].Name, () => controller.Selected = 2, true)
+    CTGuiFixtureAssert(panel.Rows[2].Run.Visible && panel.Rows[2].Edit.Visible && panel.Rows[2].Delete.Visible
+        && !panel.Rows[1].Run.Visible && !panel.Rows[3].Run.Visible, "Selection did not expose only its inline actions.")
+    panel.Rows[2].Name.GetPos(&x, , &w)
+    panel.Rows[2].Run.GetPos(&runX)
+    CTGuiFixtureAssert(x + w <= runX, "Trainer name overlapped its inline buttons.")
+    CTGuiFixtureActivate(panel.Next, () => controller.PageNumber = 2)
+    CTGuiFixtureAssert(controller.Selected = 0 && panel.PageLabel.Text = "Page 2 / 2"
+        && panel.Rows[1].Name.Visible && !panel.Rows[2].Name.Visible && !panel.Next.Enabled && panel.Previous.Enabled,
+        "Trainer second page retained a stale row or selection.")
+    CTGuiFixtureActivate(panel.Rows[1].Name, () => controller.Selected = 6)
+    CTGuiFixtureActivate(panel.Rows[1].Run, () => state.Starts = 1 && !panel.Create.Enabled)
+    CTGuiFixtureAssert(panel.Rows[1].Run.Text = "Stop" && panel.Rows[1].Run.Enabled && !panel.Rows[1].Edit.Enabled
+        && !panel.Rows[1].Delete.Enabled && !panel.Settings.Enabled && !panel.Previous.Enabled
+        && !panel.Rows[1].Name.Enabled, "Active Trainer did not lock unsafe book actions.")
+    CTGuiFixtureActivate(panel.Rows[1].Run, () => state.Stops = 1 && panel.Create.Enabled, true)
+    CTGuiFixtureAssert(panel.Rows[1].Run.Text = "Run" && panel.Rows[1].Edit.Enabled && panel.Settings.Enabled,
+        "Trainer Stop did not restore idle controls.")
+}
+
+CTGuiFixtureEditor(controller)
+{
+    global AppDataDirectory
+    panel := controller.Panel, before := CTStorageLoad(), hash := SHA256File(CTStoragePath(AppDataDirectory))
+    CTGuiFixtureActivate(panel.Create, () => IsObject(controller.Modal) && !controller.Busy)
+    context := controller.Modal
+    contextHandles := CTGuiFixturePrompt(context.Gui, controller.Page, true)
+    CTGuiFixtureAssert(context.Draft.Creating && context.Edits["name"].Value = ""
+        && context.Grid.Slots.Length = 10, "Create Trainer did not open a blank ten-slot draft.")
+    CTGuiFixtureActivate(context.Grid.Slots[2], () => InStr(context.Grid.Slots[2].Text, "#1"))
+    CTGuiFixtureActivate(context.Grid.Slots[1], () => InStr(context.Grid.Slots[1].Text, "#2"), true)
+    CTGuiFixtureActivate(context.Grid.Next, () => context.Draft.Direction = 1)
+    CTGuiFixtureAssert(!context.Grid.Left.Enabled && !context.Grid.Right.Enabled,
+        "Quick Key assignment allowed normal browsing.")
+    CTGuiFixtureActivate(context.Grid.Previous, () => !context.Draft.Direction)
+    CTGuiFixtureActivate(CTGuiFixtureButton(context.Gui, "Cancel"), () => context.Closed)
+    CTGuiFixtureAssertGone(contextHandles)
+    CTGuiFixtureAssert(DllCall("IsWindowEnabled", "Ptr", controller.Page.Hwnd)
+        && CTStorageSame(before, CTStorageLoad()) && SHA256File(CTStoragePath(AppDataDirectory)) = hash,
+        "Cancel Create Trainer changed the library or left its owner locked.")
+
+    CTGuiFixtureActivate(panel.Rows[1].Edit, () => IsObject(controller.Modal) && !controller.Modal.Closed && !controller.Busy)
+    context := controller.Modal
+    contextHandles := CTGuiFixturePrompt(context.Gui, controller.Page, true)
+    CTGuiFixtureAssert(!context.Draft.Creating && context.Draft.Id = 6 && context.Edits["name"].Value = before.Profiles[6].Name,
+        "Edit opened the wrong saved Trainer.")
+    context.Edits["name"].Value := "Edited native fixture"
+    launchList := CTGuiFixtureButton(context.Gui, "Action List")
+    CTGuiFixtureActivate(launchList, () => IsObject(context.ListEditor))
+    editor := context.ListEditor
+    editorHandles := CTGuiFixturePrompt(editor.Gui, context.Gui, true)
+    CTGuiFixtureAssert(editor.Lists.Length = 2 && editor.Spec.Names[1] = "Run Once At Start"
+        && editor.Spec.Names[2] = "Repeat Until Stopped" && editor.BoundEdit.Value = before.Profiles[6].Interval,
+        "Trainer Action List lost its two lists or interval.")
+    ; Double-click the first list row through its production subclass. Both
+    ; layouts (wide and stacked) begin on preparation; no direct edit callback.
+    row := editor.Rows
+    height := DllCall("SendMessageW", "Ptr", row.Hwnd, "UInt", 0x01A1, "Ptr", 0, "Ptr", 0, "Int")
+    CTGuiFixtureAssert(height > 4 && DllCall("PostMessageW", "Ptr", row.Hwnd, "UInt", 0x0203,
+        "Ptr", 1, "Ptr", 5 | ((height // 2) << 16), "Int"), "Trainer property row input failed.")
+    CTGuiFixtureWait(() => IsObject(editor.Child), "Trainer property dialog did not open from its row.")
+    child := editor.Child
+    childHandles := CTGuiFixturePrompt(child.Gui, editor.Gui, false)
+    originalName := child.DraftName
+    CTGuiFixtureActivate(child.Buttons["edit-property"], () => IsObject(child.Detail))
+    detail := child.Detail
+    detailHandles := CTGuiFixturePrompt(detail.Gui, child.Gui, false)
+    detail.Edit.Value := "Cancelled property value"
+    CTGuiFixtureActivate(detail.Buttons["cancel"], () => detail.Closed && !IsObject(child.Detail))
+    CTGuiFixtureAssertGone(detailHandles)
+    CTGuiFixtureAssert(child.DraftName = originalName && DllCall("IsWindowEnabled", "Ptr", child.Gui.Hwnd)
+        && !DllCall("IsWindowEnabled", "Ptr", editor.Gui.Hwnd), "Detail Cancel changed the property draft or unlocked the grandparent.")
+    CTGuiFixtureActivate(child.Buttons["cancel"], () => child.Closed && !IsObject(editor.Child))
+    CTGuiFixtureAssertGone(childHandles)
+    CTGuiFixtureAssert(DllCall("IsWindowEnabled", "Ptr", editor.Gui.Hwnd)
+        && !DllCall("IsWindowEnabled", "Ptr", context.Gui.Hwnd), "Property cancel did not restore only its immediate owner.")
+    CTGuiFixtureActivate(editor.Buttons["duplicate"], () => editor.Lists[1].Length = 2)
+    CTGuiFixtureAssert(editor.Lists[1][1].Id != editor.Lists[1][2].Id, "Duplicate action reused its source instance ID.")
+    editor.BoundEdit.Value := 11
+    CTGuiFixtureActivate(editor.Buttons["cancel"], () => editor.Closed && !IsObject(context.ListEditor))
+    CTGuiFixtureAssertGone(editorHandles)
+    CTGuiFixtureAssert(context.Edits["interval"].Value = before.Profiles[6].Interval
+        && DllCall("IsWindowEnabled", "Ptr", context.Gui.Hwnd), "List Cancel staged changes or left its editor locked.")
+
+    CTGuiFixtureActivate(launchList, () => IsObject(context.ListEditor))
+    editor := context.ListEditor
+    editorHandles := CTGuiFixturePrompt(editor.Gui, context.Gui, true)
+    CTGuiFixtureAssert(editor.Lists[1].Length = 1 && editor.BoundEdit.Value = before.Profiles[6].Interval,
+        "Cancelled Action List changed its reopened draft.")
+    editor.BoundEdit.Value := 9
+    CTGuiFixtureActivate(editor.Buttons["apply"], () => editor.Closed && !IsObject(context.ListEditor))
+    CTGuiFixtureAssertGone(editorHandles)
+    CTGuiFixtureAssert(context.Edits["interval"].Value = 9 && context.Draft.Timings["FishingSeconds"] = 9
+        && SHA256File(CTStoragePath(AppDataDirectory)) = hash, "Apply failed to stage the interval or wrote the library early.")
+    save := CTGuiFixtureButton(context.Gui, "Save Trainer")
+    CTGuiFixturePromptAction(context.Gui, save, "Character Trainer", 1, () => context.Closed && !IsObject(controller.Modal))
+    CTGuiFixtureAssertGone(contextHandles)
+    saved := CTStorageLoad()
+    CTGuiFixtureAssert(saved.Profiles.Length = 6 && saved.Profiles[6].Id = 6
+        && saved.Profiles[6].Name = "Edited native fixture" && saved.Profiles[6].Interval = 9
+        && saved.Profiles[6].Prep = before.Profiles[6].Prep && saved.Profiles[6].LoopText = before.Profiles[6].LoopText
+        && CTStorageSame(saved, controller.Snapshot) && DllCall("IsWindowEnabled", "Ptr", controller.Page.Hwnd),
+        "Trainer Save did not persist only the staged edits or restore its owner.")
+    Loop 5
+        CTGuiFixtureAssert(CTLibraryFormat([saved.Profiles[A_Index]], saved.Toggle, saved.Restart)
+            = CTLibraryFormat([before.Profiles[A_Index]], before.Toggle, before.Restart), "Save changed another Trainer.")
+}
+
+CTGuiFixtureSettings(controller)
+{
+    global AppDataDirectory, ButtonFaces
+    before := CTStorageLoad(), hash := SHA256File(CTStoragePath(AppDataDirectory))
+    folder := CTLogFolder(AppDataDirectory, true)
+    nativeLog := folder "\Trainer-All-2026-01-01.log", otherLog := folder "\AutoFish-All-2026-01-01.log"
+    FileAppend("native fixture", nativeLog, "UTF-8-RAW")
+    FileAppend("other fixture", otherLog, "UTF-8-RAW")
+    CTGuiFixtureActivate(controller.Panel.Settings, () => IsObject(controller.Modal) && !controller.Busy)
+    context := controller.Modal
+    contextHandles := CTGuiFixturePrompt(context.Gui, controller.Page, true)
+    CTGuiFixtureAssert(context.Edits["toggle"].Value = before.Toggle && context.Edits["restart"].Value = before.Restart,
+        "Trainer Settings lost the saved hotkeys.")
+    for _, edit in context.Edits
+        CTGuiFixtureAssert(DllCall("GetWindowLongW", "Ptr", edit.Hwnd, "Int", -16, "UInt") & 0x800,
+            "Trainer hotkey field bypassed the Set prompt.")
+    setButtons := 0
+    for _, face in ButtonFaces
+        if face.Gui = context.Gui && !face.HasOwnProp("IsLabel") && face.Control.Text = "Set..." && face.Control.Visible
+            setButtons += 1
+    CTGuiFixtureAssert(setButtons = 2 && CTGuiFixtureButton(context.Gui, "Open Logs").Visible,
+        "Trainer Settings lost a Set or Open Logs button.")
+    clear := CTGuiFixtureButton(context.Gui, "Clear Logs")
+    CTGuiFixturePromptAction(context.Gui, clear, "Clear Trainer Logs", 7,
+        () => DllCall("IsWindowEnabled", "Ptr", context.Gui.Hwnd))
+    CTGuiFixtureAssert(FileRead(nativeLog, "UTF-8") = "native fixture" && FileRead(otherLog, "UTF-8") = "other fixture",
+        "Declining Clear Logs changed a file.")
+    CTGuiFixtureActivate(CTGuiFixtureButton(context.Gui, "Cancel"), () => context.Closed)
+    CTGuiFixtureAssertGone(contextHandles)
+    CTGuiFixtureAssert(CTStorageSame(before, CTStorageLoad()) && SHA256File(CTStoragePath(AppDataDirectory)) = hash
+        && DllCall("IsWindowEnabled", "Ptr", controller.Page.Hwnd), "Settings Cancel changed data or left the book locked.")
+    CTGuiFixtureActivate(controller.Panel.Settings, () => IsObject(controller.Modal) && !controller.Modal.Closed && !controller.Busy)
+    context := controller.Modal
+    contextHandles := CTGuiFixturePrompt(context.Gui, controller.Page, true)
+    CTGuiFixturePromptAction(context.Gui, CTGuiFixtureButton(context.Gui, "Save Settings"), "Character Trainer", 1,
+        () => context.Closed && !IsObject(controller.Modal))
+    CTGuiFixtureAssertGone(contextHandles)
+    CTGuiFixtureAssert(CTStorageSame(before, CTStorageLoad()) && SHA256File(CTStoragePath(AppDataDirectory)) = hash
+        && DllCall("IsWindowEnabled", "Ptr", controller.Page.Hwnd), "Unchanged Settings Save rewrote data or left the book locked.")
+}
+
+CTGuiFixtureOverlay()
+{
+    game := Gui("-Caption +ToolWindow -DPIScale", "Trainer overlay synthetic owner")
+    overlay := 0, holder := {Overlay: 0}
+    try
+    {
+        game.Show("NA x20 y20 w700 h540")
+        pid := DllCall("GetCurrentProcessId", "UInt")
+        gameRecord := {PID: pid, Birth: 3000, HWND: game.Hwnd, CharacterLabel: "Fixture",
+            CharacterSpecies: "Nord", CharacterPortrait: ""}
+        profile := CTRecord(1, "Fixture", "LCtrl", ParseMacroQuickKeyPlan("1|-,-,-"),
+            AFSequenceParse("camera,pole"), AFSequenceParse("fish"), CTTimingDefaults())
+        snapshot := CTWorkerSnapshot(CTLibraryFormat([profile], "F8", "F9"))
+        fakeLauncherPid := pid = 123 ? 124 : 123
+        fakeWorkerPid := pid = 456 ? 457 : 456
+        host := {Identity: CTWorkerIdentity("0123456789ABCDEF0123456789ABCDEF", fakeLauncherPid, 1000, fakeWorkerPid, 2000, pid, 3000, game.Hwnd),
+            ActiveId: 1, Record: gameRecord, Snapshot: snapshot, Phase: "preparing", ChatPending: false,
+            OverlayLabels: Map("camera", "C", "pole", "R"),
+            Progress: {Mode: "prep", Index: 2, Done: 1, WaitMs: 500, RebootMs: 0}}
+        spec := CTLauncherOverlaySpec(), view := CTLauncherOverlayView(host), scale := 1.0
+        Loop 5
+        {
+            overlay := CreateNativeMacroOverlay(spec, view, gameRecord, scale, 516, "tes3np Character Trainer Overlay")
+            if overlay.Fits
+                break
+            scale *= Min(0.92, 516 / overlay.Height * 0.96)
+        }
+        CTGuiFixtureAssert(overlay.Fits && CTLauncherOverlayTag(overlay, host, gameRecord)
+            && CTLauncherOverlayOwnerMatches(overlay, host), "Native Trainer overlay did not fit or bind its synthetic owner.")
+        holder.Overlay := overlay
+        foreground := DllCall("GetForegroundWindow", "Ptr")
+        CTGuiFixtureAssert(PositionNativeMacroOverlay(overlay, game.Hwnd)
+            && DllCall("IsWindowVisible", "Ptr", overlay.Window.Hwnd)
+            && DllCall("GetWindow", "Ptr", game.Hwnd, "UInt", 3, "Ptr") = overlay.Window.Hwnd
+            && DllCall("GetForegroundWindow", "Ptr") = foreground, "Trainer overlay stole focus or lost its z-order.")
+        CTGuiFixtureAssert((DllCall("GetWindowLongW", "Ptr", overlay.Window.Hwnd, "Int", -20, "UInt") & 0x08080020) = 0x08080020,
+            "Trainer overlay was not layered, passive and input transparent.")
+        cells := Map()
+        for item in overlay.Cells
+            if item.Cell.Bind != ""
+                cells[item.Cell.Bind] := item
+        CTGuiFixtureAssert(cells["status"].Control.Text = "Preparing trainer..." && cells["character_name"].Control.Text = "Fixture"
+            && cells["toggle"].Copy = "F8" && cells["restart"].Copy = "F9", "Native overlay lost its visible status, portrait label or hotkeys.")
+        host.Progress.WaitMs := 0
+        CTGuiFixtureAssert(UpdateNativeMacroOverlayCells(overlay, CTLauncherOverlayView(host), gameRecord)
+            && !InStr(cells["detail"].Control.Text, "1s"), "Trainer overlay did not update its live countdown cell.")
+        DllCall("ShowWindow", "Ptr", game.Hwnd, "Int", 7)
+        CTGuiFixtureAssert(!NativeMacroOverlayWindowVisible(game.Hwnd) && !PositionNativeMacroOverlay(overlay, game.Hwnd),
+            "Trainer overlay accepted a minimized synthetic owner.")
+        HideNativeMacroOverlay(holder)
+        CTGuiFixtureAssert(!overlay.Shown && !DllCall("IsWindowVisible", "Ptr", overlay.Window.Hwnd),
+            "Trainer overlay stayed visible while its owner was minimized.")
+        WinRestore("ahk_id " game.Hwnd)
+        foreground := DllCall("GetForegroundWindow", "Ptr")
+        CTGuiFixtureAssert(PositionNativeMacroOverlay(overlay, game.Hwnd) && overlay.Shown
+            && DllCall("GetForegroundWindow", "Ptr") = foreground, "Restoring the owner failed to restore its passive overlay.")
+        game.Hide()
+        CTGuiFixtureAssert(!PositionNativeMacroOverlay(overlay, game.Hwnd), "Trainer overlay accepted a hidden synthetic owner.")
+        HideNativeMacroOverlay(holder)
+        CTGuiFixtureAssert(!overlay.Shown && !DllCall("IsWindowVisible", "Ptr", overlay.Window.Hwnd),
+            "Trainer overlay did not hide with its owner.")
+    }
+    finally
+    {
+        DestroyNativeMacroOverlay(holder)
+        if IsObject(overlay) && overlay.HasOwnProp("Window") && LiveInterfaceWindowHwnd(overlay.Window)
+            overlay.Window.Destroy()
+        game.Destroy()
+    }
+}
+
+CheckNativeTrainerGuiSmoke()
+{
+    global LauncherGui, LauncherScale, LauncherHeading, AppDataDirectory, MacroRoot, MacroItems, MacroSessionLinks
+    global NativeTrainerOwner, NativeMacroPanel, LauncherRestoreModalDepth
+    LauncherScale := 100, LauncherHeading := 0
+    LauncherGui := Gui("-Caption -Border -DPIScale", "Native Trainer smoke owner")
+    controller := 0, restoreDepth := LauncherRestoreModalDepth, failed := false
+    try
+    {
+        CTGuiFixtureAssert(InStr(AppDataDirectory, A_Temp "\tes3np-launcher-check-") = 1
+            && MacroRoot = AppDataDirectory "\macros" && !FileExist(MacroRoot),
+            "Trainer desktop fixture does not own a fresh disposable profile.")
+        InitButtonPainter()
+        OnMessage(0x0201, PressButton)
+        OnMessage(0x0202, ReleaseButton)
+        OnMessage(0x0215, HandleCaptureLost)
+        OnMessage(0x0100, HandleThemedButtonKey)
+        LauncherGui.Show("w930 h590")
+        RunMenuSmokeCase("Themed input isolation", () => CheckThemedReleaseIsolation(LauncherGui))
+        profiles := []
+        Loop 6
+            profiles.Push(CTRecord(A_Index, "Native fixture " A_Index, "LCtrl", ParseMacroQuickKeyPlan("1|-,-,-"),
+                AFSequenceParse("camera"), AFSequenceParse("fish"), CTTimingDefaults()))
+        CTStorageCommit(CTStorageEmpty(), profiles, "F8", "F9")
+        state := {Idle: true, ActiveId: 0, Starts: 0, Stops: 0}
+        worker := {State: () => state, Start: CTGuiFixtureWorkerStart.Bind(state), Stop: CTGuiFixtureWorkerStop.Bind(state),
+            Labels: () => Map("camera", "C", "pole", "R")}
+        controller := CTCreateBookController(LauncherGui, worker)
+        RunMenuSmokeCase("Trainer book inline controls", () => CTGuiFixtureBook(controller, state))
+        RunMenuSmokeCase("Trainer editor and nested dialogs", () => CTGuiFixtureEditor(controller))
+        RunMenuSmokeCase("Trainer settings and logs", () => CTGuiFixtureSettings(controller))
+        CTHideBookController(controller)
+        CTGuiFixtureAssert(!controller.Panel.Heading.Visible && !controller.Panel.Rows[1].Name.Visible,
+            "Hiding the Trainer book left visible controls.")
+        LauncherGui.Hide()
+        RunMenuSmokeCase("Trainer overlay presentation", () => CTGuiFixtureOverlay())
+        CTGuiFixtureAssert(!MacroItems.Length && !MacroSessionLinks.Count && !IsObject(NativeMacroPanel)
+            && !IsObject(NativeTrainerOwner) && !FileExist(MacroRoot) && state.Starts = 1 && state.Stops = 1
+            && LauncherRestoreModalDepth = restoreDepth, "Trainer GUI fixture crossed the legacy or live worker boundary or leaked a restore scope.")
+    }
+    catch Error as err
+    {
+        WriteMenuSmokeProgress("FAIL: Trainer GUI - " SanitizeDiagnosticText(err.Message))
+        failed := true
+    }
+    finally
+    {
+        if IsObject(controller)
+            CTHideBookController(controller)
+        ResetThemedPointerState()
+        DestroyScaledMenu(LauncherGui)
+    }
+    if failed
+        ExitApp(217)
+    WriteMenuSmokeProgress("COMPLETE | Native Trainer GUI smoke test | 5")
+    ExitApp(0)
+}

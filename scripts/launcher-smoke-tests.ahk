@@ -8,7 +8,7 @@ LauncherCheckUsesThemeFont(args)
     ; Keep the compiled --check and --check-expansion-ui probes resource-free.
     ; Source checks can use the source assets; compiled UI checks need extraction.
     return (!A_IsCompiled && args[1] = "--check")
-        || args[1] ~= "^--check(?:-expansion-window|-page-compositor|-cached-character-return|-owned-menu-scaling|-extension-review-input|-game-login-card)$"
+        || args[1] ~= "^--check(?:-expansion-window|-page-compositor|-cached-character-return|-owned-menu-scaling|-trainer-gui|-extension-review-input|-game-login-card)$"
 }
 
 RunLauncherChecks(args)
@@ -21,7 +21,7 @@ RunLauncherChecks(args)
     ; Native build probes may invoke production log and settings helpers.
     ; Give each recognized check a unique disposable root before any of those
     ; helpers run. Do not redirect normal startup or the updater handshake.
-    if args[1] ~= "^--check(?:-trainer-regressions|-macro-regressions|-reset-restart-handoff|-expansion-ui|-expansion-window|-page-compositor|-cached-character-return|-owned-menu-scaling|-extension-review-input|-game-login-card)?$"
+    if args[1] ~= "^--check(?:-trainer-regressions|-macro-regressions|-reset-restart-handoff|-expansion-ui|-expansion-window|-page-compositor|-cached-character-return|-owned-menu-scaling|-trainer-gui|-extension-review-input|-game-login-card)?$"
         InitializeLauncherCheckProfile()
 
     if LauncherCheckUsesThemeFont(args)
@@ -78,6 +78,8 @@ RunLauncherChecks(args)
             CheckCachedCharacterReturn()
         case "--check-owned-menu-scaling":
             CheckOwnedMenuScaling()
+        case "--check-trainer-gui":
+            CheckNativeTrainerGuiSmoke()
         case "--check-extension-review-input":
             CheckExtensionReviewSmoke()
         case "--check-game-login-card":
@@ -2338,7 +2340,7 @@ CheckCachedCharacterReturn()
 WriteMenuSmokeProgress(line)
 {
     try FileAppend(line Chr(10), "*")
-    if A_Args.Length >= 2 && (A_Args[1] = "--check-owned-menu-scaling" || A_Args[1] = "--check-extension-review-input")
+    if A_Args.Length >= 2 && (A_Args[1] = "--check-owned-menu-scaling" || A_Args[1] = "--check-trainer-gui" || A_Args[1] = "--check-extension-review-input")
         try FileAppend(line Chr(10), A_Args[2], "UTF-8-RAW")
 }
 
@@ -6629,10 +6631,9 @@ CheckDisplaySettingsAndReleaseNotes()
     RunMenuSmokeCase("Destroyed owner cleanup", () => CheckDestroyedInterfaceUpdateTarget())
     RunMenuSmokeCase("PR01 passive loading presentation", () => CheckPR01PendingLoadingPresentation())
     RunMenuSmokeCase("Prepared and replacement prompts", () => CheckPreparedNativePromptPresentation())
-    ; The canonical build runs this fixture in its own required process.
-    ; A standalone menu check retains the complete original coverage.
-    if !(A_Args.Length = 3 && A_Args[1] = "--check-owned-menu-scaling" && A_Args[3] = "--extension-review-tested-separately")
-        RunMenuSmokeCase("Extension path review input dispatch", () => CheckExtensionReviewInputDispatch())
+    ; Native Trainer GUI/input acceptance runs in its own required process
+    ; in both the Windows build and source CI. The retired extension upload
+    ; review is available only via the explicit historical probe.
     RunMenuSmokeCase("Restore group and cloak ownership", () => CheckLauncherRestorePresentation())
     RunMenuSmokeCase("Real desktop frame capture", () => CheckExtremeDisplayFrameCoverage())
     if GetLauncherScaleForWorkArea(1920, 1040, 1.0) != 100

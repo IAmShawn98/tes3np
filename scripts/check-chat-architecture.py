@@ -3515,7 +3515,7 @@ expect(
     '(!A_IsCompiled && args[1] = "--check")' in theme_probe
     and all(flag in theme_probe for flag in [
         "-expansion-window", "-page-compositor", "-cached-character-return",
-        "-owned-menu-scaling", "-extension-review-input", "-game-login-card"])
+        "-owned-menu-scaling", "-trainer-gui", "-extension-review-input", "-game-login-card"])
     and "-expansion-ui" not in theme_probe.split("return (!A_IsCompiled", 1)[-1]
     and in_order(theme_dispatch, "if LauncherCheckUsesThemeFont(args)", "InitializeLauncherMorrowindFont()")
     and "if LauncherCheckUsesThemeFont(A_Args)\n    PrepareBundledResources(true)\nRunLauncherChecks(A_Args)" in windows_build,
@@ -3918,22 +3918,33 @@ expect(
                  "Step 'Packaging standalone executable'")
 )
 extension_review_smoke = section_between(launcher_smoke_tests, "\nCheckExtensionReviewSmoke()\n{", "\nCheckExtensionReviewInputDispatch()")
+trainer_gui_smoke = (ROOT / "scripts/trainer-gui-fixtures.ahk").read_text(encoding="utf-8-sig")
+trainer_ci = (ROOT / "scripts/check-ahk-compile.ps1").read_text(encoding="utf-8-sig")
 expect(
-    "Compiled extension input regression is separately bounded and required before the remaining menu checks",
-    'case "--check-extension-review-input":' in launcher_smoke_tests
+    "Native Trainer desktop regression replaces the required extension review without dropping shared checks",
+    'case "--check-trainer-gui":' in launcher_smoke_tests
+    and 'case "--check-extension-review-input":' in launcher_smoke_tests
     and in_order(extension_review_smoke, 'LauncherGui := Gui(', 'InitButtonPainter()',
                  'CheckExtensionReviewInputDispatch()', 'ExitApp(217)',
                  'WriteMenuSmokeProgress("COMPLETE | Compiled extension review smoke test")', 'ExitApp(0)')
-    and 'A_Args.Length = 3 && A_Args[1] = "--check-owned-menu-scaling" && A_Args[3] = "--extension-review-tested-separately"' in launcher_smoke_tests
-    and in_order(windows_build, 'Compiled extension review smoke receipt must start absent.',
-                 "'Compiled extension review smoke test' 30000", 'if ($extensionReviewCode -ne 0)',
-                 'Compiled extension review smoke test did not produce a completion receipt.',
-                 "$extensionReviewLines[-1] -cne 'COMPLETE | Compiled extension review smoke test'",
-                 'Compiled extension review smoke completion receipt verified.',
-                 'Compiled menu smoke receipt must start absent.', '--extension-review-tested-separately',
+    and in_order(windows_build, 'Compiled Trainer GUI smoke receipt must start absent.',
+                 "'Compiled Trainer GUI smoke test' 45000", 'if ($trainerGuiCode -ne 0)',
+                 'Compiled Trainer GUI smoke test did not produce a completion receipt.',
+                 "$trainerGuiLines[-1] -cne 'COMPLETE | Native Trainer GUI smoke test | 5'",
+                 'foreach ($case in $trainerGuiCases)', 'Compiled Trainer GUI smoke completion receipt verified.',
+                 'Compiled menu smoke receipt must start absent.',
                  "'Compiled menu smoke test' 30000", 'Compiled menu smoke completion receipt verified.',
                  "'--check-chat-owner-visibility'")
-    and 'foreach ($receipt in @($extensionReviewReceipt, $menuReceipt))' in windows_build
+    and '--check-extension-review-input' not in windows_build
+    and 'CheckExtensionReviewInputDispatch()' not in section_between(launcher_smoke_tests,
+        "\nCheckDisplaySettingsAndReleaseNotes()\n{", "\nCheckUpdatePreviewMetadataLayout(")
+    and 'foreach ($receipt in @($trainerGuiReceipt, $menuReceipt))' in windows_build
+    and in_order(trainer_ci, '--check-trainer-gui', '$trainerGuiProcess.WaitForExit(45000)', 'COMPLETE | Native Trainer GUI smoke test | 5',
+                 'foreach ($case in @(', '--check-owned-menu-scaling')
+    and in_order(trainer_gui_smoke, 'RunMenuSmokeCase("Themed input isolation"',
+                 'RunMenuSmokeCase("Trainer book inline controls"', 'RunMenuSmokeCase("Trainer editor and nested dialogs"',
+                 'RunMenuSmokeCase("Trainer settings and logs"', 'RunMenuSmokeCase("Trainer overlay presentation"',
+                 'WriteMenuSmokeProgress("COMPLETE | Native Trainer GUI smoke test | 5")', 'ExitApp(0)')
     and 'WriteMenuSmokeProgress("TEST | Extension review " action " | START")' in launcher_smoke_tests
     and 'WriteMenuSmokeProgress("TEST | Extension review " action " | PASS | "' in launcher_smoke_tests
     and 'state.Started > 15000' in launcher_smoke_tests

@@ -71,6 +71,7 @@
 #Include scripts\trainer-storage-fixtures.ahk
 #Include scripts\trainer-dialog-fixtures.ahk
 #Include scripts\trainer-worker-fixtures.ahk
+#Include scripts\trainer-gui-fixtures.ahk
 #Include scripts\launcher-smoke-tests.ahk
 
 ; Native paint notifications must remain eligible inside timer callbacks.

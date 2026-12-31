@@ -185,6 +185,49 @@ class TrainerPackageTests(unittest.TestCase):
         self.assertIn("'Staged launcher source preflight'", build)
         self.assertIn("'Compiled launcher --check'", build)
 
+    def test_native_gui_gate_and_disposable_profile(self):
+        root = Path(__file__).resolve().parents[1]
+        read = lambda path: (root / path).read_text(encoding="utf-8-sig")
+        launcher = read("tes3np.ahk")
+        worker = read("tes3np-trainer-worker.ahk")
+        smoke = read("scripts/launcher-smoke-tests.ahk")
+        gui = read("scripts/trainer-gui-fixtures.ahk")
+        build = read("scripts/build-windows.ps1")
+        ci = read("scripts/check-ahk-compile.ps1")
+        directive = "#Include scripts\\trainer-gui-fixtures.ahk"
+        self.assertEqual(launcher.count(directive), 1)
+        self.assertNotIn(directive, worker)
+        for marker in ('-owned-menu-scaling|-trainer-gui|-extension-review-input',
+                       'case "--check-trainer-gui":', 'CheckNativeTrainerGuiSmoke()',
+                       'case "--check-extension-review-input":', 'CheckExtensionReviewSmoke()',
+                       'InitializeLauncherCheckProfile()'):
+            self.assertIn(marker, smoke)
+        for source in (build, ci):
+            self.assertIn('--check-trainer-gui', source)
+            self.assertNotIn('--check-extension-review-input', source)
+            self.assertIn('COMPLETE | Native Trainer GUI smoke test | 5', source)
+            self.assertIn('foreach ($case in', source)
+            self.assertIn('TEST \\| ', source)
+            self.assertIn('--check-owned-menu-scaling', source)
+            for case in ('Themed input isolation', 'Trainer book inline controls',
+                         'Trainer editor and nested dialogs', 'Trainer settings and logs',
+                         'Trainer overlay presentation'):
+                self.assertIn(case, source)
+                self.assertIn('RunMenuSmokeCase("' + case + '"', gui)
+        for marker in ('CTCreateBookController(LauncherGui, worker)', 'CheckThemedReleaseIsolation(LauncherGui)',
+                       'CTGuiFixtureActivate(', '"UInt", 0x0201', '"UInt", 0x0202', '"UInt", 0x0100',
+                       '"UInt", 0x0203', 'DllCall("GetCapture"', 'CTGuiFixturePrompt(child.Gui, editor.Gui, false)',
+                       'CTGuiFixturePrompt(detail.Gui, child.Gui, false)',
+                       'CTGuiFixturePrompt(editor.Gui, context.Gui, true)', 'SHA256File(CTStoragePath(AppDataDirectory))',
+                       'CTGuiFixturePromptAction(context.Gui, save', 'CTGuiFixturePromptAction(context.Gui, clear',
+                       'CTLauncherOverlaySpec()', 'CTLauncherOverlayView(host)', 'CTLauncherOverlayTag(',
+                       'InStr(AppDataDirectory, A_Temp "\\tes3np-launcher-check-") = 1',
+                       '!IsObject(NativeTrainerOwner)', '!FileExist(MacroRoot)'):
+            self.assertIn(marker, gui)
+        for forbidden in ('Run(', 'RunWait(', 'SendInput(', 'SendEvent(', 'CTHostCreate(', 'CTLauncherStart(',
+                          'CTLauncherOverlayTick(', 'CheckExtensionReviewInputDispatch('):
+            self.assertNotIn(forbidden, gui)
+
     def test_invalid_executable(self):
         for data in (b"", b"MZ" + bytes(100), bytes(100)):
             with self.subTest(data=data), self.assertRaises(ValueError):
