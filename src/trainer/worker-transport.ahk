@@ -114,9 +114,9 @@ CTWorkerReadFrame(channel, allowed := 0, maxLength := 1300256)
 
 ; Only short fixed-vocabulary notices, never the profile, travel back.
 ; Host must drain this pipe continuously and enforce its own worker timeout.
-CTWorkerWriteNotice(channel, kind, id := 0)
+CTWorkerWriteNotice(channel, kind, id := 0, payload := "")
 {
-    text := CTWorkerFrame(channel.Identity, channel.Sent + 1, kind, id)
+    text := CTWorkerFrame(channel.Identity, channel.Sent + 1, kind, id, payload)
     size := StrLen(text), bytes := Buffer(size + 5, 0)
     NumPut("UInt", size, bytes), StrPut(text, bytes.Ptr + 4, size + 1, "UTF-8")
     wrote := 0

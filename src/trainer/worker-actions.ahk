@@ -143,6 +143,7 @@ CTWorkerLogEntry(code)
     switch code
     {
         case "armed": return {Category: "activity", Message: "Trainer armed."}
+        case "preparing": return {Category: "activity", Message: "Trainer preparing."}
         case "running": return {Category: "activity", Message: "Trainer running."}
         case "paused": return {Category: "activity", Message: "Trainer paused."}
         case "stopped": return {Category: "activity", Message: "Trainer stopped."}

@@ -190,7 +190,7 @@ CTHostCreate(record)
             Header: Buffer(4, 0), Body: 0, Offset: 0, Pending: 0, WriteOffset: 0,
             Overlapped: 0, InFlight: false, WriteBytes: 0, Queued: [],
             Phase: "starting", ActiveId: 0, Ready: false, Closing: false,
-            Recovery: false, StoppedAck: false, ChatPending: false, ExitCode: -1, LastActiveId: 0, LastLease: CTWorkerTick(), Deadline: CTWorkerTick() + 5000}
+            Recovery: false, LostWhileRunning: false, GameExited: false, Snapshot: 0, Progress: 0, Resume: false, StoppedAck: false, ChatPending: false, ExitCode: -1, LastActiveId: 0, LastLease: CTWorkerTick(), Deadline: CTWorkerTick() + 5000}
         if DllCall("Kernel32\ResumeThread", "Ptr", child.Thread, "UInt") != 1
             throw Error("Trainer worker resume failed.")
         resumed := true
@@ -299,6 +299,8 @@ CTHostStart(host, record, toggle, restart)
     if host.Phase != "ready" || host.ActiveId || !CTHostTrackedReady(host.Record)
         throw Error("Trainer worker not ready.")
     payload := CTLibraryFormat([record], toggle, restart)
+    host.Snapshot := CTWorkerSnapshot(payload)
+    host.ProfileLibrary := CTLibraryParse(payload)
     CTHostQueue(host, "start", record.Id, payload)
     host.ActiveId := record.Id, host.LastActiveId := record.Id, host.Phase := "arming", host.Deadline := CTWorkerTick() + 15000
 }
@@ -334,6 +336,17 @@ CTHostNotice(host, frame, log := 0)
     }
     if !host.ActiveId || frame.Id != host.ActiveId
         throw Error("Unexpected Trainer notice ID.")
+    if frame.Kind = "progress"
+    {
+        if host.Phase = "stopping"
+            return
+        progress := CTWorkerParseProgress(frame.Payload)
+        expected := (progress.Mode = "prep" || progress.Mode = "skip") ? host.Snapshot.Prep.Length : progress.Mode = "loop" ? host.Snapshot.Repeat.Length : 0
+        if progress.Total != expected
+            throw Error("Trainer progress profile mismatch.")
+        host.Progress := progress
+        return
+    }
     if frame.Kind = "chat-pending"
     {
         host.ChatPending := true
@@ -349,7 +362,7 @@ CTHostNotice(host, frame, log := 0)
             log.Call("stopped")
             CTHostQueue(host, "shutdown")
         }
-        else if frame.Kind != "armed" && frame.Kind != "running" && frame.Kind != "paused" && frame.Kind != "failed"
+        else if frame.Kind != "armed" && frame.Kind != "preparing" && frame.Kind != "running" && frame.Kind != "paused" && frame.Kind != "failed"
             && frame.Kind != "recover"
             throw Error("Unexpected Trainer stopping notice.")
         return
@@ -360,16 +373,25 @@ CTHostNotice(host, frame, log := 0)
             if host.Phase != "arming"
                 throw Error("Unexpected Trainer arm notice.")
             host.Phase := "armed"
+            if host.HasOwnProp("Resume") && host.Resume
+            {
+                host.Resume := false
+                CTHostQueue(host, "resume", host.ActiveId)
+            }
+        case "preparing":
+            if host.Phase != "armed" && host.Phase != "paused" && host.Phase != "running" && host.Phase != "failed"
+                throw Error("Unexpected Trainer preparation notice.")
+            host.Phase := "preparing", host.ChatPending := false
         case "running":
-            if host.Phase != "armed" && host.Phase != "paused" && host.Phase != "running"
+            if host.Phase != "preparing" && host.Phase != "armed" && host.Phase != "paused" && host.Phase != "running" && host.Phase != "failed"
                 throw Error("Unexpected Trainer run notice.")
             host.Phase := "running", host.ChatPending := false
         case "paused":
-            if host.Phase != "running" && host.Phase != "armed" && host.Phase != "paused"
+            if host.Phase != "preparing" && host.Phase != "running" && host.Phase != "armed" && host.Phase != "paused"
                 throw Error("Unexpected Trainer pause notice.")
             host.Phase := "paused"
         case "failed":
-            if host.Phase != "arming" && host.Phase != "armed" && host.Phase != "running" && host.Phase != "paused"
+            if host.Phase != "arming" && host.Phase != "armed" && host.Phase != "running" && host.Phase != "paused" && host.Phase != "preparing"
                 throw Error("Unexpected Trainer failure notice.")
             host.Phase := "failed"
         case "recover":
@@ -401,6 +423,7 @@ CTHostDispose(host)
 {
     if host.InFlight || DllCall("Kernel32\WaitForSingleObject", "Ptr", host.Process, "UInt", 0, "UInt") != 0
         return false
+    host.GameExited := DllCall("Kernel32\WaitForSingleObject", "Ptr", host.Game, "UInt", 0, "UInt") = 0
     code := 0
     if DllCall("Kernel32\GetExitCodeProcess", "Ptr", host.Process, "UInt*", &code, "Int")
         host.ExitCode := code
@@ -434,6 +457,10 @@ CTHostPoll(host)
         }
         if !CTHostTrackedReady(host.Record) || !CTWorkerExactLive(host.Identity, -1, host.Process, host.Game)
         {
+            if (host.Phase = "running" || host.Phase = "preparing")
+                && (DllCall("Kernel32\WaitForSingleObject", "Ptr", host.Game, "UInt", 0, "UInt") = 0
+                    || host.Record.State = "Recovering")
+                host.LostWhileRunning := true
             CTHostAbort(host)
             return
         }
@@ -471,7 +498,7 @@ CTHostStatus(host)
 {
     return {Idle: host.Phase = "exited" || (host.Phase = "ready" && !host.ActiveId),
         ActiveId: host.ActiveId, Phase: host.Phase, Recovery: host.Recovery,
-        CleanStop: host.Phase = "exited" && host.StoppedAck && host.ExitCode = 0}
+        CleanStop: host.Phase = "exited" && host.StoppedAck && host.ExitCode = 0, ExitCode: host.ExitCode}
 }
 
 CTHostVerifyWorkerFile()
@@ -572,6 +599,11 @@ CTHostControllerStop(owner, id)
             CTHostAbort(owner.Host)
             return true
         }
+        if owner.Host.ActiveId != id
+            return false
+        ; Explicit user stop cancels any automatic recovery intent even if
+        ; the worker was already stopping for maintenance.
+        owner.Host.Recovery := false, owner.Host.LostWhileRunning := false
         return CTHostStop(owner.Host, id)
     }
     finally Critical(old)
@@ -600,7 +632,9 @@ CTHostControllerTick(owner)
             ; Retain the exact record/lifetime reference and clean-stop
             ; evidence for a future launcher-only recovery coordinator.
             owner.LastOutcome := {Status: CTHostStatus(host), Record: host.Record,
-                Identity: host.Identity, LastActiveId: host.LastActiveId, ChatPending: host.ChatPending}
+                Identity: host.Identity, LastActiveId: host.LastActiveId, ChatPending: host.ChatPending,
+                LostWhileRunning: host.LostWhileRunning, GameExited: host.GameExited,
+                Library: host.HasOwnProp("ProfileLibrary") ? host.ProfileLibrary : 0}
             owner.Pending := 0, owner.Host := 0
             SetTimer(owner.Timer, 0)
         }

@@ -5,9 +5,15 @@
 
 CTCreateBookController(page, worker)
 {
-    snapshot := CTStorageLoad()
+    unavailable := false
+    try snapshot := CTStorageLoad()
+    catch
+    {
+        snapshot := CTStorageEmpty()
+        unavailable := true
+    }
     controller := {Page: page, Worker: worker, Snapshot: snapshot, PageNumber: 1,
-        Selected: 0, Panel: 0, Modal: 0, Busy: false}
+        Selected: 0, Panel: 0, Modal: 0, Busy: false, Unavailable: unavailable}
     controller.Panel := BuildNativeTrainerBookPanel(page, CTBookControllerCommand.Bind(controller))
     CTBookControllerRefresh(controller)
     return controller
@@ -24,7 +30,7 @@ CTBookWorkerState(controller)
 CTBookControllerCanEdit(controller)
 {
     global LauncherDataResetting
-    if LauncherDataResetting
+    if LauncherDataResetting || controller.Unavailable
         return false
     try return !!CTBookWorkerState(controller).Idle
     catch
@@ -38,6 +44,16 @@ CTBookControllerRefresh(controller)
         controller.PageNumber, controller.Selected, state.ActiveId, state.Idle)
     controller.PageNumber := view.Page
     controller.Selected := view.Selected
+    if controller.Unavailable
+    {
+        controller.Panel.Empty.Text := "Trainer data could not be read. Existing data was not changed."
+        controller.Panel.Create.Enabled := false
+        controller.Panel.Settings.Enabled := false
+        controller.Panel.State.CanCreate := false
+        controller.Panel.State.CanSettings := false
+    }
+    else
+        controller.Panel.Empty.Text := "No trainers found. Create a trainer to get started."
 }
 
 CTBookControllerChanged(controller, saved, id)
@@ -55,7 +71,7 @@ CTBookControllerChanged(controller, saved, id)
 CTBookControllerCommand(controller, action, id)
 {
     global LauncherDataResetting
-    if controller.Busy || (LauncherDataResetting && action != "stop") || (IsObject(controller.Modal) && !controller.Modal.Closed)
+    if controller.Busy || (controller.Unavailable && action != "stop") || (LauncherDataResetting && action != "stop") || (IsObject(controller.Modal) && !controller.Modal.Closed)
         return
     controller.Busy := true
     try

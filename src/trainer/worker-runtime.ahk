@@ -63,13 +63,16 @@ CTWorkerHotkeyIntent(runtime, intent, *)
     old := Critical("On")
     try
     {
+        wasPrepared := runtime.State.Prepared
         if !CTWorkerHotkeyScope(runtime) || !CTWorkerIntent(runtime.State, intent, true, runtime.Snapshot.Prep)
             return
         runtime.NextRun := CTWorkerTick()
         if runtime.State.Phase = "running" || runtime.State.Phase = "preparing"
             runtime.Started := CTWorkerTick()
         ; Notices are emitted by the poll timer, not inside the key callback.
-        runtime.PendingNotice := runtime.State.Phase = "paused" ? "paused" : "running"
+        runtime.PendingNotice := runtime.State.Phase
+        if runtime.State.Phase = "running" && !wasPrepared && !runtime.State.RunGeneration
+            runtime.Progress := {Mode: "skip", Index: 0, Done: runtime.Snapshot.Prep.Length, Total: runtime.Snapshot.Prep.Length}
     }
     finally Critical(old)
 }
@@ -78,7 +81,8 @@ CTWorkerRuntimeNew(channel)
 {
     runtime := {Channel: channel, State: CTWorkerNewState(channel.Identity),
         Snapshot: 0, Bindings: 0, BindingTick: 0, Hotkeys: [], MouseHeld: "", KeyHeld: "", BackgroundHeld: 0,
-        Closing: false, PendingNotice: "", NextRun: 0, Started: 0, Scope: 0}
+        Closing: false, PendingNotice: "", NextRun: 0, Started: 0, Scope: 0,
+        Progress: {Mode: "idle", Index: 0, Done: 0, Total: 0}, WaitUntil: 0, ProgressTick: 0, LastProgress: ""}
     runtime.Scope := CTWorkerHotkeyScope.Bind(runtime)
     return runtime
 }
@@ -144,6 +148,14 @@ CTWorkerPoll(runtime)
                     runtime.Channel.Lease := CTWorkerTick()
                 else if frame.Kind = "start"
                     CTWorkerStartProfile(runtime, frame)
+                else if frame.Kind = "resume"
+                {
+                    if runtime.State.ActiveId != frame.Id || runtime.State.Phase != "armed"
+                        || !CTWorkerIntent(runtime.State, "restart", CTWorkerLive(runtime.Channel), runtime.Snapshot.Prep)
+                        throw Error("Trainer recovery resume rejected.")
+                    runtime.NextRun := CTWorkerTick(), runtime.Started := CTWorkerTick()
+                    runtime.PendingNotice := "preparing"
+                }
                 else if frame.Kind = "stop"
                 {
                     if !CTWorkerStop(runtime.State, frame.Id)
@@ -163,6 +175,7 @@ CTWorkerPoll(runtime)
                     CTWorkerWriteNotice(runtime.Channel, "chat-pending", runtime.State.ActiveId)
                 runtime.PendingNotice := ""
             }
+            CTWorkerPublishProgress(runtime)
         }
         if runtime.State.Phase = "stopping" && !runtime.State.RunGeneration
         {
@@ -177,7 +190,10 @@ CTWorkerPoll(runtime)
                     CTWorkerWriteNotice(runtime.Channel, "stopped", id)
             }
             else
+            {
                 CTWorkerClose(runtime)
+                ExitApp(1)
+            }
         }
         if runtime.Closing && !runtime.State.RunGeneration
             ExitApp()
@@ -198,8 +214,13 @@ CTWorkerRunList(runtime, generation, loopMode)
         return false
     resetCamera := !loopMode && runtime.State.Camera && FishingSequenceHas(events, "camera")
     resetPole := !loopMode && runtime.State.Pole && FishingSequenceHas(events, "pole")
-    for event in events
+    display := !loopMode || events.Length != 1 || events[1].Kind != "fish"
+    if display
+        runtime.Progress := {Mode: loopMode ? "loop" : "prep", Index: 0, Done: 0, Total: events.Length}
+    for index, event in events
     {
+        if display
+            runtime.Progress := {Mode: loopMode ? "loop" : "prep", Index: index, Done: index - 1, Total: events.Length}
         Sleep(-1)
         if !CTWorkerDispatchReady(runtime, generation, loopMode)
             return false
@@ -220,6 +241,8 @@ CTWorkerRunList(runtime, generation, loopMode)
         for op in CTWorkerActionOps(event, snapshot.Plan, snapshot.Timings, loopMode)
             if !CTWorkerDispatchOperation(runtime, op, generation, loopMode)
                 return false
+        if display
+            runtime.Progress := {Mode: loopMode ? "loop" : "prep", Index: 0, Done: index, Total: events.Length}
     }
     return CTWorkerDispatchReady(runtime, generation, loopMode)
 }
@@ -263,7 +286,10 @@ CTWorkerRunTimer(runtime)
                     runtime.PendingNotice := "failed"
                 }
                 else if !loopMode
-                    CTWorkerPrepared(state, runtime.Channel.Identity, generation, CTWorkerLive(runtime.Channel))
+                {
+                    if CTWorkerPrepared(state, runtime.Channel.Identity, generation, CTWorkerLive(runtime.Channel))
+                        runtime.PendingNotice := "running"
+                }
                 runtime.NextRun := CTWorkerTick() + (loopMode ? runtime.Snapshot.Timings["FishingSeconds"] * 1000 : 0)
             }
             CTWorkerEndRun(state, generation)
@@ -291,4 +317,20 @@ CTWorkerMain(args)
     SetTimer(CTWorkerPoll.Bind(runtime), 50)
     SetTimer(CTWorkerRunTimer.Bind(runtime), 50)
     Persistent()
+}
+
+CTWorkerPublishProgress(runtime)
+{
+    if !runtime.State.ActiveId || runtime.State.Phase = "stopping" || CTWorkerTick() - runtime.ProgressTick < 250
+        return
+    progress := runtime.Progress, now := CTWorkerTick()
+    wait := Min(3600000, Max(0, runtime.WaitUntil - now))
+    reboot := runtime.State.Phase = "running" && runtime.Snapshot.Timings["MaintenanceMinutes"]
+        ? Min(86400000, Max(0, runtime.Snapshot.Timings["MaintenanceMinutes"] * 60000 - (now - runtime.Started))) : 0
+    payload := progress.Mode "|" progress.Index "|" progress.Done "|" progress.Total "|" wait "|" reboot
+    runtime.ProgressTick := now
+    if payload == runtime.LastProgress
+        return
+    CTWorkerWriteNotice(runtime.Channel, "progress", runtime.State.ActiveId, payload)
+    runtime.LastProgress := payload
 }

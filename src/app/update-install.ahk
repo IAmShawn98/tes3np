@@ -83,6 +83,8 @@ StartTransactionalUpdate(version, staged)
     if !FileExist(stateFile)
         throw Error("Update state file is missing.")
 
+    if !CTLauncherQuiesce()
+        throw Error("Character Trainer has not confirmed worker exit.")
     pid := DllCall("GetCurrentProcessId", "UInt")
 
     psArgs := '-NoProfile -ExecutionPolicy Bypass -File "' worker

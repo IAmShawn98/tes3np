@@ -1347,6 +1347,12 @@ WaitLauncherProfileWritersStopped(root)
 
 CanResetLauncherAppData(showMessage := true)
 {
+    if !CTLauncherIdleForData()
+    {
+        if showMessage
+            MsgBox("Stop the Character Trainer before resetting launcher data.", "tes3np — Reset AppData", "Icon!")
+        return false
+    }
     global ExpansionRecoveryPending, MacroImport, OfficialExtensionCatalog, GameSessionJournalLease
     global ExpansionAutoDownloadActive, ExpansionAutoInstallLocked, ExpansionAutoImportStarting
     global TrackedLauncherWorkers, UpdateBusy, ClientCacheBusy

@@ -35,6 +35,12 @@ CTWorkerFrame(identity, serial, kind, id := 0, payload := "")
         if library.Profiles.Length != 1 || library.Profiles[1].Id != id
             throw Error("Trainer snapshot identity mismatch.")
     }
+    else if kind == "progress"
+    {
+        if !id
+            throw Error("Missing Trainer progress ID.")
+        CTWorkerParseProgress(payload)
+    }
     else
     {
         if payload != ""
@@ -44,7 +50,7 @@ CTWorkerFrame(identity, serial, kind, id := 0, payload := "")
             case "ready", "shutdown", "lease":
                 if id
                     throw Error("Unexpected Trainer ID.")
-            case "armed", "stop", "stopped", "running", "paused", "failed", "recover", "chat-pending":
+            case "armed", "stop", "stopped", "preparing", "running", "paused", "failed", "recover", "chat-pending", "resume":
                 if !id
                     throw Error("Missing Trainer ID.")
             default: throw Error("Unknown Trainer message.")
@@ -80,10 +86,26 @@ CTWorkerParseFrame(value, identity, nextSerial, allowed)
 
 CTWorkerHostCommands()
 {
-    return ["start", "stop", "shutdown", "lease"]
+    return ["start", "stop", "shutdown", "lease", "resume"]
 }
 
 CTWorkerNotices()
 {
-    return ["ready", "armed", "stopped", "running", "paused", "failed", "recover", "chat-pending"]
+    return ["ready", "armed", "stopped", "preparing", "running", "paused", "failed", "recover", "chat-pending", "progress"]
+}
+
+
+; Fixed numeric progress, not worker-supplied display text or commands.
+CTWorkerParseProgress(payload)
+{
+    if !RegExMatch(payload, "^(prep|loop|idle|skip)\|([0-9]{1,3})\|([0-9]{1,3})\|([0-9]{1,3})\|([0-9]{1,7})\|([0-9]{1,8})\z", &m)
+        throw Error("Malformed Trainer progress.")
+    index := Integer(m[2]), done := Integer(m[3]), total := Integer(m[4])
+    wait := Integer(m[5]), reboot := Integer(m[6])
+    if index > total || done > total || total > 100 || (index && index != done + 1)
+        || wait > 3600000 || reboot > 86400000
+        throw Error("Invalid Trainer progress bounds.")
+    if !(payload == m[1] "|" index "|" done "|" total "|" wait "|" reboot)
+        throw Error("Noncanonical Trainer progress.")
+    return {Mode: m[1], Index: index, Done: done, Total: total, WaitMs: wait, RebootMs: reboot}
 }

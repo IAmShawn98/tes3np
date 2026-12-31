@@ -27,6 +27,7 @@
 #Include src\data\list-value-model.ahk
 #Include src\ui\macros.ahk
 #Include src\trainer\bindings.ahk
+#Include src\trainer\binding-config.ahk
 #Include src\trainer\model.ahk
 #Include src\trainer\worker-protocol.ahk
 #Include src\trainer\worker-state.ahk
@@ -34,6 +35,8 @@
 #Include src\trainer\worker-lifetime.ahk
 #Include src\trainer\worker-transport.ahk
 #Include src\trainer\worker-host.ahk
+#Include src\trainer\launcher.ahk
+#Include src\trainer\overlay.ahk
 #Include src\trainer\storage.ahk
 #Include src\trainer\book.ahk
 #Include src\trainer\draft.ahk

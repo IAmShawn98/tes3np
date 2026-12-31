@@ -739,6 +739,8 @@ CheckForUpdates(*)
         LogLauncherEvent("ERROR | UPDATE | " Type(err))
         ShowUpdateStatusPanel(failureMode, AppConfig.Version)
     } finally {
+        if !handedOff
+            CTLauncherReopenOwner()
         if staged != "" && !handedOff
             DeleteLauncherStagingTree(staged)
         UpdateBusy := false

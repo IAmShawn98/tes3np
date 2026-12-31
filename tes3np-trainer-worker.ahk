@@ -3,6 +3,7 @@
 #NoTrayIcon
 #Include src\data\list-value-model.ahk
 #Include src\trainer\bindings.ahk
+#Include src\trainer\binding-config.ahk
 #Include src\trainer\model.ahk
 #Include src\trainer\worker-protocol.ahk
 #Include src\trainer\worker-state.ahk

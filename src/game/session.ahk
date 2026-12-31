@@ -1070,6 +1070,8 @@ GameLoginProcessExited(session)
 
 GameObserverRecoveryAllowed(record)
 {
+    if record.HasOwnProp("NativeTrainerRecovery") && record.NativeTrainerRecovery && !CTLauncherRecoveryAuthorized(record)
+        return false
     return !IsObject(record.RecoveryObserver)
         || (record.Link == record.RecoveryObserver && record.Link.Record == record
             && MacroActiveRunAuthorized(record.Link))
@@ -1318,6 +1320,8 @@ CheckTES3MPCrashRecovery()
                         record.RecoveryCause := ""
                         record.RecoveryObserver := 0
                         record.MaintenanceCloseUntil := 0
+                        if record.HasOwnProp("NativeTrainerRecovery")
+                            record.DeleteProp("NativeTrainerRecovery")
                         SetTrackedGameState(record, "Ready")
                         LogLauncherEvent("GAME | RECOVERY | Maintenance close timed out; game left running.")
                     }

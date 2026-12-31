@@ -35,7 +35,7 @@ CTWorkerArm(state, id)
 ; F9 runs prep. Neither action is an implicit start on selection/attachment.
 CTWorkerIntent(state, kind, exactActive, prep)
 {
-    if !exactActive || !state.ActiveId || state.Phase = "stopping" || state.Phase = "failed" || state.Phase = "recovering"
+    if !exactActive || !state.ActiveId || state.Phase = "stopping" || state.Phase = "recovering"
         return false
     if kind == "toggle"
     {
@@ -45,7 +45,7 @@ CTWorkerIntent(state, kind, exactActive, prep)
             state.Phase := "paused"
             return true
         }
-        if state.RunGeneration || (state.Phase != "armed" && state.Phase != "paused")
+        if state.RunGeneration || (state.Phase != "armed" && state.Phase != "paused" && state.Phase != "failed")
             return false
         CTWorkerAdvance(state)
         state.ChatPending := false
@@ -54,7 +54,7 @@ CTWorkerIntent(state, kind, exactActive, prep)
         state.Prepared := true, state.Phase := "running"
         return true
     }
-    if kind == "restart" && (state.Phase = "armed" || state.Phase = "paused" || state.Phase = "running")
+    if kind == "restart" && (state.Phase = "armed" || state.Phase = "paused" || state.Phase = "running" || state.Phase = "failed")
     {
         CTWorkerAdvance(state)
         state.Prepared := false, state.ChatPending := false, state.Phase := "preparing"

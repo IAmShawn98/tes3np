@@ -12,6 +12,12 @@ BuildMacroBookPanel()
     global MacroImportButton, MacroBookControls, MacroBookRows, MacroNameEdit
     global MacroScrollOffset
     MacroPage := CharacterPage
+    if CTLauncherBookEnabled()
+    {
+        CharacterPage.NativeTrainerPage := true
+        CTLauncherBuildBook(CharacterPage)
+        return
+    }
     MacroBookControls := []
     MacroBookRows := []
     MacroScrollOffset := 0
@@ -97,6 +103,11 @@ BuildMacroBookPanel()
 ShowMacroBookPanel()
 {
     global MacroBookControls, MacroList, MacroNameEdit, CharacterPage
+    if IsObject(CharacterPage) && CharacterPage.HasOwnProp("NativeTrainerPage")
+    {
+        CTLauncherShowBook(CharacterPage)
+        return
+    }
     ; The editor's hide path may run before the book has built its controls.
     if !IsObject(MacroList)
         return
@@ -115,6 +126,11 @@ ShowMacroBookPanel()
 HideMacroBookPanel()
 {
     global MacroBookControls, MacroNameEdit, CharacterPage
+    if IsObject(CharacterPage) && CharacterPage.HasOwnProp("NativeTrainerPage")
+    {
+        CTLauncherHideBook(CharacterPage)
+        return
+    }
     HideOfficialCatalogControls(CharacterPage)
     if IsObject(MacroNameEdit)
     {
@@ -1165,6 +1181,12 @@ ChangeMacroBookPage(delta, *)
 
 CloseMacroPage(*)
 {
+    global CharacterPage
+    if IsObject(CharacterPage) && CharacterPage.HasOwnProp("NativeTrainerPage")
+    {
+        CTLauncherHideBook(CharacterPage)
+        return
+    }
     CloseOfficialCatalog()
     SetTimer(RefreshMacroProcesses, 0)
 }
@@ -5972,6 +5994,8 @@ OnNativeMacroOverlayLocationChange(hook, event, hwnd, objectId, childId, threadI
     try
     {
         if event != 0x800B || objectId || childId
+            return
+        if CTLauncherOverlayLocation(hook, hwnd)
             return
         for _, link in MacroSessionLinks
         {

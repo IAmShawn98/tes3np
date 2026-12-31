@@ -305,6 +305,7 @@ HideCharacterBookPresentation(page)
 
 DestroyCharacterBookWindow(page)
 {
+    CTLauncherDestroyBook(page)
     backdrop := page.HasOwnProp("BookBackdrop") ? page.BookBackdrop : 0
     try
     {
@@ -350,6 +351,8 @@ OpenCharacterPage(*)
                 RefreshProfiles()
                 RefreshMacroProcesses()
             }
+            if CharacterPage.HasOwnProp("NativeTrainerPage")
+                CTLauncherShowBook(CharacterPage)
             CharacterPage.Show("Hide w" Round(960 * bookScale)
                 " h" Round((650 + GetCharacterBookExtra()) * bookScale))
             PositionOwnedMenuAtParent(CharacterPage, LauncherGui)
@@ -362,9 +365,12 @@ OpenCharacterPage(*)
             ReleaseNativePresentation(CharacterPage.BookBackdrop, backdropStage)
         }
         RefreshMacroProcesses()
-        OpenOfficialCatalog()
-        if MacroItems.Length
-            SetTimer(RefreshMacroProcesses, 1000)
+        if !CharacterPage.HasOwnProp("NativeTrainerPage")
+        {
+            OpenOfficialCatalog()
+            if MacroItems.Length
+                SetTimer(RefreshMacroProcesses, 1000)
+        }
         return
     }
     SetInterfaceLoadingText("Loading saved characters...")
@@ -478,9 +484,12 @@ OpenCharacterPage(*)
             SetPageCompositorCloak(CharacterPage, false)
         ReleaseNativePresentation(CharacterPage.BookBackdrop, backdropStage)
     }
-    OpenOfficialCatalog()
-    if MacroItems.Length
-        SetTimer(RefreshMacroProcesses, 1000)
+    if !CharacterPage.HasOwnProp("NativeTrainerPage")
+    {
+        OpenOfficialCatalog()
+        if MacroItems.Length
+            SetTimer(RefreshMacroProcesses, 1000)
+    }
 }
 
 RefreshProfiles()
