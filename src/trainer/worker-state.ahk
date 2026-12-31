@@ -138,3 +138,15 @@ CTWorkerRequestRecovery(state, exactLive)
     state.Phase := "recovering", state.Prepared := false, state.RecoverRequested := true
     return true
 }
+
+; The launcher can decline a periodic restart without changing the game
+; lifetime. Restore only the previously prepared run, never a new arm.
+CTWorkerDeferRecovery(state, exactLive)
+{
+    if !exactLive || state.RunGeneration || state.Phase != "recovering"
+        || !state.RecoverRequested || state.ChatPending
+        return false
+    CTWorkerAdvance(state)
+    state.Phase := "running", state.Prepared := true, state.RecoverRequested := false
+    return true
+}

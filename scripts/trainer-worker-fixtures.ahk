@@ -32,6 +32,10 @@ CheckNativeTrainerWorker()
     if CTWorkerParseFrame(resume, identity, 3, CTWorkerHostCommands()).Kind != "resume"
         throw Error("Trainer recovery resume direction failed.")
     CTWorkerFixtureReject(() => CTWorkerParseFrame(resume, identity, 3, CTWorkerNotices()))
+    defer := CTWorkerFrame(identity, 4, "defer", 7)
+    if CTWorkerParseFrame(defer, identity, 4, CTWorkerHostCommands()).Kind != "defer"
+        throw Error("Trainer maintenance deferral direction failed.")
+    CTWorkerFixtureReject(() => CTWorkerParseFrame(defer, identity, 4, CTWorkerNotices()))
 
     CTWorkerFixtureReject(() => CTWorkerParseFrame(ready, other, 1, CTWorkerNotices()))
     CTWorkerFixtureReject(() => CTWorkerParseFrame(ready, identity, 2, CTWorkerNotices()))
@@ -64,6 +68,26 @@ CheckNativeTrainerWorker()
     if !CTWorkerArm(state, 7) || !CTWorkerIntent(state, "toggle", true, prep)
         || !CTWorkerRequestRecovery(state, true) || CTWorkerRequestRecovery(state, true)
         throw Error("Trainer recovery intent was not single-use.")
+
+    if CTWorkerDeferRecovery(state, false) || !CTWorkerDeferRecovery(state, true)
+        || !state.Prepared || state.Phase != "running" || CTWorkerDeferRecovery(state, true)
+        || !CTWorkerRequestRecovery(state, true)
+        throw Error("Trainer maintenance deferral failed.")
+    if PortableBackupImportKind("trainers-v1.txt", false, 6) != "trainer"
+        || PortableBackupImportKind("other.txt", true, 0) != ""
+        throw Error("Trainer legacy import selection failed.")
+    record := {CharacterKey: "A", State: "LoggingIn"}
+    otherRecord := {CharacterKey: "A", State: "LoggingIn"}
+    wrongRecord := {CharacterKey: "B", State: "LoggingIn"}
+    ticket := {Character: "A", Record: 0}
+    if !CTLauncherWaitingMatches(ticket, record) || CTLauncherWaitingMatches(ticket, wrongRecord)
+        throw Error("Trainer waiting character selection failed.")
+    ticket.Record := record
+    if CTLauncherWaitingMatches(ticket, otherRecord) || !CTLauncherWaitingMatches(ticket, record)
+        throw Error("Trainer waiting lifetime claim failed.")
+    record.State := "Failed"
+    if !CTLauncherWaitingMatches(ticket, otherRecord)
+        throw Error("Trainer waiting retry failed.")
 
     timings := CTTimingDefaults(), timings["FirstPotionMs"] := 1234
     wait := CTWorkerActionOps(AFSequenceInstance(1, "wait", "100"), 0, timings, false)

@@ -397,6 +397,14 @@ CTHostNotice(host, frame, log := 0)
         case "recover":
             if host.Phase != "running" || host.Recovery || !CTHostTrackedReady(host.Record)
                 throw Error("Unauthorized Trainer recovery notice.")
+            ; Before stopping the prepared worker, check launcher eligibility.
+            ; A declined restart keeps this exact game and retries a full interval.
+            if !CTLauncherMaintenanceEligible(host.Record, Integer(StrSplit(host.Identity, "|")[7]))
+            {
+                CTHostQueue(host, "defer", host.ActiveId)
+                log.Call("defer")
+                return
+            }
             ; Only record the intent. The launcher recovery coordinator must
             ; stop and verify this worker before authorizing a game restart.
             host.Recovery := true

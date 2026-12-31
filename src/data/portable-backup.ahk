@@ -878,6 +878,9 @@ PortableBackupImportKind(path, allowLegacy, count)
 {
     if RegExMatch(path, "i)\.(?:zip|tes3npbackup)$")
         return "portable"
+    SplitPath(path, &name)
+    if name = "trainers-v1.txt"
+        return "trainer"
     if allowLegacy && !count && RegExMatch(path, "i)\.ini$")
         return "legacy"
     return ""
@@ -901,8 +904,7 @@ RunPortableLauncherDataAction(mode, settings, allowLegacy := false)
         MsgBox(err.Message, "Launcher Data", "Icon!")
         return
     }
-    filter := allowLegacy && !Profiles.Length
-        ? "Launcher backup (*.zip; *.tes3npbackup; *.ini)" : "Launcher backup (*.zip; *.tes3npbackup)"
+    filter := "Launcher or Trainer data (*.zip; *.tes3npbackup; *.ini; *.txt)"
     path := mode = "export"
         ? FileSelect("S16", "tes3np-backup-" FormatTime(, "yyyyMMdd"), "Export Launcher Data", "Launcher backup (*.zip; *.tes3npbackup)")
         : FileSelect(1, , "Import Launcher Data", filter)
@@ -911,6 +913,23 @@ RunPortableLauncherDataAction(mode, settings, allowLegacy := false)
     if mode = "import"
     {
         kind := PortableBackupImportKind(path, allowLegacy, Profiles.Length)
+        SplitPath(path, &name)
+        if kind = "trainer"
+        {
+            CTLauncherImportLegacyData(path, false)
+            return
+        }
+        if name = "settings.ini" && GetFullPath(path) != GetFullPath(DataFile)
+        {
+            choice := MsgBox("Is this the original Character Trainer settings.ini? Choose Yes for a copy-only Trainer import, No to use the normal launcher backup import, or Cancel.", "Import Data", "YesNoCancel Icon?")
+            if choice = "Cancel"
+                return
+            if choice = "Yes"
+            {
+                CTLauncherImportLegacyData(path, true)
+                return
+            }
+        }
         if kind = "legacy"
         {
             ImportLauncherData(path)
@@ -918,7 +937,7 @@ RunPortableLauncherDataAction(mode, settings, allowLegacy := false)
         }
         if kind != "portable"
         {
-            MsgBox("Select a ZIP or protected launcher backup. Legacy INI backups can only be imported into an empty character list.", "Import Launcher Data", "Icon!")
+            MsgBox("Select a ZIP or protected launcher backup, trainers-v1.txt, or original Trainer settings.ini. Legacy launcher INI backups require an empty character list.", "Import Launcher Data", "Icon!")
             return
         }
     }

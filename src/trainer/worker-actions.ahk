@@ -147,6 +147,7 @@ CTWorkerLogEntry(code)
         case "running": return {Category: "activity", Message: "Trainer running."}
         case "paused": return {Category: "activity", Message: "Trainer paused."}
         case "stopped": return {Category: "activity", Message: "Trainer stopped."}
+        case "defer": return {Category: "activity", Message: "Trainer maintenance deferred; continuing this game."}
         case "recover": return {Category: "activity", Message: "Trainer requested launcher recovery."}
         case "chat-pending": return {Category: "activity", Message: "Clear unfinished game chat before resuming."}
         case "lifetime": return {Category: "error", Message: "Trainer session lifetime changed."}

@@ -67,8 +67,10 @@ CTWorkerHotkeyIntent(runtime, intent, *)
         if !CTWorkerHotkeyScope(runtime) || !CTWorkerIntent(runtime.State, intent, true, runtime.Snapshot.Prep)
             return
         runtime.NextRun := CTWorkerTick()
-        if runtime.State.Phase = "running" || runtime.State.Phase = "preparing"
+        if runtime.State.Phase = "running"
             runtime.Started := CTWorkerTick()
+        else
+            runtime.Started := 0
         ; Notices are emitted by the poll timer, not inside the key callback.
         runtime.PendingNotice := runtime.State.Phase
         if runtime.State.Phase = "running" && !wasPrepared && !runtime.State.RunGeneration
@@ -81,7 +83,7 @@ CTWorkerRuntimeNew(channel)
 {
     runtime := {Channel: channel, State: CTWorkerNewState(channel.Identity),
         Snapshot: 0, Bindings: 0, BindingTick: 0, Hotkeys: [], MouseHeld: "", KeyHeld: "", BackgroundHeld: 0,
-        Closing: false, PendingNotice: "", NextRun: 0, Started: 0, Scope: 0,
+        Closing: false, PendingNotice: "", NextRun: 0, Started: 0, MaintenanceRetryAt: 0, Scope: 0,
         Progress: {Mode: "idle", Index: 0, Done: 0, Total: 0}, WaitUntil: 0, ProgressTick: 0, LastProgress: ""}
     runtime.Scope := CTWorkerHotkeyScope.Bind(runtime)
     return runtime
@@ -153,8 +155,16 @@ CTWorkerPoll(runtime)
                     if runtime.State.ActiveId != frame.Id || runtime.State.Phase != "armed"
                         || !CTWorkerIntent(runtime.State, "restart", CTWorkerLive(runtime.Channel), runtime.Snapshot.Prep)
                         throw Error("Trainer recovery resume rejected.")
-                    runtime.NextRun := CTWorkerTick(), runtime.Started := CTWorkerTick()
+                    runtime.NextRun := CTWorkerTick(), runtime.Started := 0
                     runtime.PendingNotice := "preparing"
+                }
+                else if frame.Kind = "defer"
+                {
+                    if runtime.State.ActiveId != frame.Id || !CTWorkerDeferRecovery(runtime.State, CTWorkerLive(runtime.Channel))
+                        throw Error("Trainer maintenance deferral rejected.")
+                    runtime.Started := CTWorkerTick(), runtime.NextRun := runtime.Started
+                    runtime.MaintenanceRetryAt := runtime.Started + 60000
+                    runtime.PendingNotice := "running"
                 }
                 else if frame.Kind = "stop"
                 {
@@ -257,7 +267,8 @@ CTWorkerRunTimer(runtime)
             || (state.Phase != "preparing" && !loopMode) || CTWorkerTick() < runtime.NextRun
             return
         reboot := runtime.Snapshot.Timings["MaintenanceMinutes"] * 60000
-        if loopMode && reboot && CTWorkerTick() - runtime.Started >= reboot
+        if loopMode && reboot && runtime.Started && CTWorkerTick() >= runtime.MaintenanceRetryAt
+            && CTWorkerTick() - runtime.Started >= reboot
             && CTWorkerRequestRecovery(state, true)
         {
             runtime.PendingNotice := "recover"
@@ -288,7 +299,10 @@ CTWorkerRunTimer(runtime)
                 else if !loopMode
                 {
                     if CTWorkerPrepared(state, runtime.Channel.Identity, generation, CTWorkerLive(runtime.Channel))
+                    {
+                        runtime.Started := CTWorkerTick()
                         runtime.PendingNotice := "running"
+                    }
                 }
                 runtime.NextRun := CTWorkerTick() + (loopMode ? runtime.Snapshot.Timings["FishingSeconds"] * 1000 : 0)
             }

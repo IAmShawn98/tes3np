@@ -50,7 +50,7 @@ CTWorkerFrame(identity, serial, kind, id := 0, payload := "")
             case "ready", "shutdown", "lease":
                 if id
                     throw Error("Unexpected Trainer ID.")
-            case "armed", "stop", "stopped", "preparing", "running", "paused", "failed", "recover", "chat-pending", "resume":
+            case "armed", "stop", "stopped", "preparing", "running", "paused", "failed", "recover", "chat-pending", "resume", "defer":
                 if !id
                     throw Error("Missing Trainer ID.")
             default: throw Error("Unknown Trainer message.")
@@ -86,7 +86,7 @@ CTWorkerParseFrame(value, identity, nextSerial, allowed)
 
 CTWorkerHostCommands()
 {
-    return ["start", "stop", "shutdown", "lease", "resume"]
+    return ["start", "stop", "shutdown", "lease", "resume", "defer"]
 }
 
 CTWorkerNotices()

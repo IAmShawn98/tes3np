@@ -44,6 +44,8 @@ CTBookControllerRefresh(controller)
         controller.PageNumber, controller.Selected, state.ActiveId, state.Idle)
     controller.PageNumber := view.Page
     controller.Selected := view.Selected
+    if state.HasOwnProp("Phase") && state.Phase = "waiting" && controller.Selected = state.ActiveId
+        controller.Panel.Detail.Text := "Waiting for game session"
     if controller.Unavailable
     {
         controller.Panel.Empty.Text := "Trainer data could not be read. Existing data was not changed."

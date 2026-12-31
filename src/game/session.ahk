@@ -354,6 +354,7 @@ StartProfileSession(profile, executable, packChecked := false, packCurrent := fa
             ; Retain a lifetime record for every saved-character launch.
             ; Recovery credentials remain restricted to enabled profiles.
             record := NewTrackedGameSession(profile)
+            CTLauncherClaimWaiting(record)
             AttachWaitingMacroSession(record, macroClaim)
         }
         if IsObject(record)
@@ -1708,8 +1709,11 @@ ClientTick()
                 ; assertion that authentication succeeded.
                 SetTrackedGameState(record, "Ready")
             }
+            manualTrainerRecord := !Client.Recovering ? Client.SessionRecord : 0
             Client.KeepLoginProgress := true
             StopClient()
+            if IsObject(manualTrainerRecord)
+                CTLauncherCompleteWaiting(manualTrainerRecord)
             return
         }
         if Client != session || !Client.Enabled

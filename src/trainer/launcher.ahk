@@ -4,6 +4,7 @@
 global NativeTrainerOwner := 0
 global NativeTrainerBook := 0
 global NativeTrainerRecovery := 0
+global NativeTrainerWaiting := 0
 global NativeTrainerOutcomeSeen := 0
 global NativeTrainerOverlay := {Overlay: 0}
 
@@ -15,7 +16,7 @@ CTLauncherOwner()
     return NativeTrainerOwner
 }
 
-CTLauncherSelectRecord()
+CTLauncherSelectRecord(allowWait := false)
 {
     global TES3NPCrashRecovery, Profiles, SelectedProfile
     ready := [], selected := []
@@ -29,6 +30,8 @@ CTLauncherSelectRecord()
         }
     if selected.Length = 1
         return selected[1]
+    if allowWait && !selected.Length && (SelectedProfile > 0 && SelectedProfile <= Profiles.Length || !ready.Length)
+        return 0
     if SelectedProfile > 0 && SelectedProfile <= Profiles.Length
         throw Error("The selected character does not have one unambiguous ready game session.")
     if ready.Length = 1
@@ -57,7 +60,9 @@ CTLauncherBindingLabels()
 
 CTLauncherState()
 {
-    global NativeTrainerRecovery
+    global NativeTrainerRecovery, NativeTrainerWaiting
+    if IsObject(NativeTrainerWaiting)
+        return {Idle: false, ActiveId: NativeTrainerWaiting.Library.Profiles[1].Id, Phase: "waiting"}
     if IsObject(NativeTrainerRecovery)
         return {Idle: false, ActiveId: NativeTrainerRecovery.Library.Profiles[1].Id, Phase: "recovering"}
     return CTHostControllerState(CTLauncherOwner())
@@ -65,27 +70,114 @@ CTLauncherState()
 
 CTLauncherStart(record, toggle, restart)
 {
-    if !CTLauncherState().Idle
-        throw Error("Stop the active Trainer first.")
-    CTHostControllerStart(CTLauncherOwner(), record, toggle, restart)
-    SetTimer(CTLauncherOverlayTick, 250)
+    global NativeTrainerWaiting, Profiles, SelectedProfile, Client
+    old := Critical("On")
+    try
+    {
+        if !CTLauncherState().Idle
+            throw Error("Stop the active Trainer first.")
+        library := CTLibraryParse(CTLibraryFormat([record], toggle, restart))
+        game := CTLauncherSelectRecord(true)
+        if IsObject(game)
+        {
+            CTLauncherStartExact(library, game)
+            return
+        }
+        character := SelectedProfile > 0 && SelectedProfile <= Profiles.Length ? Profiles[SelectedProfile].Name : ""
+        NativeTrainerWaiting := {Library: library, Character: character, Record: 0}
+        ; A manual saved-character login already in progress is also eligible.
+        if Client.Enabled && !Client.Recovering && IsObject(Client.SessionRecord)
+            CTLauncherClaimWaiting(Client.SessionRecord)
+    }
+    finally Critical(old)
+}
+
+CTLauncherStartExact(library, game)
+{
+    owner := CTLauncherOwner()
+    if owner.Closing || IsObject(owner.Host) || IsObject(owner.Pending)
+        || !CTHostTrackedReady(game) || (IsObject(game.Link) && MacroActiveRunOptedIn(game.Link))
+        throw Error("Trainer game session is unavailable.")
+    owner.Pending := {Record: library.Profiles[1], Toggle: library.Toggle, Restart: library.Restart}
+    owner.LastOutcome := 0
+    try
+    {
+        owner.Host := CTHostCreate(game)
+        ; CP385 explicit library Run requests full preparation, not just hotkeys.
+        owner.Host.Resume := true
+        SetTimer(owner.Timer, 50)
+        SetTimer(CTLauncherOverlayTick, 250)
+    }
+    catch
+    {
+        owner.Pending := 0
+        throw Error("Trainer worker could not be opened.")
+    }
+}
+
+CTLauncherWaitingMatches(ticket, record)
+{
+    return IsObject(ticket) && IsObject(record)
+        && (ticket.Character = "" || ticket.Character == record.CharacterKey)
+        && (!IsObject(ticket.Record) || ticket.Record == record
+            || ticket.Record.State = "Ended" || ticket.Record.State = "Failed")
+}
+
+; Called only for explicit manual saved-character launches, never restoration,
+; process discovery, New Adventure or reconnect.
+CTLauncherClaimWaiting(record)
+{
+    global NativeTrainerWaiting
+    if CTLauncherWaitingMatches(NativeTrainerWaiting, record)
+        NativeTrainerWaiting.Record := record
+}
+
+CTLauncherCompleteWaiting(record)
+{
+    global NativeTrainerWaiting
+    old := Critical("On")
+    try
+    {
+        ticket := NativeTrainerWaiting
+        if !IsObject(ticket) || ticket.Record != record || !CTHostTrackedReady(record)
+            return
+        NativeTrainerWaiting := 0
+        try CTLauncherStartExact(ticket.Library, record)
+        catch
+            MsgBox("Trainer could not start on the selected game session.", "Character Trainer", "Icon!")
+        CTLauncherRefreshBook()
+    }
+    finally Critical(old)
 }
 
 CTLauncherStop(id)
 {
-    global NativeTrainerRecovery
-    if IsObject(NativeTrainerRecovery)
+    global NativeTrainerRecovery, NativeTrainerWaiting
+    old := Critical("On")
+    try
     {
-        if NativeTrainerRecovery.Library.Profiles[1].Id != id
-            return false
-        NativeTrainerRecovery := 0
-        SetTimer(CTLauncherRecoveryTick, 0)
-        SetTimer(CTLauncherOverlayTick, 0)
-        CTLauncherDestroyOverlay()
-        CTLauncherRefreshBook()
-        return true
+        if IsObject(NativeTrainerWaiting)
+        {
+            if NativeTrainerWaiting.Library.Profiles[1].Id != id
+                return false
+            NativeTrainerWaiting := 0
+            CTLauncherRefreshBook()
+            return true
+        }
+        if IsObject(NativeTrainerRecovery)
+        {
+            if NativeTrainerRecovery.Library.Profiles[1].Id != id
+                return false
+            NativeTrainerRecovery := 0
+            SetTimer(CTLauncherRecoveryTick, 0)
+            SetTimer(CTLauncherOverlayTick, 0)
+            CTLauncherDestroyOverlay()
+            CTLauncherRefreshBook()
+            return true
+        }
+        return CTHostControllerStop(CTLauncherOwner(), id)
     }
-    return CTHostControllerStop(CTLauncherOwner(), id)
+    finally Critical(old)
 }
 
 CTLauncherBuildBook(page)
@@ -196,21 +288,26 @@ CTLauncherRecoveryAuthorized(record)
         && NativeTrainerRecovery.Record == record && CTWorkerTick() <= NativeTrainerRecovery.Deadline
 }
 
+CTLauncherMaintenanceEligible(record, birth)
+{
+    global ExpansionMismatchDialog, ExpansionInstallPromptGui
+    global ExpansionAutoFailurePromptGui, ExpansionPackPreflight
+    return CTHostTrackedReady(record) && record.AllowRecovery
+        && CanUseNPLauncher(false) && GameRecoveryServerOnline()
+        && !IsObject(ExpansionMismatchDialog) && !IsObject(ExpansionInstallPromptGui)
+        && !IsObject(ExpansionAutoFailurePromptGui) && !IsObject(ExpansionPackPreflight)
+        && record.RecoveryCause = "" && record.Birth = birth
+        && IsObject(RecoveryProfileForRecord(record)) && !DllCall("IsHungAppWindow", "Ptr", record.HWND)
+        && !(IsObject(record.Link) && MacroActiveRunOptedIn(record.Link))
+}
+
 CTLauncherRequestMaintenance(ticket)
 {
-    global Client, TES3NPCrashRecovery, ExpansionMismatchDialog, ExpansionInstallPromptGui
-    global ExpansionAutoFailurePromptGui, ExpansionPackPreflight
     old := Critical("On")
     try
     {
         record := ticket.Record
-        if !CTLauncherRecoveryAuthorized(record) || !CTHostTrackedReady(record)
-            || !CanUseNPLauncher(false) || !GameRecoveryServerOnline()
-            || IsObject(ExpansionMismatchDialog) || IsObject(ExpansionInstallPromptGui)
-            || IsObject(ExpansionAutoFailurePromptGui) || IsObject(ExpansionPackPreflight)
-            || record.RecoveryCause != "" || record.Birth != ticket.Birth
-            || !IsObject(RecoveryProfileForRecord(record)) || DllCall("IsHungAppWindow", "Ptr", record.HWND)
-            || (IsObject(record.Link) && MacroActiveRunOptedIn(record.Link))
+        if !CTLauncherRecoveryAuthorized(record) || !CTLauncherMaintenanceEligible(record, ticket.Birth)
             return false
         if !DllCall("PostMessageW", "Ptr", record.HWND, "UInt", 0x0010, "Ptr", 0, "Ptr", 0, "Int")
             return false
@@ -276,8 +373,8 @@ CTLauncherRecoveryTick()
 
 CTLauncherIdleForData()
 {
-    global NativeTrainerOwner, NativeTrainerRecovery
-    return !IsObject(NativeTrainerRecovery) && (!IsObject(NativeTrainerOwner) || !IsObject(NativeTrainerOwner.Host))
+    global NativeTrainerOwner, NativeTrainerRecovery, NativeTrainerWaiting
+    return !IsObject(NativeTrainerWaiting) && !IsObject(NativeTrainerRecovery) && (!IsObject(NativeTrainerOwner) || !IsObject(NativeTrainerOwner.Host))
 }
 
 ; Explicit bounded cooperative exit barrier. Never kill a resumed worker.
@@ -285,7 +382,8 @@ CTLauncherIdleForData()
 ; can reopen the owner only when there is no worker or pending recovery.
 CTLauncherQuiesce()
 {
-    global NativeTrainerOwner, NativeTrainerRecovery
+    global NativeTrainerOwner, NativeTrainerRecovery, NativeTrainerWaiting
+    NativeTrainerWaiting := 0
     NativeTrainerRecovery := 0
     SetTimer(CTLauncherRecoveryTick, 0)
     if !IsObject(NativeTrainerOwner)
@@ -325,4 +423,50 @@ CTLauncherReopenOwner()
 CTLauncherBookEnabled()
 {
     return !A_Args.Length || !RegExMatch(A_Args[1], "^--check(?:-|$)")
+}
+
+; User-selected copy-only migration through the existing Import Data dialog.
+; Never enumerate, execute, remove or overwrite any legacy extension files.
+CTLauncherImportLegacyData(path, single)
+{
+    global NativeTrainerBook
+    try
+    {
+        if !PortableBackupWritersReady() || CTStorageLoad().Present
+            || (IsObject(NativeTrainerBook) && IsObject(NativeTrainerBook.Modal) && !NativeTrainerBook.Modal.Closed)
+            throw Error("Close running games and stop the Trainer. Import requires an absent native Trainer library.")
+        if single
+        {
+            name := InputBox("Name the Trainer to import.", "Import Character Trainer", "w360 h130", "Imported Trainer")
+            if name.Result != "OK"
+                return
+            preview := CTStoragePreviewLegacySettings(path, name.Value)
+            library := preview.Library
+        }
+        else
+            preview := CTStorageReadPath(path), library := preview
+        message := "Copy " library.Profiles.Length " trainer(s) into the native Trainer library?" Chr(10) Chr(10)
+            . "Global hotkeys: " library.Toggle " / " library.Restart "." Chr(10)
+            . "The original data will not be changed. Review the imported actions and settings before running."
+        if MsgBox(message, "Import Character Trainer", "YesNo Icon? Default2") != "Yes"
+            return
+        old := Critical("On")
+        try
+        {
+            if !PortableBackupWritersReady() || CTStorageLoad().Present
+                || (IsObject(NativeTrainerBook) && IsObject(NativeTrainerBook.Modal) && !NativeTrainerBook.Modal.Closed)
+                throw Error("Trainer data or launcher activity changed. Import cancelled.")
+            saved := single ? CTStorageImportLegacySettings(path, preview) : CTStorageImportLibrary(path, preview)
+            if IsObject(NativeTrainerBook)
+            {
+                NativeTrainerBook.Snapshot := saved, NativeTrainerBook.Unavailable := false
+                NativeTrainerBook.Selected := 0, NativeTrainerBook.PageNumber := 1
+                CTLauncherRefreshBook()
+            }
+        }
+        finally Critical(old)
+        MsgBox("Trainer data copied. The original file was left unchanged.", "Import Character Trainer", "Iconi")
+    }
+    catch as err
+        MsgBox(err.Message, "Import Character Trainer", "Icon!")
 }
