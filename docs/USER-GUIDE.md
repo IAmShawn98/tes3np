@@ -7,7 +7,7 @@
 3. Run `tes3np.exe` as a standard user. When prompted for the game, select your Morrowind GOTY folder. It must contain `Data Files\Morrowind.esm` and both expansions, Tribunal and Bloodmoon.
 4. Open **Manage Characters** to save a profile, or use **Start New Adventure** to log in manually.
 
-TES3NP includes TES3MP and the AutoHotkey runtime. Game Chat uses Microsoft WebView2 Runtime. Gameplay is available without Game Chat.
+TES3NP includes TES3MP and a compiled Character Trainer worker. Game Chat uses Microsoft WebView2 Runtime. Gameplay is available without Game Chat.
 
 Click the version number in the launcher to review and install updates. Keep
 `%APPDATA%\tes3np` when replacing or moving the launcher folder so your saved
@@ -22,14 +22,15 @@ characters and settings carry over.
 
 ## Moving to another computer
 
-**Export Data** in Manage Characters saves an INI backup of characters,
-passwords, login delays, and the favorite. The backup stores readable
-passwords. Keep it private.
+Use **Launcher Settings → Launcher Data → Export Launcher Data** to save
+a portable backup of your characters, launcher preferences, custom portraits,
+and native Trainer library. Keep backups private.
 
-With an empty character list, use **Import Data** to restore the backup.
-TES3NP validates it before applying changes and encrypts passwords for the
-current Windows account. Set up your game client and custom dependencies on
-the destination computer.
+Use **Import Launcher Data** to restore a portable backup. Review the
+replacement warning before confirming. Older launcher INI backups can be
+imported with an empty character list. TES3NP validates the backup before
+applying changes and encrypts passwords for the current Windows account.
+Set up your game client and custom dependencies on the destination computer.
 
 ## Optional Expansion Pack
 
@@ -50,7 +51,7 @@ If the server still rejects the load order, use **Copy Diagnostic Info** in
 the mismatch dialog. The report includes configuration flags and error counts.
 Backups and import journals are stored under `%APPDATA%\tes3np\expansion-imports`.
 
-## Custom TES3MP client and macros
+## Custom TES3MP client
 
 Open **Launcher Settings → TES3MP Setup → Choose a Custom EXE** and select
 your `tes3mp.exe`. Choose **Use My Custom Exe** to use the included dependencies,
@@ -59,9 +60,22 @@ or **Choose Folder With Extra Files** if your build needs its own. Use
 your saved configuration. The launcher stages the custom runtime separately
 from your Morrowind installation.
 
-The macro panel in **Manage Characters** accepts AutoHotkey scripts, ZIP
-packages, and links to installed Windows applications. Only run macros from
-sources you trust. ZIP packages must contain an `.ahk` script and its supporting files.
+## Character Trainer
+
+Character Trainer is a built-in launcher feature in **Manage Characters**.
+Create or edit a trainer and configure separate preparation and repeating
+actions, Quick Keys, timing, and global Trainer hotkeys.
+
+Select a trainer and use **Run** to request preparation and repeated actions,
+or **Stop** to cancel training. The default F8 hotkey toggles repeating
+actions and F9 restarts preparation for an armed trainer. Select a saved
+character when prompted; training is scoped to its game session. Automatic
+recovery and scheduled game restarts depend on the character's Auto Reconnect
+setting.
+
+The old Extensions manager is retired. Existing original Trainer settings can
+be imported through **Import Launcher Data**. Migration copies supported data
+into the native library rather than deleting the original extension files.
 
 ## Game Chat and Happy Hour
 

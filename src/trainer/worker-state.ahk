@@ -31,6 +31,14 @@ CTWorkerArm(state, id)
     return true
 }
 
+; A typed initial host authorization is valid only on a pristine arm.
+CTWorkerInitialResumeAllowed(state, id, mode, exactLive)
+{
+    return exactLive && id && state.ActiveId = id && state.Phase = "armed"
+        && !state.RunGeneration && !state.Prepared && !state.ChatPending
+        && (mode = "full" || mode = "prepared")
+}
+
 ; Explicit F8 quick-start assumes the player restored the intended setup;
 ; F9 runs prep. Neither action is an implicit start on selection/attachment.
 CTWorkerIntent(state, kind, exactActive, prep)

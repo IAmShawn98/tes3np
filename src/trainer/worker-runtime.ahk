@@ -11,7 +11,7 @@ CTWorkerHotkeyName(value)
 
 CTWorkerHotkeyScope(runtime, *)
 {
-    try return !runtime.Closing && runtime.State.ActiveId && runtime.State.Phase != "recovering" && runtime.State.Phase != "stopping"
+    try return !runtime.Closing && runtime.AwaitInitialResume = "" && runtime.State.ActiveId && runtime.State.Phase != "recovering" && runtime.State.Phase != "stopping"
         && CTWorkerLive(runtime.Channel, true)
     catch
         return false
@@ -84,7 +84,7 @@ CTWorkerRuntimeNew(channel)
 {
     runtime := {Channel: channel, State: CTWorkerNewState(channel.Identity),
         Snapshot: 0, Bindings: 0, BindingTick: 0, Hotkeys: [], MouseHeld: "", KeyHeld: "", BackgroundHeld: 0,
-        Closing: false, PendingNotice: "", Continuation: 0, RunFailure: "", NextRun: 0, Started: 0, MaintenanceRetryAt: 0, Scope: 0,
+        Closing: false, PendingNotice: "", Continuation: 0, AwaitInitialResume: "", RunFailure: "", NextRun: 0, Started: 0, MaintenanceRetryAt: 0, Scope: 0,
         Progress: {Mode: "idle", Index: 0, Done: 0, Total: 0}, WaitUntil: 0, ProgressTick: 0, LastProgress: ""}
     runtime.Scope := CTWorkerHotkeyScope.Bind(runtime)
     return runtime
@@ -115,8 +115,12 @@ CTWorkerStartProfile(runtime, frame)
         throw Error("Trainer arm rejected.")
     ; Restore the old lifetime baseline before any hotkey becomes active.
     continuation := runtime.Continuation
-    if IsObject(continuation) && continuation.Id != frame.Id
+    if IsObject(continuation) && (continuation.Id != frame.Id || frame.Kind = "start-run")
         throw Error("Trainer continuation profile mismatch.")
+    ; Keep all hotkeys passive until the parent acknowledges the arm and
+    ; explicitly authorizes the initial full/continuation run. Stop during
+    ; the arm handshake cannot accidentally trigger preparation.
+    runtime.AwaitInitialResume := IsObject(continuation) ? "prepared" : (frame.Kind = "start-run" ? "full" : "")
     valid := CTWorkerRefreshInput(runtime)
     if valid && IsObject(continuation)
         runtime.Bindings := CTWorkerRestoreContinuation(runtime.Channel.Identity, continuation.State,
@@ -126,21 +130,38 @@ CTWorkerStartProfile(runtime, frame)
     {
         CTWorkerFail(runtime.State)
         CTWorkerRemoveHotkeys(runtime)
-        runtime.Continuation := 0
+        runtime.Continuation := 0, runtime.AwaitInitialResume := ""
         CTWorkerWriteNotice(runtime.Channel, "failed", frame.Id)
         return
     }
     CTWorkerWriteNotice(runtime.Channel, "armed", frame.Id)
-    if IsObject(continuation)
+}
+
+CTWorkerInitialResume(runtime, id)
+{
+    mode := runtime.AwaitInitialResume
+    if !CTWorkerInitialResumeAllowed(runtime.State, id, mode, CTWorkerLive(runtime.Channel))
+        throw Error("Trainer initial resume rejected.")
+    if mode = "prepared"
     {
-        if !CTWorkerContinuePrepared(runtime.State, continuation.State, CTWorkerLive(runtime.Channel))
+        continuation := runtime.Continuation
+        if !IsObject(continuation) || continuation.Id != id
+            || !CTWorkerContinuePrepared(runtime.State, continuation.State, true)
             throw Error("Trainer prepared continuation rejected.")
         runtime.Started := CTWorkerTick(), runtime.NextRun := runtime.Started
         runtime.MaintenanceRetryAt := runtime.Started + 60000
         runtime.Progress := {Mode: "skip", Index: 0, Done: runtime.Snapshot.Prep.Length, Total: runtime.Snapshot.Prep.Length}
-        runtime.Continuation := 0
-        CTWorkerWriteNotice(runtime.Channel, "running", frame.Id)
     }
+    else if mode = "full"
+    {
+        if !CTWorkerIntent(runtime.State, "restart", true, runtime.Snapshot.Prep)
+            throw Error("Trainer initial preparation rejected.")
+        runtime.NextRun := CTWorkerTick(), runtime.Started := 0
+    }
+    else
+        throw Error("Unexpected Trainer initial intent.")
+    runtime.Continuation := 0, runtime.AwaitInitialResume := ""
+    runtime.PendingNotice := runtime.State.Phase
 }
 
 CTWorkerClose(runtime)
@@ -173,16 +194,10 @@ CTWorkerPoll(runtime)
                         throw Error("Trainer continuation already assigned.")
                     runtime.Continuation := {Id: frame.Id, State: CTWorkerParseContinuation(frame.Payload)}
                 }
-                else if frame.Kind = "start"
+                else if frame.Kind = "start" || frame.Kind = "start-run"
                     CTWorkerStartProfile(runtime, frame)
                 else if frame.Kind = "resume"
-                {
-                    if runtime.State.ActiveId != frame.Id || runtime.State.Phase != "armed"
-                        || !CTWorkerIntent(runtime.State, "restart", CTWorkerLive(runtime.Channel), runtime.Snapshot.Prep)
-                        throw Error("Trainer recovery resume rejected.")
-                    runtime.NextRun := CTWorkerTick(), runtime.Started := 0
-                    runtime.PendingNotice := "preparing"
-                }
+                    CTWorkerInitialResume(runtime, frame.Id)
                 else if frame.Kind = "defer"
                 {
                     if runtime.State.ActiveId != frame.Id || !CTWorkerDeferRecovery(runtime.State, CTWorkerLive(runtime.Channel))
@@ -221,7 +236,7 @@ CTWorkerPoll(runtime)
                 CTWorkerWriteNotice(runtime.Channel, "chat-pending", id)
             if CTWorkerRemoveHotkeys(runtime) && CTWorkerStopped(runtime.State, id, released)
             {
-                runtime.Snapshot := 0
+                runtime.Snapshot := 0, runtime.Continuation := 0, runtime.AwaitInitialResume := ""
                 if !runtime.Closing
                     CTWorkerWriteNotice(runtime.Channel, "stopped", id)
             }

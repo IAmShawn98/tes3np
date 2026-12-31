@@ -28,7 +28,7 @@ CTWorkerFrame(identity, serial, kind, id := 0, payload := "")
     ; Start carries the canonical single-profile snapshot; other payloads
     ; are bounded progress or fixed prepared-state tokens. No command line,
     ; executable, configuration path or free-form recovery request.
-    if kind == "start"
+    if kind == "start" || kind == "start-run"
     {
         if !id || StrLen(payload) > 1300000
             throw Error("Invalid Trainer start.")
@@ -93,7 +93,7 @@ CTWorkerParseFrame(value, identity, nextSerial, allowed)
 
 CTWorkerHostCommands()
 {
-    return ["start", "stop", "shutdown", "lease", "resume", "defer", "restore-prepared"]
+    return ["start", "start-run", "stop", "shutdown", "lease", "resume", "defer", "restore-prepared"]
 }
 
 CTWorkerNotices()

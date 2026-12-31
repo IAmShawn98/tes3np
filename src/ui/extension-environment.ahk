@@ -22,6 +22,8 @@ ExtensionDataDirectory(folder, create := false)
 
 RunExtensionWithData(executable, command, directory, item, &pid)
 {
+    if LegacyExtensionsRetired()
+        throw Error("Extensions are retired.")
     global LauncherDataResetting, DataFile
     if !IsObject(item)
         throw Error("Extension process owner unavailable.")

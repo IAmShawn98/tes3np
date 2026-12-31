@@ -4,17 +4,22 @@ $updater = Join-Path $PSScriptRoot 'tes3np-updater.ps1'
 $root = Join-Path ([IO.Path]::GetTempPath()) ('tes3np-transaction-test-' + [guid]::NewGuid().ToString('N'))
 $savedAppData = $env:APPDATA
 $fixtureAppData = $root + '-appdata'
-function New-Fixture {
+function New-Fixture([switch]$Compatibility) {
     if (Test-Path $root) { Remove-Item $root -Recurse -Force }
     $install=Join-Path $root 'live'; $stage=Join-Path $root 'stage\tes3np'; $state=Join-Path $root 'state.ini'
     New-Item $install,$stage -ItemType Directory -Force | Out-Null
     Set-Content (Join-Path $install 'tes3np.exe') 'OLD'; Set-Content (Join-Path $install 'owned.txt') 'OLD OWNED'; Set-Content (Join-Path $install 'user-note.txt') 'KEEP ME'
     Set-Content (Join-Path $stage 'tes3np-trainer-worker.exe') 'NEW TRAINER WORKER'
     Set-Content (Join-Path $stage 'tes3np.exe') 'NEW'; Set-Content (Join-Path $stage 'owned.txt') 'NEW OWNED'; Set-Content (Join-Path $stage 'new-only.txt') 'REMOVE ON ROLLBACK'
-    foreach($relative in @('runtime\AutoHotkey64.exe','RELEASE_NOTES.md','client\tes3mp.exe','client\tes3mp-client-default.cfg','client\defaults.bin','client\openmw.cfg','chat-host\tes3np.ChatHost.exe','chat-host\chat.ini','chat-host\chat.css','licenses\TES3MP\LICENSE','licenses\TES3MP\REDISTRIBUTION-NOTICE.txt')){
+    foreach($relative in @('RELEASE_NOTES.md','client\tes3mp.exe','client\tes3mp-client-default.cfg','client\defaults.bin','client\openmw.cfg','chat-host\tes3np.ChatHost.exe','chat-host\chat.ini','chat-host\chat.css','licenses\AutoHotkey\license.txt','licenses\AutoHotkey\REDISTRIBUTION-NOTICE.txt','licenses\TES3MP\LICENSE','licenses\TES3MP\REDISTRIBUTION-NOTICE.txt')){
         $target=Join-Path $stage $relative
         New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
         Set-Content -LiteralPath $target -Value 'TEST PAYLOAD'
+    }
+    if ($Compatibility) {
+        $compatibilityPath = Join-Path $stage 'runtime\AutoHotkey64.exe'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $compatibilityPath) -Force | Out-Null
+        Set-Content -LiteralPath $compatibilityPath 'COMPATIBILITY INPUT'
     }
     Set-Content -LiteralPath (Join-Path $install 'User Guide.html') -Value '<h1>Old guide</h1>'
     Set-Content -LiteralPath (Join-Path $stage 'User Guide.html') -Value '<h1>New guide</h1>'
@@ -73,7 +78,44 @@ try {
     if ((Get-Content -LiteralPath (Join-Path $f[0] 'User Guide.html') -Raw).Trim() -cne '<h1>New guide</h1>') {
         throw 'Update did not install the new user guide beside the launcher.'
     }
-    Write-Host 'PASS: successful transaction replaces the user guide and preserves unrelated files.'
+    if (Test-Path -LiteralPath (Join-Path $f[0] 'runtime')) { throw 'Native update installed a standalone runtime.' }
+    Write-Host 'PASS: successful native transaction replaces the user guide and preserves unrelated files.'
+
+    # New updater must not create or replace the retired interpreter even
+    # when staged by a compatibility-only package for earlier versions.
+    foreach ($compatibility in @($false, $true)) {
+        $f = New-Fixture -Compatibility:$compatibility
+        $oldInterpreter = Join-Path $f[0] 'runtime\AutoHotkey64.exe'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $oldInterpreter) -Force | Out-Null
+        Set-Content -LiteralPath $oldInterpreter 'KEEP OLD INTERPRETER'
+        $oldHash = (Get-FileHash -LiteralPath $oldInterpreter -Algorithm SHA256).Hash
+        & $updater -InstallDir $f[0] -StageDir $f[1] -StateFile $f[2] -Version '9.9.9-alpha' -TestMode
+        if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $oldInterpreter -Algorithm SHA256).Hash -cne $oldHash) {
+            throw 'Native update modified a retained legacy interpreter.'
+        }
+    }
+    $f = New-Fixture -Compatibility
+    & $updater -InstallDir $f[0] -StageDir $f[1] -StateFile $f[2] -Version '9.9.9-alpha' -TestMode
+    if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath (Join-Path $f[0] 'runtime'))) {
+        throw 'Compatibility ZIP created a runtime tree with the native updater.'
+    }
+    $f = New-Fixture -Compatibility
+    Set-Content -LiteralPath (Join-Path $f[1] 'tes3np\runtime\unexpected.exe') 'INERT EXTRA'
+    $code = Invoke-UpdaterExpectedFailure $f ''
+    if ($code -eq 0 -or (Get-Content -LiteralPath (Join-Path $f[0] 'tes3np.exe') -Raw).Trim() -ne 'OLD') {
+        throw 'Unexpected compatibility member was accepted.'
+    }
+    $f = New-Fixture -Compatibility
+    $oldInterpreter = Join-Path $f[0] 'runtime\AutoHotkey64.exe'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $oldInterpreter) -Force | Out-Null
+    Set-Content -LiteralPath $oldInterpreter 'KEEP OLD INTERPRETER'
+    $oldHash = (Get-FileHash -LiteralPath $oldInterpreter -Algorithm SHA256).Hash
+    $code = Invoke-UpdaterExpectedFailure $f 'after-install'
+    if ($code -eq 0 -or (Get-FileHash -LiteralPath $oldInterpreter -Algorithm SHA256).Hash -cne $oldHash -or
+        (Get-Content -LiteralPath (Join-Path $f[0] 'tes3np.exe') -Raw).Trim() -ne 'OLD') {
+        throw 'Rollback altered the retained interpreter.'
+    }
+    Write-Host 'PASS: native and compatibility staging preserve the old interpreter, forbid extras and do not create runtime trees.'
 
     # Simulate an existing v0.1.20-alpha directory upgrading to the new
     # self-contained v0.1.21 layout. Never modify a real player profile.
@@ -192,7 +234,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $pending)) { throw 'Idempotent exact recovery did not complete.' }
     Write-Host 'PASS: interrupted exact recovery preserves concurrent changes, retains conflicts and retries without staging.'
 
-    # Local mode installs only the four dependency trees and fixed root executables,
+    # Local mode installs only the three active dependency trees and fixed root executables,
     # including packaged editable configuration, but leaves source notes alone.
     $f = New-Fixture
     Set-Content -LiteralPath (Join-Path $f[0] 'RELEASE_NOTES.md') 'SOURCE NOTES'

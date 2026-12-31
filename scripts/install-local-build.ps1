@@ -1,4 +1,4 @@
-# Install only the packaged root EXE and its four dependency trees into the
+# Install only the packaged root executables and three active dependency trees into the
 # development checkout. Do not copy player guide/notes over source files.
 param([string]$RepoRoot = (Split-Path -Parent $PSScriptRoot))
 $ErrorActionPreference = 'Stop'

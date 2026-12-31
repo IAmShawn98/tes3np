@@ -44,9 +44,28 @@ CheckNativeTrainerWorker()
     CTWorkerFixtureReject(() => CTWorkerFrame(identity, 1, "launch", 0, "anything"))
     CTWorkerFixtureReject(() => CTWorkerFrame(identity, 1, "stop", 0))
     CTWorkerFixtureReject(() => CTWorkerFrame(identity, 1, "start", 1, "invalid"))
+    record := CTRecord(7, "Fixture", "LCtrl", ParseMacroQuickKeyPlan("1|-,-,-"), [], AFSequenceParse("fish"), CTTimingDefaults())
+    snapshot := CTLibraryFormat([record], "F8", "F9")
+    requested := CTWorkerFrame(identity, 5, "start-run", 7, snapshot)
+    if CTWorkerParseFrame(requested, identity, 5, CTWorkerHostCommands()).Payload != snapshot
+        throw Error("Trainer full-start snapshot round-trip failed.")
+    CTWorkerFixtureReject(() => CTWorkerParseFrame(requested, identity, 5, CTWorkerNotices()))
+    CTWorkerFixtureReject(() => CTWorkerFrame(identity, 5, "start-run", 8, snapshot))
+    CTWorkerFixtureReject(() => CTWorkerFrame(identity, 5, "start-run", 7, "invalid"))
     state := CTWorkerNewState(identity), prep := AFSequenceParse("camera,pole")
     if !CTWorkerArm(state, 7) || CTWorkerBeginRun(state, state.Generation, true)
         throw Error("Trainer implicitly started on arm.")
+    if !CTWorkerInitialResumeAllowed(state, 7, "full", true)
+        || !CTWorkerInitialResumeAllowed(state, 7, "prepared", true)
+        || CTWorkerInitialResumeAllowed(state, 7, "", true)
+        || CTWorkerInitialResumeAllowed(state, 7, "unknown", true)
+        || CTWorkerInitialResumeAllowed(state, 8, "full", true)
+        || CTWorkerInitialResumeAllowed(state, 7, "full", false)
+        throw Error("Trainer initial authorization gate failed.")
+    stoppedArm := CTWorkerNewState(identity)
+    CTWorkerArm(stoppedArm, 7), CTWorkerStop(stoppedArm, 7)
+    if CTWorkerInitialResumeAllowed(stoppedArm, 7, "full", true)
+        throw Error("Trainer initial authorization survived cancellation.")
     if CTWorkerIntent(state, "toggle", false, prep) || !CTWorkerIntent(state, "restart", true, prep)
         throw Error("Trainer intent gate failed.")
     generation := state.Generation
@@ -171,7 +190,13 @@ CheckNativeTrainerHost()
     host.Phase := "arming", host.ActiveId := 7
     CTWorkerFixtureReject(() => CTHostNotice(host, {Kind: "armed", Id: 8}, log))
     CTWorkerFixtureReject(() => CTHostNotice(host, {Kind: "running", Id: 7}, log))
+    host.Resume := true, host.PreparedContinuation := "fixture"
     CTHostNotice(host, {Kind: "armed", Id: 7}, log)
+    if host.Resume || host.PreparedContinuation != "" || host.Queued.Length != 1
+        || host.Queued[1].Kind != "resume"
+        || CTWorkerParseFrame(StrGet(host.Queued[1].Bytes.Ptr + 4, "UTF-8"), identity, host.Sent, CTWorkerHostCommands()).Id != 7
+        throw Error("Trainer host failed to authorize the first run after arm.")
+    host.Queued := []
     CTHostNotice(host, {Kind: "preparing", Id: 7}, log)
     if host.Phase != "preparing"
         throw Error("Trainer host preparation transition failed.")

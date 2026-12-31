@@ -610,20 +610,19 @@ def check(allow_missing_payload: bool = False) -> None:
         "uninitialized selection cannot call hidden ListView GetNext":
             'if !IsObject(MacroList) || !MacroBookRows.Length' in macro
             and 'MacroList.Visible := false' in macro,
-        "installed macros run with bundled AHK v2; no manual interpreter browse":
-            'interpreter := A_IsCompiled ? A_ScriptDir "\\runtime\\AutoHotkey64.exe" : A_AhkPath' in macro
-            and 'throw Error("Bundled AutoHotkey macro runtime missing")' in macro
-            and 'macro.LastError := missingRuntime ? "Runtime missing" : "Launch failed"' in macro
-            and 'macro.LastError := "Could not stop"' in macro
-            and 'Choose AutoHotkey executable for this macro' not in macro
-            and 'Copy-Item -LiteralPath $base -Destination $macroRuntime -Force' in (
+        "native package omits standalone interpreter by default and preserves legacy update compatibility":
+            'RunSelectedMacro(*)\n{\n    if LegacyExtensionsRetired()' in macro
+            and 'param([switch]$LegacyUpdateCompatibility)' in (
                 ROOT / "scripts/build-windows.ps1"
             ).read_text(encoding="utf-8-sig")
-            and "Packaged AutoHotkey macro interpreter smoke test failed" in (
+            and 'if ($LegacyUpdateCompatibility) {' in (
                 ROOT / "scripts/build-windows.ps1"
             ).read_text(encoding="utf-8-sig")
-            and '"runtime/AutoHotkey64.exe"' in (
+            and 'check_legacy_runtime_layout' in (
                 ROOT / "scripts/check-windows-package.py"
+            ).read_text(encoding="utf-8-sig")
+            and '--legacy-update-compatibility' in (
+                ROOT / "scripts/publish-alpha.ps1"
             ).read_text(encoding="utf-8-sig")
             and 'scripts\\install-local-build.ps1' in (
                 ROOT / "Build tes3np.bat"
@@ -631,7 +630,7 @@ def check(allow_missing_payload: bool = False) -> None:
             and "-LocalBuild" in (
                 ROOT / "scripts/install-local-build.ps1"
             ).read_text(encoding="utf-8-sig")
-            and "runtime\\AutoHotkey64.exe" in (
+            and "if ($relative -match '^runtime[" in (
                 ROOT / "scripts/tes3np-updater.ps1"
             ).read_text(encoding="utf-8-sig")
             and "New-InstallPlan" in (

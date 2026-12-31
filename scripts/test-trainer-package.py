@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import struct
 import unittest
+import zipfile
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("package_check", Path(__file__).with_name("check-windows-package.py"))
@@ -54,6 +55,39 @@ class TrainerPackageTests(unittest.TestCase):
         for signature in ("StartOfficialCatalogWorker(mode, entry := 0, item := 0)",
                           "StartOfficialPackageImport(entry, target := 0)"):
             self.assertIn(signature + "\n{\n    if LegacyExtensionsRetired()", catalog)
+
+    def test_native_and_legacy_package_profiles(self):
+        item = zipfile.ZipInfo("runtime/AutoHotkey64.exe")
+        item.file_size = 100_000
+        compatible = {"runtime/autohotkey64.exe": item}
+        package.check_legacy_runtime_layout({}, False)
+        package.check_legacy_runtime_layout(compatible, True)
+        for members, legacy in (({}, True), (compatible, False),
+                                (dict(compatible, **{"runtime/extra.exe": item}), True)):
+            with self.subTest(legacy=legacy, members=list(members)), self.assertRaises(ValueError):
+                package.check_legacy_runtime_layout(members, legacy)
+        directory = zipfile.ZipInfo("runtime/")
+        with self.assertRaises(ValueError):
+            package.check_legacy_runtime_layout({"runtime": directory}, False)
+        package.check_legacy_runtime_layout(dict(compatible, runtime=directory), True)
+        item.file_size = 99_999
+        with self.assertRaises(ValueError):
+            package.check_legacy_runtime_layout(compatible, True)
+
+    def test_retirement_update_admission(self):
+        root = Path(__file__).resolve().parents[1]
+        build = (root / "scripts/build-windows.ps1").read_text(encoding="utf-8-sig")
+        updater = (root / "scripts/tes3np-updater.ps1").read_text(encoding="utf-8-sig")
+        publisher = (root / "scripts/publish-alpha.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("param([switch]$LegacyUpdateCompatibility)", build)
+        self.assertIn("if ($LegacyUpdateCompatibility) {", build)
+        self.assertIn("if ($relative -match '^runtime[", updater)
+        required = updater.split("function Assert-CompletePayload", 1)[1].split("foreach($relative", 1)[0]
+        self.assertNotIn("runtime\\AutoHotkey64.exe", required)
+        self.assertIn("tes3np-trainer-worker.exe", required)
+        self.assertIn("licenses\\AutoHotkey\\license.txt", required)
+        self.assertIn("--require-console-client --legacy-update-compatibility", publisher)
+        self.assertNotIn(package.LEGACY_RUNTIME, package.REQUIRED_FILES)
 
     def test_invalid_executable(self):
         for data in (b"", b"MZ" + bytes(100), bytes(100)):

@@ -160,7 +160,7 @@ function New-LegacyBridgeBundle {
     try {
         $candidate = if ($CandidateZip) { $CandidateZip } else { Join-Path $repo 'dist\tes3np-windows.zip' }
         $candidate = (Resolve-Path -LiteralPath $candidate).Path
-        & python (Join-Path $PSScriptRoot 'check-windows-package.py') $candidate
+        & python (Join-Path $PSScriptRoot 'check-windows-package.py') $candidate --legacy-update-compatibility
         if ($LASTEXITCODE -ne 0) { throw 'Build a valid alpha ZIP before preparing the bridge test.' }
 
         $package = Join-Path $bundle 'tes3np-windows.zip'

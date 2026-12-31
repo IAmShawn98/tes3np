@@ -2211,6 +2211,8 @@ ImportMacroScript(source)
 ; Generic optional session protocol. Ordinary macros receive no extra arguments.
 StartSessionAwareMacro(interpreter, entry, directory, &pid, panelSpec := 0, existingSpec := 0, item := 0, panelOnly := false)
 {
+    if LegacyExtensionsRetired()
+        return false
     global MacroSessionLinks, MacroItems, MacroList
     PollMacroSessionLinks()
     choice := {Action: "waiting", Id: "", Claim: 0}

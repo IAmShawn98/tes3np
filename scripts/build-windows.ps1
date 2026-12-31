@@ -1,3 +1,8 @@
+# Normal development output has only the compiled launcher and fixed Trainer
+# worker. An explicit compatibility build is reserved for a separately
+# approved transition from installed updaters that require the old file.
+param([switch]$LegacyUpdateCompatibility)
+
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
@@ -543,24 +548,19 @@ try {
     $smokeCode = Invoke-BuildProcess $compiler $smokeArgs 'Ahk2Exe smoke compilation' 45000
     if ($smokeCode -ne 0 -or !(Test-Path $smokeExe)) { throw 'Ahk2Exe smoke compilation failed.' }
 
-    # The compiled launcher cannot run user .ahk files by itself. Package the
-    # same official v2 interpreter used to compile it, so Run Macro never
-    # depends on a separate system installation or a manual EXE picker.
-    Step 'Packaging official AutoHotkey v2 runtime for installed macros'
-    $macroRuntimeFolder = Join-Path $package 'runtime'
-    $null = New-Item -ItemType Directory -Path $macroRuntimeFolder -Force
-    $macroRuntime = Join-Path $macroRuntimeFolder 'AutoHotkey64.exe'
-    Copy-Item -LiteralPath $base -Destination $macroRuntime -Force
-    if (!(Test-Path -LiteralPath $macroRuntime -PathType Leaf) -or
-        (GetTes3npSha256 $macroRuntime) -ine (GetTes3npSha256 $base)) {
-        throw 'Packaged AutoHotkey macro runtime does not match the verified build interpreter.'
+    if ($LegacyUpdateCompatibility) {
+        Step 'Packaging inert interpreter for legacy updater compatibility only'
+        $compatRuntimeFolder = Join-Path $package 'runtime'
+        $null = New-Item -ItemType Directory -Path $compatRuntimeFolder -Force
+        $compatRuntime = Join-Path $compatRuntimeFolder 'AutoHotkey64.exe'
+        Copy-Item -LiteralPath $base -Destination $compatRuntime -Force
+        if (!(Test-Path -LiteralPath $compatRuntime -PathType Leaf) -or
+            (GetTes3npSha256 $compatRuntime) -ine (GetTes3npSha256 $base)) {
+            throw 'Legacy update compatibility file differs from the verified build interpreter.'
+        }
     }
-    # Execute a disposable no-op script through the actual packaged runtime,
-    # not merely Ahk2Exe, before accepting the Windows package.
-    $runtimeCode = Invoke-BuildProcess $macroRuntime ('"' + $smokeSource + '"') 'Packaged AutoHotkey macro interpreter smoke test' 15000
-    if ($runtimeCode -ne 0) {
-        throw "Packaged AutoHotkey macro interpreter smoke test failed: $runtimeCode"
-    }
+    # Compiled launcher and Trainer still embed AutoHotkey. Preserve licenses
+    # in both package profiles, regardless of the standalone interpreter.
     $ahkLicenseFolder = Join-Path $package 'licenses\AutoHotkey'
     $null = New-Item -ItemType Directory -Path $ahkLicenseFolder -Force
     $ahkLicense = Get-ChildItem -LiteralPath (Join-Path $tools 'autohotkey') -Recurse -File -Filter 'license.txt' |
@@ -569,7 +569,8 @@ try {
         Copy-Item -LiteralPath $ahkLicense.FullName -Destination (Join-Path $ahkLicenseFolder 'license.txt') -Force
     }
     @"
-AutoHotkey v2 runtime included for launching user-provided AHK scripts.
+AutoHotkey v2 is used to compile the TES3NP launcher and fixed Character Trainer worker.
+The optional standalone interpreter is solely a legacy updater compatibility file; TES3NP does not execute user-provided extensions.
 Official upstream: https://github.com/AutoHotkey/AutoHotkey
 Release: $($ahkRelease.tag_name)
 Original archive: $($ahkAsset.name)
@@ -577,7 +578,7 @@ Original archive URL: $($ahkAsset.browser_download_url)
 The official AutoHotkey repository publishes its license and corresponding source.
 Public redistribution/licensing review remains a separate release gate.
 "@ | Set-Content -LiteralPath (Join-Path $ahkLicenseFolder 'REDISTRIBUTION-NOTICE.txt') -Encoding UTF8
-    Step 'Verified packaged AutoHotkey64.exe hash and script execution'
+    Step 'Prepared AutoHotkey compiled-runtime license and redistribution notice'
 
     # Build an isolated standalone source tree; leave developer source paths untouched.
     $stageRoot = Join-Path $buildRoot 'standalone-source'
@@ -978,6 +979,7 @@ Bethesda Morrowind game data is not bundled and must be supplied by users.
     Step 'Validating final downloadable Windows ZIP'
     $packageCheck = @($zip, '--trainer-worker-sha256', $trainerHash)
     if ($consolePayload) { $packageCheck += '--require-console-client' }
+    if ($LegacyUpdateCompatibility) { $packageCheck += '--legacy-update-compatibility' }
     & python (Join-Path $PSScriptRoot 'check-windows-package.py') @packageCheck
     if ($LASTEXITCODE -ne 0) { throw 'Final Windows ZIP integrity validation failed.' }
     Step 'Installing the verified distribution into dist'
@@ -989,7 +991,7 @@ finally {
     if ($resourceFixtureSet) { $env:TES3NP_RESOURCE_FIXTURE = $oldResourceFixture }
     Save-RegressionReport
     Step 'Cleaning temporary build directory (best effort)'
-    # Windows may temporarily lock the downloaded compiler or macro runtime.
+    # Windows may temporarily lock the downloaded compiler or build interpreter.
     # Use managed filesystem cleanup: unlike native cmd/rmdir, its failures
     # cannot leak a nonzero process status to Build tes3np.bat after a
     # successfully checked ZIP. Never touch dist or an installed launcher.

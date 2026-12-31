@@ -8,19 +8,19 @@ Changes since the last public release, v0.1.21-alpha.2.
 
 - **Server Map:** Access Drak's interactive Server Map directly from the launcher. Move and resize Game Chat and Server Map, with their layouts saved between sessions. Double-click window titles to restore their default positions.
 - **Server Status:** Added live server status, automatic restart countdowns, downtime notifications, and reboot confirmations.
-- **Extensions:** Replaced the Macro Manager with an expanded system supporting macros, mods, and launcher add-ons.
+- **Character Trainer:** Retired the Extensions manager in favor of a built-in Trainer library and compiled worker.
 - **Auto-Maximize:** Added an option to automatically maximize the game window when launching saved characters.
 - **Christmas Theme:** Added an annual Christmas theme to the launcher that will activate during the New Life Festival (Jiubsmas) event.
 
 ### Introducing Character Trainer
 
-A new extension built specifically for TES3NP that allows players to create and manage custom character automation routines.
+A native launcher feature built specifically for TES3NP that allows players to create and manage custom character automation routines.
 
 - Create, save, edit, run, stop, and delete custom trainers through an integrated trainer library.
 - Build custom action sequences using the Action List editor, with separate startup and repeating actions, drag-and-drop organization, and individual action customization.
 - Configure keyboard and mouse actions, Quick Keys, page navigation, action delays, and repeating intervals.
 - Customize hotkeys for toggling repeating actions and restarting trainers.
-- Monitor trainer activity, character information, session timers, and automatic reboot countdowns through an in-game overlay, with detailed extension logs available separately.
+- Monitor trainer activity, character information, session timers, and automatic reboot countdowns through an in-game overlay, with detailed Trainer logs available separately.
 - Set the game to restart automatically at your chosen interval, use trainers with characters already logged in, and automatically resume training after crashes or server downtime.
 
 ### Improvements
@@ -30,7 +30,7 @@ A new extension built specifically for TES3NP that allows players to create and 
 - **Game Chat:** Added automatic recovery when live messages stop updating and silent periodic refreshes without interrupting message composition.
 - **Happy Hour:** Improved announcement recognition and coordination with server restart notifications.
 - **Character Management:** Improved the Character Book layout, the organization of character settings, and the ability to import, export, and reset character lists.
-- **Extensions:** Improved installation, removal, updating, folder access, name display, and integration with existing character sessions.
+- **Trainer Data:** Supported original Trainer settings can be copied into the native library, without deleting original extension files.
 - **Launcher Settings:** Improved preference saving, display previews, restoration of default settings, and accessibility.
 - **Launcher Interface:** Improved visual consistency, artwork, typography, spacing, interface scaling, and responsiveness throughout the launcher.
 - **Character Management:** The character list has been redesigned for readability and to incorporate dynamic/custom character profile avatars. Names that are too long will now scroll when hovered over so you can view the name in full. You can also now click your character's avatar to browse for a custom one and click on your character's name to change it on the fly.

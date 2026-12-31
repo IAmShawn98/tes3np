@@ -863,7 +863,7 @@ BuildV016LauncherDataRows(settings)
     settings.Add("Text", "x" V016S(32) " y" V016S(110) " w" V016S(448) " h" V016S(32) " Center BackgroundTrans", "Launcher Data")
     ; Measure the complete owner-approved warning, including its second paragraph.
     SetAccessibleTextFont(settings, "s" V016Font(12) " Norm c382314", LauncherMorrowindFont)
-    description := "The launcher stores most of its important data, including your saved characters, personal settings, extension data, and game logs, within %AppData%\TES3NP. Before modifying or deleting these files, use 'Export Launcher Data' to create a backup and store it somewhere safe."
+    description := "The launcher stores most of its important data, including your saved characters, personal settings, Trainer data, and game logs, within %AppData%\TES3NP. Before modifying or deleting these files, use 'Export Launcher Data' to create a backup and store it somewhere safe."
         . Chr(10) Chr(10) "Your backup contains sensitive personal and character information. Do not share it or upload it anywhere that could compromise your data."
     copyHeight := AddV016SettingsCopy(settings, 32, V016S(150), 448, 0, description)
     AddStyledButton(settings, V016S(32), V016S(162) + copyHeight, V016S(448), V016S(30), "Open Launcher AppData Folder", OpenLauncherDataFolder)

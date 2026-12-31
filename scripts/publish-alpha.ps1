@@ -80,7 +80,10 @@ if ($hash -ine $CandidateSha256 -or
 # Independently bind the review to the actual draft target and downloaded bytes.
 python scripts/check-release-gates.py --tag $Tag --candidate-sha256 $hash --source-revision $revision
 if ($LASTEXITCODE -ne 0) { throw 'Candidate-specific release evidence validation failed.' }
-python scripts/check-windows-package.py $packagePath --require-console-client
+# Installed pre-native updaters require the old runtime file. A native-only
+# development ZIP must not accidentally be advertised on the automatic feed.
+python scripts/check-windows-package.py $packagePath --require-console-client --legacy-update-compatibility
+if ($LASTEXITCODE -ne 0) { throw 'Automatic-update compatibility package validation failed.' }
 
 # Generate metadata from the reviewed bytes and the source revision that built them.
 $sourceDir = Join-Path $work 'source'

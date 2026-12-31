@@ -22,7 +22,6 @@ REQUIRED_FILES = (
     "tes3np-trainer-worker.exe",
     "RELEASE_NOTES.md",
     GUIDE_FILE,
-    "runtime/AutoHotkey64.exe",
     "licenses/AutoHotkey/license.txt",
     "licenses/AutoHotkey/REDISTRIBUTION-NOTICE.txt",
     "client/tes3mp.exe",
@@ -45,11 +44,11 @@ REQUIRED_FILES = (
 MINIMUM_SIZE = {
     "tes3np.exe": 100_000,
     "tes3np-trainer-worker.exe": 100_000,
-    "runtime/AutoHotkey64.exe": 100_000,
     "client/tes3mp.exe": 100_000,
     "chat-host/tes3np.ChatHost.exe": 100_000,
 }
-RUNTIME_ROOTS = {"client", "chat-host", "licenses", "runtime"}
+RUNTIME_ROOTS = {"client", "chat-host", "licenses"}
+LEGACY_RUNTIME = "runtime/AutoHotkey64.exe"
 ROOT_FILES = {"tes3np.exe", "tes3np-trainer-worker.exe", "release_notes.md", GUIDE_FILE.casefold()}
 
 
@@ -123,7 +122,29 @@ def check_trainer_worker(worker: bytes, launcher: bytes, expected_hash: str | No
         raise ValueError("Packaged Trainer worker differs from compiled launcher identity")
 
 
-def check_package(path: Path, require_console_client: bool = False, trainer_worker_sha256: str | None = None) -> None:
+def check_legacy_runtime_layout(members: dict[str, zipfile.ZipInfo],
+                                legacy_update_compatibility: bool) -> None:
+    # The historical installed updater requires this exact file. Do not
+    # silently accept it in a normal native-only development package.
+    entries = {name for name in members if name == "runtime" or name.startswith("runtime/")}
+    if not legacy_update_compatibility:
+        if entries:
+            raise ValueError("Native-only package contains retired standalone interpreter content")
+        return
+    required = LEGACY_RUNTIME.casefold()
+    if required not in entries:
+        raise ValueError("Legacy updater requires runtime/AutoHotkey64.exe; native-only ZIP is development-only")
+    if entries - {"runtime", required}:
+        raise ValueError("Unexpected legacy compatibility runtime member")
+    item = members[required]
+    if item.filename.endswith(("/", "\\")) or item.file_size < 100_000:
+        raise ValueError("Legacy updater compatibility file is not a complete executable")
+    if "runtime" in members and not members["runtime"].filename.endswith(("/", "\\")):
+        raise ValueError("Legacy compatibility runtime must be a directory")
+
+
+def check_package(path: Path, require_console_client: bool = False, trainer_worker_sha256: str | None = None,
+                  legacy_update_compatibility: bool = False) -> None:
     if not path.is_file():
         raise ValueError(f"Package does not exist: {path}")
     with zipfile.ZipFile(path) as archive:
@@ -146,8 +167,10 @@ def check_package(path: Path, require_console_client: bool = False, trainer_work
                 if entry is not None and not entry.filename.endswith(("/", "\\")):
                     raise ValueError(f"Package file blocks a directory path: {parent}")
 
+        check_legacy_runtime_layout(members, legacy_update_compatibility)
+        allowed_roots = RUNTIME_ROOTS | ({"runtime"} if legacy_update_compatibility else set())
         for name in members:
-            if name not in ROOT_FILES and name.split("/", 1)[0] not in RUNTIME_ROOTS:
+            if name not in ROOT_FILES and name.split("/", 1)[0] not in allowed_roots:
                 raise ValueError(f"Unexpected package root entry: {name}")
         missing = [item for item in REQUIRED_FILES
                    if item.casefold() not in members or members[item.casefold()].filename.endswith(("/", "\\"))]
@@ -162,6 +185,18 @@ def check_package(path: Path, require_console_client: bool = False, trainer_work
 
         check_trainer_worker(archive.read(members["tes3np-trainer-worker.exe"]),
                              archive.read(members["tes3np.exe"]), trainer_worker_sha256)
+
+        if legacy_update_compatibility:
+            # Build independently checks that the file is the verified
+            # upstream interpreter. The archive gate also rejects non-PE
+            # data and accidental substitution of launcher or Trainer.
+            interpreter = archive.read(members[LEGACY_RUNTIME.casefold()])
+            try:
+                check_trainer_worker(interpreter, archive.read(members["tes3np.exe"]), None)
+                if interpreter == archive.read(members["tes3np-trainer-worker.exe"]):
+                    raise ValueError("Trainer cannot serve as the legacy compatibility interpreter")
+            except ValueError as exc:
+                raise ValueError("Invalid legacy updater compatibility executable") from exc
 
         root = Path(__file__).resolve().parents[1]
         state = (root / "src/state.ahk").read_text(encoding="utf-8-sig")
@@ -199,9 +234,12 @@ if __name__ == "__main__":
     parser.add_argument("path", nargs="?", type=Path, default=Path("dist/tes3np-windows.zip"))
     parser.add_argument("--require-console-client", action="store_true")
     parser.add_argument("--trainer-worker-sha256")
+    parser.add_argument("--legacy-update-compatibility", action="store_true",
+                        help="Require the exact legacy interpreter member for pre-native updater compatibility")
     args = parser.parse_args()
     try:
-        check_package(args.path, args.require_console_client, args.trainer_worker_sha256)
+        check_package(args.path, args.require_console_client, args.trainer_worker_sha256,
+                      args.legacy_update_compatibility)
     except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         sys.exit(1)

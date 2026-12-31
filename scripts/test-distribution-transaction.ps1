@@ -38,7 +38,7 @@ try {
     $localDist = Join-Path $local 'dist'
     $localPayload = Join-Path $root 'local-payload'
     [IO.Directory]::CreateDirectory($localPayload) | Out-Null
-    foreach ($relative in @('tes3np.exe','runtime/AutoHotkey64.exe','RELEASE_NOTES.md','client/tes3mp.exe','client/tes3mp-client-default.cfg','client/defaults.bin','client/openmw.cfg','chat-host/tes3np.ChatHost.exe','chat-host/chat.ini','chat-host/chat.css','chat-host/assets/DiscordInt.png','licenses/TES3MP/LICENSE','licenses/TES3MP/REDISTRIBUTION-NOTICE.txt')) {
+    foreach ($relative in @('tes3np.exe','tes3np-trainer-worker.exe','RELEASE_NOTES.md','client/tes3mp.exe','client/tes3mp-client-default.cfg','client/defaults.bin','client/openmw.cfg','chat-host/tes3np.ChatHost.exe','chat-host/chat.ini','chat-host/chat.css','chat-host/assets/DiscordInt.png','licenses/AutoHotkey/license.txt','licenses/AutoHotkey/REDISTRIBUTION-NOTICE.txt','licenses/TES3MP/LICENSE','licenses/TES3MP/REDISTRIBUTION-NOTICE.txt')) {
         $target = Join-Path $localPayload $relative
         [IO.Directory]::CreateDirectory((Split-Path -Parent $target)) | Out-Null
         Set-Content -LiteralPath $target 'FIXTURE'
@@ -50,7 +50,8 @@ try {
     & (Join-Path $PSScriptRoot 'install-local-build.ps1') -RepoRoot $local
     if ((Get-Content -LiteralPath (Join-Path $local 'tes3np.exe') -Raw).Trim() -ne 'FIXTURE' -or
         (Get-Content -LiteralPath (Join-Path $local 'RELEASE_NOTES.md') -Raw).Trim() -ne 'SOURCE' -or
-        !(Test-Path -LiteralPath (Join-Path $local 'runtime/AutoHotkey64.exe')) -or
+        !(Test-Path -LiteralPath (Join-Path $local 'tes3np-trainer-worker.exe')) -or
+        (Test-Path -LiteralPath (Join-Path $local 'runtime')) -or
         !(Test-DistributionTreeMatch (Join-Path $localDist 'local-build') $localPayload)) {
         throw 'Actual local build installer failed its fresh installation fixture.'
     }

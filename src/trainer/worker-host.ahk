@@ -301,9 +301,15 @@ CTHostStart(host, record, toggle, restart)
     payload := CTLibraryFormat([record], toggle, restart)
     host.Snapshot := CTWorkerSnapshot(payload)
     host.ProfileLibrary := CTLibraryParse(payload)
-    if host.HasOwnProp("PreparedContinuation") && host.PreparedContinuation != ""
+    prepared := host.HasOwnProp("PreparedContinuation") && host.PreparedContinuation != ""
+    if prepared
         CTHostQueue(host, "restore-prepared", record.Id, host.PreparedContinuation)
-    CTHostQueue(host, "start", record.Id, payload)
+    ; Distinguish a full Run from a bare arm. The worker inhibits initial
+    ; hotkeys until the parent receives the arm and authorizes resume.
+    startKind := !prepared && host.Resume ? "start-run" : "start"
+    CTHostQueue(host, startKind, record.Id, payload)
+    if prepared
+        host.Resume := true
     host.ActiveId := record.Id, host.LastActiveId := record.Id, host.Phase := "arming", host.Deadline := CTWorkerTick() + 15000
 }
 
@@ -379,6 +385,7 @@ CTHostNotice(host, frame, log := 0)
             {
                 host.Resume := false
                 CTHostQueue(host, "resume", host.ActiveId)
+                host.PreparedContinuation := ""
             }
         case "preparing":
             if host.Phase != "armed" && host.Phase != "paused" && host.Phase != "running" && host.Phase != "failed"

@@ -218,7 +218,6 @@ function Assert-CompletePayload([string]$Root){
     $required=@(
         'tes3np.exe',
         'tes3np-trainer-worker.exe',
-        'runtime\AutoHotkey64.exe',
         'RELEASE_NOTES.md',
         'client\tes3mp.exe',
         'client\tes3mp-client-default.cfg',
@@ -228,6 +227,8 @@ function Assert-CompletePayload([string]$Root){
         'chat-host\chat.ini',
         'chat-host\chat.css',
         'chat-host\assets\DiscordInt.png',
+        'licenses\AutoHotkey\license.txt',
+        'licenses\AutoHotkey\REDISTRIBUTION-NOTICE.txt',
         'licenses\TES3MP\LICENSE',
         'licenses\TES3MP\REDISTRIBUTION-NOTICE.txt'
     )
@@ -253,6 +254,19 @@ function Assert-CompletePayload([string]$Root){
                 throw "Staged update contains a reparse point: $($entry.FullName)"
             }
             if($entry.PSIsContainer){$pending.Push($entry.FullName)}
+        }
+    }
+    # Compatibility ZIPs can contain exactly one inert interpreter for older
+    # installed updaters. The native updater never installs or executes it.
+    $compatibility = Join-Path $Root 'runtime'
+    if (Test-Path -LiteralPath $compatibility) {
+        if (!(Test-Path -LiteralPath $compatibility -PathType Container)) {
+            throw 'Legacy compatibility runtime is not a directory.'
+        }
+        $entries = @(Get-ChildItem -LiteralPath $compatibility -Force)
+        if ($entries.Count -ne 1 -or $entries[0].Name -ine 'AutoHotkey64.exe' -or
+            $entries[0].PSIsContainer -or $entries[0].Length -le 0) {
+            throw 'Invalid legacy updater compatibility payload.'
         }
     }
     Write-UpdaterLog 'Required staged update payload files verified before installation.'
@@ -332,8 +346,12 @@ function New-InstallPlan([string]$Payload, [string]$Destination, [string]$Backup
         Sort-Object { $_.FullName -ieq (Join-Path $Payload 'tes3np.exe') }, FullName
     foreach ($file in $files) {
         $relative = $file.FullName.Substring($Payload.Length).TrimStart([char[]]@('\','/'))
+        # Old installed interpreter bytes are intentionally outside the new
+        # install plan. Preserve them and unrelated legacy files on success,
+        # failure and recovery; no new runtime tree is created.
+        if ($relative -match '^runtime[\\/]') { continue }
         if ($LocalBuild -and $relative -notin @('tes3np.exe','tes3np-trainer-worker.exe') -and
-            $relative -notmatch '^(client|runtime|licenses|chat-host)[\\/]') { continue }
+            $relative -notmatch '^(client|licenses|chat-host)[\\/]') { continue }
         $target = Resolve-TransactionFile $Destination $relative
         $old = Get-TransactionHash $target
         if (!$LocalBuild -and $old -and $relative -in @('chat-host\chat.ini','chat-host\chat.css')) { continue }
