@@ -219,3 +219,70 @@ CheckNativeTrainerHost()
     if !CTHostStatus(host).CleanStop || !CTHostStatus(host).Idle
         throw Error("Trainer host clean stop transition failed.")
 }
+
+; Pure overlay ownership and approved presentation model. No HWND, process,
+; GUI, hook registration, file access or input: all identities are synthetic.
+CheckNativeTrainerOverlay()
+{
+    identity := CTWorkerIdentity("0123456789ABCDEF0123456789ABCDEF", 123, 1000, 456, 2000, 789, 3000, 4096)
+    game := {PID: 789, Birth: 3000, HWND: 4096, CharacterLabel: "Fixture", CharacterSpecies: "Nord"}
+    timings := CTTimingDefaults()
+    profile := CTRecord(7, "Fixture", "LCtrl", ParseMacroQuickKeyPlan("1|-,-,-"),
+        AFSequenceParse("camera,pole"), AFSequenceParse("fish"), timings)
+    snapshot := CTWorkerSnapshot(CTLibraryFormat([profile], "F8", "F9"))
+    host := {Identity: identity, ActiveId: 7, Record: game, Snapshot: snapshot,
+        Phase: "preparing", ChatPending: false, OverlayLabels: Map("camera", "C", "pole", "R"),
+        Progress: {Mode: "prep", Index: 2, Done: 1, WaitMs: 500, RebootMs: 0}}
+    overlay := {Birth: 3000, GameHwnd: 4096, Shown: true,
+        Tracking: {Hook: 42, Hwnd: 4096, ThreadId: 19, PID: 789}}
+    if !CTLauncherOverlayTag(overlay, host, game) || !CTLauncherOverlayOwnerMatches(overlay, host)
+        || CTLauncherOverlayOwnerMatches(overlay, host.Clone())
+        || CTLauncherOverlayTag(overlay, host, game.Clone())
+        throw Error("Trainer overlay accepted a foreign owner or game record.")
+    current := host.Record
+    host.Record := game.Clone()
+    if CTLauncherOverlayOwnerMatches(overlay, host)
+        throw Error("Trainer overlay survived replacement record identity.")
+    host.Record := current
+    host.Identity := CTWorkerIdentity("FEDCBA9876543210FEDCBA9876543210", 123, 1000, 457, 2001, 789, 3000, 4096)
+    if CTLauncherOverlayOwnerMatches(overlay, host)
+        throw Error("Trainer overlay survived replacement worker identity.")
+    host.Identity := identity, host.ActiveId := 8
+    if CTLauncherOverlayOwnerMatches(overlay, host)
+        throw Error("Trainer overlay survived a changed profile.")
+    host.ActiveId := 7
+    for field in ["PID", "Birth", "HWND"]
+    {
+        changed := game.Clone(), changed.%field% += 1
+        if CTLauncherOverlayIdentityMatchesRecord(identity, changed)
+            throw Error("Trainer overlay accepted a foreign lifetime tuple.")
+    }
+    if !CTLauncherOverlayEventMatches(overlay, 42, 0x800B, 4096, 0, 0, 19)
+        || CTLauncherOverlayEventMatches(overlay, 41, 0x800B, 4096, 0, 0, 19)
+        || CTLauncherOverlayEventMatches(overlay, 42, 0x800A, 4096, 0, 0, 19)
+        || CTLauncherOverlayEventMatches(overlay, 42, 0x800B, 4097, 0, 0, 19)
+        || CTLauncherOverlayEventMatches(overlay, 42, 0x800B, 4096, 1, 0, 19)
+        || CTLauncherOverlayEventMatches(overlay, 42, 0x800B, 4096, 0, 1, 19)
+        || CTLauncherOverlayEventMatches(overlay, 42, 0x800B, 4096, 0, 0, 18)
+        throw Error("Trainer overlay accepted an unrelated WinEvent.")
+    overlay.Tracking.PID := 790
+    if CTLauncherOverlayEventMatches(overlay, 42, 0x800B, 4096, 0, 0, 19)
+        throw Error("Trainer overlay accepted a foreign hook PID.")
+    overlay.Tracking.PID := 789, overlay.Shown := false
+    if CTLauncherOverlayEventMatches(overlay, 42, 0x800B, 4096, 0, 0, 19)
+        throw Error("Hidden Trainer overlay accepted a move event.")
+    spec := CTLauncherOverlaySpec(), view := CTLauncherOverlayView(host)
+    if spec.Width != 460 || spec.Blocks.Length != 15 || spec.Blocks[1].Cells[1].Copy != "Character Trainer"
+        || spec.Blocks[3].Kind != "keypair" || spec.Blocks[5].Kind != "portrait"
+        || spec.Blocks[5].Size != 72 || view["toggle"].Copy != "F8" || view["restart"].Copy != "F9"
+        || view["status"].Copy != "Preparing trainer..." || view["stage1"].Color != "83B98B"
+        || view["stage2"].Color != "E6BD61" || view["stage3"].Copy != ""
+        || !InStr(view["detail"].Copy, "1s")
+        || ResolveNativeMacroOverlayCell(spec.Blocks[6].Cells[1], view, game, "heading").Copy != "Fixture"
+        throw Error("Approved Trainer overlay presentation model changed.")
+    host.Phase := "running", host.Progress := {Mode: "loop", Index: 1, Done: 0, WaitMs: 0, RebootMs: 65000}
+    view := CTLauncherOverlayView(host)
+    if view["status"].Copy != "Trainer running..." || view["fishing"].Copy != "Reboot in 00:01:05"
+        || view["fishkey"].Copy != "Fishing with LCtrl" || view["stage1"].Color != "E6BD61"
+        throw Error("Trainer overlay run status or reboot countdown changed.")
+}

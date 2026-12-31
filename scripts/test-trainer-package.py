@@ -120,6 +120,31 @@ class TrainerPackageTests(unittest.TestCase):
         self.assertIn("global NativeMacroPanel\n    if LegacyExtensionsRetired()\n        return", legacy)
         self.assertIn("CheckNativeTrainerListOwner()", read("scripts/trainer-dialog-fixtures.ahk"))
 
+    def test_native_overlay_owner_boundary(self):
+        root = Path(__file__).resolve().parents[1]
+        read = lambda path: (root / path).read_text(encoding="utf-8-sig")
+        launcher = read("tes3np.ahk")
+        worker = read("tes3np-trainer-worker.ahk")
+        native = read("src/trainer/overlay.ahk")
+        shared = read("src/ui/session-overlay.ahk")
+        legacy = read("src/ui/macros.ahk")
+        directive = "#Include src\\ui\\session-overlay.ahk"
+        self.assertEqual(launcher.count(directive), 1)
+        self.assertNotIn(directive, worker)
+        self.assertIn("CallbackCreate(CTLauncherOverlayLocationChange)", native)
+        self.assertIn("TrackSessionOverlay(overlay, host.Record.HWND, callback, host.Record.PID)", native)
+        self.assertNotIn("TrackNativeMacroOverlay(", native)
+        self.assertNotIn("CTLauncherOverlayLocation", legacy)
+        for token in ("MacroSessionLinks", "ReadNativeMacroOverlayView(", "FileRead(", "WinActive("):
+            self.assertNotIn(token, shared)
+        self.assertIn("PositionGameLoginProgress(overlay.Window.Hwnd", shared)
+        self.assertIn("TrackSessionOverlay(overlay, hwnd, callback, expectedPid := 0)", shared)
+        self.assertIn("CTWorkerExactLive(host.Identity, -1, host.Process, host.Game)", native)
+        self.assertIn("NativeTrainerOverlay.Overlay == expectedOverlay", native)
+        self.assertIn("overlay.OwnerHost == host", native)
+        self.assertIn("overlay.Tracking.ThreadId = threadId", native)
+        self.assertIn("CheckNativeTrainerOverlay()", launcher)
+
     def test_invalid_executable(self):
         for data in (b"", b"MZ" + bytes(100), bytes(100)):
             with self.subTest(data=data), self.assertRaises(ValueError):

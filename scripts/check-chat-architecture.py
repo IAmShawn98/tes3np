@@ -2376,7 +2376,8 @@ legacy_macro_ui = (ROOT / "src" / "ui" / "macros.ahk").read_text(encoding="utf-8
 ordered_list_ui = (ROOT / "src" / "ui" / "ordered-list.ahk").read_text(encoding="utf-8-sig")
 list_view_model = (ROOT / "src" / "data" / "list-view-model.ahk").read_text(encoding="utf-8-sig")
 # Historical UI contracts now span the same actual launcher include modules.
-macro_menu_ui = "\n".join((legacy_macro_ui, list_view_model, ordered_list_ui))
+session_overlay_ui = (ROOT / "src" / "ui" / "session-overlay.ahk").read_text(encoding="utf-8-sig")
+macro_menu_ui = "\n".join((legacy_macro_ui, list_view_model, ordered_list_ui, session_overlay_ui))
 expect(
     "Native panel layout replacement retains the presented backdrop until the next panel is ready",
     'previous := NativeMacroPanel.Gui' in macro_menu_ui
@@ -3157,7 +3158,8 @@ expect(
     and 'StopNativeMacroOverlayTracking(old)' in macro_menu_ui,
 )
 
-overlay_presentation = macro_menu_ui[macro_menu_ui.index("\nNativeMacroOverlayWindowVisible(hwnd)\n"):]
+overlay_presentation = "\n".join((session_overlay_ui, section_between(
+    legacy_macro_ui, "\nOnNativeMacroOverlayLocationChange(", "\nReadNativeListV2View(")))
 expect(
     "Macro overlay visibility follows the associated game instead of keyboard focus",
     'NativeMacroOverlayWindowVisible(record.HWND)' in overlay_presentation
@@ -3324,6 +3326,7 @@ native_font_paths = [
     "src/ui/login-progress.ahk",
     "src/ui/macros.ahk",
     "src/ui/ordered-list.ahk",
+    "src/ui/session-overlay.ahk",
     "src/ui/patcher.ahk",
     "src/ui/update-dialogs.ahk",
     "src/ui/update-notes.ahk",

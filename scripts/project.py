@@ -469,6 +469,7 @@ def check(allow_missing_payload: bool = False) -> None:
 
     macro = "\n".join((ROOT / path).read_text(encoding="utf-8-sig") for path in (
         "src/ui/macros.ahk", "src/data/list-view-model.ahk", "src/ui/ordered-list.ahk",
+        "src/ui/session-overlay.ahk",
     ))
     cleanup_checks = {
         "temporary build cleanup is nonfatal and isolated":

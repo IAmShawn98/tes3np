@@ -81,7 +81,20 @@ CTLauncherOverlayView(host)
 CTLauncherDestroyOverlay()
 {
     global NativeTrainerOverlay
-    DestroyNativeMacroOverlay(NativeTrainerOverlay)
+    previous := Critical("On")
+    try DestroyNativeMacroOverlay(NativeTrainerOverlay)
+    finally Critical(previous)
+}
+
+; Overlay presentation is tied to the exact host identity, not merely a
+; matching game window. The game record and worker tuple must agree.
+CTLauncherOverlayIdentityMatchesRecord(identity, record)
+{
+    if !IsObject(record)
+        return false
+    parts := StrSplit(identity, "|")
+    return parts.Length = 8 && parts[6] == String(record.PID)
+        && parts[7] == String(record.Birth) && parts[8] == String(record.HWND)
 }
 
 CTLauncherOverlayReady(host)
@@ -89,87 +102,191 @@ CTLauncherOverlayReady(host)
     return IsObject(host) && IsObject(host.Snapshot) && host.ActiveId
         && !host.Closing && (host.Phase = "armed" || host.Phase = "preparing" || host.Phase = "running"
             || host.Phase = "paused" || host.Phase = "failed")
+        && CTLauncherOverlayIdentityMatchesRecord(host.Identity, host.Record)
         && CTHostTrackedReady(host.Record) && CTWorkerExactLive(host.Identity, -1, host.Process, host.Game)
+}
+
+CTLauncherOverlayTag(overlay, host, record)
+{
+    if !IsObject(host) || host.Record != record || !CTLauncherOverlayIdentityMatchesRecord(host.Identity, record)
+        return false
+    overlay.OwnerHost := host, overlay.OwnerRecord := record
+    overlay.OwnerIdentity := host.Identity, overlay.TrainerId := host.ActiveId
+    overlay.GamePid := record.PID
+    return CTLauncherOverlayOwnerMatches(overlay, host)
+}
+
+CTLauncherOverlayOwnerMatches(overlay, host)
+{
+    return IsObject(overlay) && IsObject(host) && IsObject(host.Record)
+        && overlay.HasOwnProp("OwnerHost") && overlay.OwnerHost == host
+        && overlay.OwnerRecord == host.Record && overlay.OwnerIdentity == host.Identity
+        && overlay.TrainerId = host.ActiveId && overlay.GamePid = host.Record.PID
+        && overlay.Birth = host.Record.Birth && overlay.GameHwnd = host.Record.HWND
+        && CTLauncherOverlayIdentityMatchesRecord(host.Identity, host.Record)
+}
+
+; Called in a short critical section before changing a painted card. A
+; hidden replacement may finish after Stop or recovery switched the owner.
+CTLauncherOverlayCurrent(host, expectedOverlay)
+{
+    global NativeTrainerOwner, NativeTrainerOverlay
+    return IsObject(NativeTrainerOwner) && NativeTrainerOwner.Host == host
+        && NativeTrainerOverlay.Overlay == expectedOverlay && CTLauncherOverlayReady(host)
+        && (!IsObject(expectedOverlay) || CTLauncherOverlayOwnerMatches(expectedOverlay, host))
+}
+
+CTLauncherTrackOverlay(overlay, host)
+{
+    static callback := 0
+    if !CTLauncherOverlayOwnerMatches(overlay, host)
+        return false
+    if !callback
+        callback := CallbackCreate(CTLauncherOverlayLocationChange)
+    return TrackSessionOverlay(overlay, host.Record.HWND, callback, host.Record.PID)
 }
 
 CTLauncherOverlayTick()
 {
     global NativeTrainerOwner, NativeTrainerOverlay, AccessibilityTextSize
-    host := IsObject(NativeTrainerOwner) ? NativeTrainerOwner.Host : 0
-    candidate := 0
+    host := 0, old := 0, candidate := 0
     try
     {
-        if !CTLauncherOverlayReady(host)
+        previous := Critical("On")
+        try
         {
-            CTLauncherDestroyOverlay()
-            return
-        }
-        record := host.Record, old := NativeTrainerOverlay.Overlay
-        if IsObject(old) && (old.Birth != record.Birth || old.GameHwnd != record.HWND)
-        {
-            CTLauncherDestroyOverlay()
-            old := 0
-        }
-        if !NativeMacroOverlayWindowVisible(record.HWND)
-        {
-            HideNativeMacroOverlay(NativeTrainerOverlay)
-            return
-        }
-        WinGetClientPos(&x, &y, &w, &h, "ahk_id " record.HWND)
-        if w < 320 || h < 240
-        {
-            HideNativeMacroOverlay(NativeTrainerOverlay)
-            return
-        }
-        view := CTLauncherOverlayView(host), spec := CTLauncherOverlaySpec()
-        layoutKey := record.Birth "|" w "|" h "|" A_ScreenDPI "|" AccessibilityTextSize
-        if !IsObject(old) || old.LayoutKey != layoutKey || !UpdateNativeMacroOverlayCells(old, view, record)
-        {
-            scale := Min(A_ScreenDPI / 96, (w - 24) / spec.Width)
-            Loop 5
+            host := IsObject(NativeTrainerOwner) ? NativeTrainerOwner.Host : 0
+            if !CTLauncherOverlayReady(host)
             {
-                if scale < 0.35
-                    return
-                candidate := CreateNativeMacroOverlay(spec, view, record, scale, h - 24)
-                if candidate.Fits
-                    break
-                scale *= Min(0.92, (h - 24) / candidate.Height * 0.96)
-            }
-            if !candidate.Fits || !CTLauncherOverlayReady(host) || !PositionNativeMacroOverlay(candidate, record.HWND)
+                CTLauncherDestroyOverlay()
                 return
-            candidate.LayoutKey := layoutKey
+            }
+            record := host.Record, old := NativeTrainerOverlay.Overlay
+            if IsObject(old) && !CTLauncherOverlayOwnerMatches(old, host)
+            {
+                CTLauncherDestroyOverlay()
+                old := 0
+            }
+            if !NativeMacroOverlayWindowVisible(record.HWND)
+            {
+                HideNativeMacroOverlay(NativeTrainerOverlay)
+                return
+            }
+            WinGetClientPos(&x, &y, &w, &h, "ahk_id " record.HWND)
+            if w < 320 || h < 240
+            {
+                HideNativeMacroOverlay(NativeTrainerOverlay)
+                return
+            }
+            if IsObject(old) && (old.Width + 24 > w || old.Height + 24 > h)
+                HideNativeMacroOverlay(NativeTrainerOverlay)
+        }
+        finally Critical(previous)
+
+        view := CTLauncherOverlayView(host), spec := CTLauncherOverlaySpec()
+        portrait := GetCharacterLoginIconPath(record.CharacterSpecies, record.CharacterPortrait)
+        layoutKey := record.Birth "|" w "|" h "|" A_ScreenDPI "|" AccessibilityTextSize "|" portrait
+        previous := Critical("On")
+        try
+        {
+            if !CTLauncherOverlayCurrent(host, old)
+                return
+            if IsObject(old) && old.LayoutKey == layoutKey && UpdateNativeMacroOverlayCells(old, view, record)
+            {
+                if !PositionNativeMacroOverlay(old, record.HWND)
+                    HideNativeMacroOverlay(NativeTrainerOverlay)
+                return
+            }
+        }
+        finally Critical(previous)
+
+        ; Build and measure hidden outside the critical section. Recheck
+        ; the exact owner, worker, game and currently installed card before
+        ; revealing a replacement; do not deliberately hide a still-fit card.
+        scale := Min(A_ScreenDPI / 96, (w - 24) / spec.Width)
+        Loop 5
+        {
+            if scale < 0.35
+                return
+            candidate := CreateNativeMacroOverlay(spec, view, record, scale, h - 24, "tes3np Character Trainer Overlay")
+            if candidate.Fits
+                break
+            scale *= Min(0.92, (h - 24) / candidate.Height * 0.96)
+        }
+        if !candidate.Fits
+            return
+        candidate.LayoutKey := layoutKey
+        previous := Critical("On")
+        try
+        {
+            if !CTLauncherOverlayCurrent(host, old) || !CTLauncherOverlayTag(candidate, host, record)
+                || !PositionNativeMacroOverlay(candidate, record.HWND)
+                || !CTLauncherOverlayCurrent(host, old)
+                return
             NativeTrainerOverlay.Overlay := candidate, candidate := 0
-            TrackNativeMacroOverlay(NativeTrainerOverlay.Overlay, record.HWND)
+            ; A failed WinEvent hook remains safe: the 250 ms poll still
+            ; checks exact identity and window visibility before presentation.
+            try CTLauncherTrackOverlay(NativeTrainerOverlay.Overlay, host)
             if IsObject(old)
             {
                 StopNativeMacroOverlayTracking(old)
                 try old.Window.Destroy()
             }
         }
-        else if !PositionNativeMacroOverlay(old, record.HWND)
-            HideNativeMacroOverlay(NativeTrainerOverlay)
+        finally Critical(previous)
     }
     catch
-        CTLauncherDestroyOverlay()
+    {
+        previous := Critical("On")
+        try
+        {
+            ; An interrupted render must not destroy a successor's card.
+            if IsObject(NativeTrainerOwner) && NativeTrainerOwner.Host == host
+                CTLauncherDestroyOverlay()
+        }
+        finally Critical(previous)
+    }
     finally
     {
-        if IsObject(candidate)
+        if IsObject(candidate) && candidate.HasOwnProp("Window")
+        {
+            StopNativeMacroOverlayTracking(candidate)
             try candidate.Window.Destroy()
+        }
     }
 }
 
-CTLauncherOverlayLocation(hook, hwnd)
+; Pure filter for the native WinEvent callback. Ignore stale hook handles,
+; wrong window/thread, child accessibility objects and hidden cards.
+CTLauncherOverlayEventMatches(overlay, hook, event, hwnd, objectId, childId, threadId)
+{
+    return IsObject(overlay) && overlay.Shown && event = 0x800B && !objectId && !childId
+        && hook && hwnd && threadId && overlay.HasOwnProp("Tracking") && IsObject(overlay.Tracking)
+        && overlay.Tracking.Hook = hook && overlay.Tracking.Hwnd = hwnd
+        && overlay.Tracking.ThreadId = threadId && overlay.Tracking.PID = overlay.GamePid
+        && overlay.GameHwnd = hwnd
+}
+
+CTLauncherOverlayLocationChange(hook, event, hwnd, objectId, childId, threadId, eventTime)
 {
     global NativeTrainerOverlay, NativeTrainerOwner
-    overlay := NativeTrainerOverlay.Overlay
-    if !IsObject(overlay) || !overlay.Shown || !overlay.HasOwnProp("Tracking")
-        || !IsObject(overlay.Tracking) || overlay.Tracking.Hook != hook || overlay.Tracking.Hwnd != hwnd
-        return false
-    host := IsObject(NativeTrainerOwner) ? NativeTrainerOwner.Host : 0
-    if !CTLauncherOverlayReady(host) || host.Record.HWND != hwnd || host.Record.Birth != overlay.Birth
-        || !NativeMacroOverlayWindowVisible(hwnd)
-        HideNativeMacroOverlay(NativeTrainerOverlay)
-    else
-        try PositionNativeMacroOverlay(overlay, hwnd)
-    return true
+    previous := Critical("On")
+    try
+    {
+        overlay := NativeTrainerOverlay.Overlay
+        if !CTLauncherOverlayEventMatches(overlay, hook, event, hwnd, objectId, childId, threadId)
+            return
+        host := IsObject(NativeTrainerOwner) ? NativeTrainerOwner.Host : 0
+        if !CTLauncherOverlayOwnerMatches(overlay, host) || !CTLauncherOverlayReady(host)
+            CTLauncherDestroyOverlay()
+        else if !NativeMacroOverlayWindowVisible(hwnd) || !PositionNativeMacroOverlay(overlay, hwnd)
+            HideNativeMacroOverlay(NativeTrainerOverlay)
+    }
+    catch
+    {
+        ; No exception may escape a WinEvent callback or act on a stale card.
+        if IsSet(overlay) && IsObject(overlay) && NativeTrainerOverlay.Overlay == overlay
+            try CTLauncherDestroyOverlay()
+    }
+    finally Critical(previous)
 }

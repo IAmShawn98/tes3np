@@ -27,6 +27,7 @@
 #Include src\data\list-value-model.ahk
 #Include src\data\list-view-model.ahk
 #Include src\ui\ordered-list.ahk
+#Include src\ui\session-overlay.ahk
 #Include src\ui\macros.ahk
 #Include src\trainer\bindings.ahk
 #Include src\trainer\binding-config.ahk
@@ -82,6 +83,7 @@ if A_Args.Length && A_Args[1] = "--check"
     CheckNativeTrainerLogs()
     CheckNativeTrainerWorker()
     CheckNativeTrainerHost()
+    CheckNativeTrainerOverlay()
 }
 if A_Args.Length = 1 && A_Args[1] == "--check-trainer-worker"
     ExitApp(CTHostVerifyWorkerFile() ? 0 : 1)
