@@ -84,7 +84,7 @@ function Save-RegressionReport {
         foreach ($receipt in @($trainerGuiReceipt, $menuReceipt)) {
             if ($receipt -and (Test-Path -LiteralPath $receipt -PathType Leaf)) {
                 $lines += @(Get-Content -LiteralPath $receipt -Encoding UTF8 |
-                    Where-Object { $_ -match '^(PHASE \| [A-Za-z0-9 /-]+|TEST \| [A-Za-z0-9 /-]+ \| (START|(?:PASS|FAIL) \| [0-9]+ ms)|COMPLETE \| Compiled menu smoke test|COMPLETE \| Native Trainer GUI smoke test \| 5)$' })
+                    Where-Object { $_ -match '^(PHASE \| [A-Za-z0-9 /-]+|TEST \| [A-Za-z0-9 /-]+ \| (START|(?:PASS|FAIL) \| [0-9]+ ms)|COMPLETE \| Compiled menu smoke test|COMPLETE \| Native Trainer GUI smoke test \| 6)$' })
             }
         }
         Set-Content -LiteralPath (Join-Path $reportFolder 'regression-summary.txt') -Value $lines -Encoding UTF8

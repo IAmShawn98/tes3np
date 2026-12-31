@@ -3562,7 +3562,7 @@ expect(
     and local_build_batch.count('if /i not "%~1"=="/noninteractive" pause') == 2
     and in_order(local_development_build, 'call "Build tes3np.bat" /noninteractive',
                  "if ($LASTEXITCODE -ne 0)", "python scripts/check-windows-package.py",
-                 "PASS: Fresh canonical launcher installation verified.", "if (!$NoLaunch)"),
+                 "PASS: Fresh development launcher and Trainer worker installation verified.", "if (!$NoLaunch)"),
 )
 expect(
     "Ordered list data checks stay resource-free; themed editor smoke runs after resource initialization",

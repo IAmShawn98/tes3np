@@ -32,7 +32,7 @@ function Assert-MatchingFile($source, $installed) {
 
 Push-Location -LiteralPath $root
 try {
-    if (Get-Process -Name 'tes3np','tes3mp','tes3np.ChatHost' -ErrorAction SilentlyContinue) {
+    if (Get-Process -Name 'tes3np','tes3mp','tes3np.ChatHost','tes3np-trainer-worker' -ErrorAction SilentlyContinue) {
         throw 'Close the launcher, Chat Host and all TES3MP game clients before rebuilding.'
     }
     $currentBranch = git branch --show-current
@@ -88,7 +88,13 @@ try {
 
     $dist = Join-Path $root 'dist\local-build'
     Assert-MatchingFile (Join-Path $dist 'tes3np.exe') (Join-Path $root 'tes3np.exe')
-    foreach ($folder in @('client','runtime','licenses','chat-host')) {
+    Assert-MatchingFile (Join-Path $dist 'tes3np-trainer-worker.exe') (Join-Path $root 'tes3np-trainer-worker.exe')
+    # The development ZIP is native-only. Existing old installed interpreters
+    # are retained untouched; an extracted native ZIP must not contain one.
+    if (Test-Path -LiteralPath (Join-Path $dist 'runtime')) {
+        throw 'Unexpected standalone runtime in native development package.'
+    }
+    foreach ($folder in @('client','licenses','chat-host')) {
         $sourceFolder = Join-Path $dist $folder
         if (!(Test-Path -LiteralPath $sourceFolder -PathType Container)) { throw "Missing extracted folder: $folder" }
         foreach ($file in Get-ChildItem -LiteralPath $sourceFolder -Recurse -File -Force) {
@@ -96,7 +102,7 @@ try {
             Assert-MatchingFile $file.FullName (Join-Path $root $relative)
         }
     }
-    Write-Host 'PASS: Fresh canonical launcher installation verified.' -ForegroundColor Green
+    Write-Host 'PASS: Fresh development launcher and Trainer worker installation verified.' -ForegroundColor Green
     if (!$NoLaunch) { Start-Process -FilePath (Join-Path $root 'tes3np.exe') -WorkingDirectory $root }
 } finally {
     $env:TES3NP_MARKERLESS_CONSOLE_EXE = $oldExe

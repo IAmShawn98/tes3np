@@ -90,6 +90,22 @@ class TrainerPackageTests(unittest.TestCase):
         self.assertIn("--require-console-client --legacy-update-compatibility", publisher)
         self.assertNotIn(package.LEGACY_RUNTIME, package.REQUIRED_FILES)
 
+    def test_native_local_install_and_gui_report(self):
+        root = Path(__file__).resolve().parents[1]
+        read = lambda path: (root / path).read_text(encoding="utf-8-sig")
+        local = read("scripts/build-local-development.ps1")
+        build = read("scripts/build-windows.ps1")
+        report = build.split("function Save-RegressionReport", 1)[1].split("function GetOfficialRelease", 1)[0]
+        self.assertIn(r"COMPLETE \| Native Trainer GUI smoke test \| 6", report)
+        self.assertNotIn(r"COMPLETE \| Native Trainer GUI smoke test \| 5", report)
+        self.assertIn("Assert-MatchingFile (Join-Path $dist 'tes3np-trainer-worker.exe') (Join-Path $root 'tes3np-trainer-worker.exe')", local)
+        self.assertIn("if (Test-Path -LiteralPath (Join-Path $dist 'runtime'))", local)
+        self.assertIn("foreach ($folder in @('client','licenses','chat-host'))", local)
+        self.assertNotIn("'client','runtime','licenses','chat-host'", local)
+        self.assertIn("'tes3np-trainer-worker' -ErrorAction SilentlyContinue", local)
+        self.assertIn("if (!$NoLaunch)", local)
+        self.assertIn("--require-console-client", local)
+
     def test_native_list_modules_and_owner_boundary(self):
         root = Path(__file__).resolve().parents[1]
         read = lambda path: (root / path).read_text(encoding="utf-8-sig")
