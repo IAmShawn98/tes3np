@@ -270,6 +270,46 @@ class TrainerPackageTests(unittest.TestCase):
                           'CTLauncherOverlayTick(', 'CheckExtensionReviewInputDispatch('):
             self.assertNotIn(forbidden, gui)
 
+    def test_fixture_only_native_confirmation_automation(self):
+        root = Path(__file__).resolve().parents[1]
+        gui = (root / "scripts/trainer-gui-fixtures.ahk").read_text(encoding="utf-8-sig")
+        dialogs = (root / "src/trainer/dialogs.ahk").read_text(encoding="utf-8-sig")
+        action = gui.split("CTGuiFixturePromptAction(owner, control, title, copy, button, predicate, step)", 1)[1].split("CTGuiFixturePrompt(panel", 1)[0]
+        match = gui.split("CTGuiFixtureMatchPrompt(state, handle, activating := false)", 1)[1].split("CTGuiFixtureReply(state)", 1)[0]
+        hook = gui.split("CTGuiFixturePromptHook(state, code, wParam, lParam)", 1)[1].split("CTGuiFixturePromptAction(owner", 1)[0]
+        for token in ('A_Args[1] = "--check-trainer-gui"', 'InStr(AppDataDirectory, A_Temp',
+                      'CallbackCreate(CTGuiFixturePromptHook.Bind(state), "F", 3)',
+                      'SetWindowsHookExW", "Int", 5, "Ptr", callback, "Ptr", 0',
+                      '"UInt", state.ThreadId', 'SetTimer(reply, 25)', 'SetTimer(reply, 0)',
+                      'state.Posted && predicate.Call()', '!DllCall("IsWindow", "Ptr", state.Hwnd)',
+                      'state.Armed := false', 'UnhookWindowsHookEx', 'CallbackFree(callback)'):
+            self.assertIn(token, action)
+        for token in ('!state.Armed || state.Posted', 'pid != state.Pid || threadId != state.ThreadId',
+                      'CTGuiFixtureWindowText(handle, true) != "#32770"',
+                      'CTGuiFixtureWindowText(handle) == state.Title',
+                      'GetWindow", "Ptr", handle, "UInt", 4, "Ptr") != state.Owner',
+                      'CTGuiFixtureWindowText(child) == state.Copy',
+                      'GetDlgItem", "Ptr", handle, "Int", state.Button',
+                      'CTGuiFixtureWindowText(button, true) != "Button"',
+                      'PostMessageW", "Ptr", button, "UInt", 0x00F5'):
+            self.assertIn(token, match)
+        self.assertLess(match.index("if !expectedCopy"), match.index("PostMessageW"))
+        self.assertLess(match.index("PostMessageW"), match.index("state.Posted := true"))
+        self.assertIn("if code = 5", hook)
+        self.assertIn("CTGuiFixtureMatchPrompt(state, wParam, true)", hook)
+        self.assertIn("CallNextHookEx", hook)
+        for copy in ("Trainer saved.", "Trainer settings saved.", "Delete the Character Trainer's own activity and error logs?"):
+            self.assertIn('"' + copy + '"', dialogs)
+            self.assertIn('"' + copy + '"', gui)
+        self.assertIn('"Save Trainer confirmation"', gui)
+        self.assertIn('"Save Settings confirmation"', gui)
+        self.assertIn('"Decline Clear Logs confirmation"', gui)
+        self.assertIn('Native Trainer control did not complete its action: " step', gui)
+        self.assertNotIn("CTGuiFixturePromptHook", dialogs)
+        self.assertNotIn("SendInput(", gui)
+        self.assertNotIn("WinActivate(", gui)
+        self.assertNotIn("ControlSend(", gui)
+
     def test_invalid_executable(self):
         for data in (b"", b"MZ" + bytes(100), bytes(100)):
             with self.subTest(data=data), self.assertRaises(ValueError):

@@ -36,14 +36,15 @@ CTGuiFixtureButton(panel, caption)
     return found
 }
 
-CTGuiFixtureActivate(control, predicate, mouse := false)
+CTGuiFixtureActivate(control, predicate, mouse := false, step := "themed control")
 {
     global PressedButton, ButtonFaces
+    WriteMenuSmokeProgress("STEP | Trainer | " step " | START")
     handle := control.Hwnd
     CTGuiFixtureAssert(ButtonFaces.Has(handle) && control.Enabled && control.Visible
         && DllCall("IsWindowVisible", "Ptr", handle)
         && DllCall("IsWindowEnabled", "Ptr", ButtonFaces[handle].Window),
-        "Native Trainer control was not ready for input.")
+        "Native Trainer control was not ready for input: " step)
     if mouse
     {
         CTGuiFixtureAssert(!PressedButton && !DllCall("GetCapture", "Ptr"), "Trainer input inherited capture.")
@@ -58,40 +59,151 @@ CTGuiFixtureActivate(control, predicate, mouse := false)
     else
         CTGuiFixtureAssert(DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int"),
             "Trainer button key could not be posted.")
-    CTGuiFixtureWait(predicate, "Native Trainer control did not complete its action.")
-    CTGuiFixtureAssert(!PressedButton && !DllCall("GetCapture", "Ptr"), "Trainer action retained capture.")
+    CTGuiFixtureWait(predicate, "Native Trainer control did not complete its action: " step)
+    CTGuiFixtureAssert(!PressedButton && !DllCall("GetCapture", "Ptr"), "Trainer action retained capture: " step)
+    WriteMenuSmokeProgress("STEP | Trainer | " step " | PASS")
 }
 
-; Only the exact same-process, owner-bound standard Windows dialog can be
-; answered. Never send desktop-wide keys or acknowledge an unrelated prompt.
-CTGuiFixtureReply(owner, title, button, state)
+; Only the exact same-process, same-thread, owner-bound standard Windows
+; dialog can be answered. The native activation hook is required because a
+; deferred themed action can enter a blocking MsgBox before the fixture's
+; ordinary AHK polling timer is scheduled. Never post desktop-wide keys.
+CTGuiFixtureWindowText(handle, className := false)
 {
-    if state.Seen
-        return
-    for handle in WinGetList(title " ahk_class #32770 ahk_pid " DllCall("GetCurrentProcessId", "UInt"))
+    if className
+        capacity := 64
+    else
+        capacity := DllCall("user32\GetWindowTextLengthW", "Ptr", handle, "Int") + 1
+    if capacity < 1 || capacity > 512
+        return ""
+    chars := Buffer(capacity * 2, 0)
+    length := className
+        ? DllCall("user32\GetClassNameW", "Ptr", handle, "Ptr", chars, "Int", capacity, "Int")
+        : DllCall("user32\GetWindowTextW", "Ptr", handle, "Ptr", chars, "Int", capacity, "Int")
+    return length > 0 ? StrGet(chars, length, "UTF-16") : ""
+}
+
+CTGuiFixtureMatchPrompt(state, handle, activating := false)
+{
+    if !state.Armed || state.Posted || !handle || !DllCall("IsWindow", "Ptr", handle)
+        return false
+    pid := 0
+    threadId := DllCall("GetWindowThreadProcessId", "Ptr", handle, "UInt*", &pid, "UInt")
+    if pid != state.Pid || threadId != state.ThreadId
+        || CTGuiFixtureWindowText(handle, true) != "#32770"
+        || !(CTGuiFixtureWindowText(handle) == state.Title)
+        return false
+    if DllCall("GetWindow", "Ptr", handle, "UInt", 4, "Ptr") != state.Owner
     {
-        if WinGetTitle("ahk_id " handle) != title || DllCall("GetWindow", "Ptr", handle, "UInt", 4, "Ptr") != owner
-            continue
-        child := DllCall("GetDlgItem", "Ptr", handle, "Int", button, "Ptr")
-        if !child || !DllCall("IsWindowVisible", "Ptr", handle)
-            continue
-        if DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0111, "Ptr", button, "Ptr", child, "Int")
-            state.Seen := true
-        return
+        state.Result := "expected title but wrong owner"
+        return false
     }
+    ; At HCBT_ACTIVATE the dialog is about to become active. Its child
+    ; controls already exist even if visibility has not yet been applied.
+    if !activating && !DllCall("IsWindowVisible", "Ptr", handle)
+        return false
+    child := DllCall("GetWindow", "Ptr", handle, "UInt", 5, "Ptr")
+    expectedCopy := false
+    while child
+    {
+        if CTGuiFixtureWindowText(child, true) = "Static" && CTGuiFixtureWindowText(child) == state.Copy
+        {
+            expectedCopy := true
+            break
+        }
+        child := DllCall("GetWindow", "Ptr", child, "UInt", 2, "Ptr")
+    }
+    if !expectedCopy
+    {
+        state.Result := "expected title and owner but wrong confirmation copy"
+        return false
+    }
+    button := DllCall("GetDlgItem", "Ptr", handle, "Int", state.Button, "Ptr")
+    if !button || CTGuiFixtureWindowText(button, true) != "Button"
+        || !DllCall("IsWindowEnabled", "Ptr", button)
+    {
+        state.Result := "expected confirmation button unavailable"
+        return false
+    }
+    ; BM_CLICK is posted to the actual, exact standard button. The activation
+    ; has completed when the queued message is delivered. Do not send Enter
+    ; to the foreground or acknowledge an error with merely the same title.
+    if !DllCall("PostMessageW", "Ptr", button, "UInt", 0x00F5, "Ptr", 0, "Ptr", 0, "Int")
+    {
+        state.Result := "confirmation button message could not be posted"
+        return false
+    }
+    state.Posted := true, state.Hwnd := handle, state.Result := activating ? "native activation" : "same-thread polling"
+    return true
 }
 
-CTGuiFixturePromptAction(owner, control, title, button, predicate)
+CTGuiFixtureReply(state)
 {
-    state := {Seen: false}
-    reply := CTGuiFixtureReply.Bind(owner.Hwnd, title, button, state)
-    SetTimer(reply, 25)
+    if !state.Armed || state.Posted
+        return
+    ; Fallback for a dialog that was already visible when activation was
+    ; observed. Raw identity checks in the matcher are still mandatory.
+    for handle in WinGetList("ahk_class #32770 ahk_pid " state.Pid)
+        if CTGuiFixtureMatchPrompt(state, handle)
+            return
+}
+
+CTGuiFixturePromptHook(state, code, wParam, lParam)
+{
+    ; WH_CBT is attached only to this script's native GUI thread. Do not
+    ; block activation, throw across the callback boundary, or install a
+    ; system-wide hook. The fallback may still observe an initialized dialog.
+    if code = 5 ; HCBT_ACTIVATE
+    {
+        try CTGuiFixtureMatchPrompt(state, wParam, true)
+        catch
+            state.Result := "native confirmation observer failed"
+    }
+    return DllCall("user32\CallNextHookEx", "Ptr", 0, "Int", code,
+        "UPtr", wParam, "Ptr", lParam, "Ptr")
+}
+
+CTGuiFixturePromptAction(owner, control, title, copy, button, predicate, step)
+{
+    global AppDataDirectory
+    CTGuiFixtureAssert(A_Args.Length && A_Args[1] = "--check-trainer-gui"
+        && InStr(AppDataDirectory, A_Temp "\tes3np-launcher-check-") = 1,
+        "Automatic confirmation is restricted to the disposable Trainer GUI fixture.")
+    CTGuiFixtureAssert(control.Gui.Hwnd = owner.Hwnd && DllCall("IsWindowEnabled", "Ptr", owner.Hwnd)
+        && control.Enabled && control.Visible, "Confirmation fixture owner must start enabled and ready.")
+    state := {Owner: owner.Hwnd, Title: title, Copy: copy, Button: button,
+        ThreadId: DllCall("GetCurrentThreadId", "UInt"), Pid: DllCall("GetCurrentProcessId", "UInt"),
+        Armed: true, Posted: false, Hwnd: 0, Result: "expected native confirmation not observed"}
+    ; Callback is fast only because the hook is installed on the known
+    ; current OS thread, and it performs bounded native reads and posting.
+    callback := CallbackCreate(CTGuiFixturePromptHook.Bind(state), "F", 3)
+    hook := 0, reply := CTGuiFixtureReply.Bind(state)
     try
     {
-        CTGuiFixtureActivate(control, () => state.Seen && predicate.Call())
-        CTGuiFixtureAssert(state.Seen, "Expected native Windows confirmation was not presented.")
+        hook := DllCall("user32\SetWindowsHookExW", "Int", 5, "Ptr", callback, "Ptr", 0,
+            "UInt", state.ThreadId, "Ptr")
+        CTGuiFixtureAssert(hook, "Could not install fixture-only native confirmation observer.")
+        SetTimer(reply, 25)
+        CTGuiFixtureActivate(control, () => state.Posted && predicate.Call(), false, step)
+        CTGuiFixtureAssert(state.Posted && state.Hwnd && !DllCall("IsWindow", "Ptr", state.Hwnd),
+            "Expected native Windows confirmation was not automatically closed: " step)
+        WriteMenuSmokeProgress("STEP | Trainer | " step " | automatic reply via " state.Result)
     }
-    finally SetTimer(reply, 0)
+    catch Error as err
+    {
+        throw Error(err.Message " (confirmation: " state.Result ")")
+    }
+    finally
+    {
+        state.Armed := false
+        SetTimer(reply, 0)
+        ; The hook's callback stays alive if unhooking unexpectedly fails;
+        ; this disposable test process will terminate rather than expose
+        ; Windows to a freed callback pointer.
+        if hook && !DllCall("user32\UnhookWindowsHookEx", "Ptr", hook, "Int")
+            throw Error("Could not remove fixture-only native confirmation observer.")
+        CallbackFree(callback)
+    }
 }
 
 CTGuiFixturePrompt(panel, owner, parchment)
@@ -174,31 +286,31 @@ CTGuiFixtureEditor(controller)
 {
     global AppDataDirectory
     panel := controller.Panel, before := CTStorageLoad(), hash := SHA256File(CTStoragePath(AppDataDirectory))
-    CTGuiFixtureActivate(panel.Create, () => IsObject(controller.Modal) && !controller.Busy)
+    CTGuiFixtureActivate(panel.Create, () => IsObject(controller.Modal) && !controller.Busy, false, "Create draft")
     context := controller.Modal
     contextHandles := CTGuiFixturePrompt(context.Gui, controller.Page, true)
     CTGuiFixtureAssert(context.Draft.Creating && context.Edits["name"].Value = ""
         && context.Grid.Slots.Length = 10, "Create Trainer did not open a blank ten-slot draft.")
-    CTGuiFixtureActivate(context.Grid.Slots[2], () => InStr(context.Grid.Slots[2].Text, "#1"))
-    CTGuiFixtureActivate(context.Grid.Slots[1], () => InStr(context.Grid.Slots[1].Text, "#2"), true)
-    CTGuiFixtureActivate(context.Grid.Next, () => context.Draft.Direction = 1)
+    CTGuiFixtureActivate(context.Grid.Slots[2], () => InStr(context.Grid.Slots[2].Text, "#1"), false, "Assign first quick key")
+    CTGuiFixtureActivate(context.Grid.Slots[1], () => InStr(context.Grid.Slots[1].Text, "#2"), true, "Assign second quick key")
+    CTGuiFixtureActivate(context.Grid.Next, () => context.Draft.Direction = 1, false, "Start page-key assignment")
     CTGuiFixtureAssert(!context.Grid.Left.Enabled && !context.Grid.Right.Enabled,
         "Quick Key assignment allowed normal browsing.")
-    CTGuiFixtureActivate(context.Grid.Previous, () => !context.Draft.Direction)
-    CTGuiFixtureActivate(CTGuiFixtureButton(context.Gui, "Cancel"), () => context.Closed)
+    CTGuiFixtureActivate(context.Grid.Previous, () => !context.Draft.Direction, false, "Cancel page-key assignment")
+    CTGuiFixtureActivate(CTGuiFixtureButton(context.Gui, "Cancel"), () => context.Closed, false, "Cancel draft")
     CTGuiFixtureAssertGone(contextHandles)
     CTGuiFixtureAssert(DllCall("IsWindowEnabled", "Ptr", controller.Page.Hwnd)
         && CTStorageSame(before, CTStorageLoad()) && SHA256File(CTStoragePath(AppDataDirectory)) = hash,
         "Cancel Create Trainer changed the library or left its owner locked.")
 
-    CTGuiFixtureActivate(panel.Rows[1].Edit, () => IsObject(controller.Modal) && !controller.Modal.Closed && !controller.Busy)
+    CTGuiFixtureActivate(panel.Rows[1].Edit, () => IsObject(controller.Modal) && !controller.Modal.Closed && !controller.Busy, false, "Open existing draft")
     context := controller.Modal
     contextHandles := CTGuiFixturePrompt(context.Gui, controller.Page, true)
     CTGuiFixtureAssert(!context.Draft.Creating && context.Draft.Id = 6 && context.Edits["name"].Value = before.Profiles[6].Name,
         "Edit opened the wrong saved Trainer.")
     context.Edits["name"].Value := "Edited native fixture"
     launchList := CTGuiFixtureButton(context.Gui, "Action List")
-    CTGuiFixtureActivate(launchList, () => IsObject(context.ListEditor))
+    CTGuiFixtureActivate(launchList, () => IsObject(context.ListEditor), false, "Open Action List")
     editor := context.ListEditor
     editorHandles := CTGuiFixturePrompt(editor.Gui, context.Gui, true)
     CTGuiFixtureAssert(editor.Lists.Length = 2 && editor.Spec.Names[1] = "Run Once At Start"
@@ -210,42 +322,43 @@ CTGuiFixtureEditor(controller)
     height := DllCall("SendMessageW", "Ptr", row.Hwnd, "UInt", 0x01A1, "Ptr", 0, "Ptr", 0, "Int")
     CTGuiFixtureAssert(height > 4 && DllCall("PostMessageW", "Ptr", row.Hwnd, "UInt", 0x0203,
         "Ptr", 1, "Ptr", 5 | ((height // 2) << 16), "Int"), "Trainer property row input failed.")
-    CTGuiFixtureWait(() => IsObject(editor.Child), "Trainer property dialog did not open from its row.")
+    CTGuiFixtureWait(() => IsObject(editor.Child), "Trainer property dialog did not open from its row: Open property row.")
     child := editor.Child
     childHandles := CTGuiFixturePrompt(child.Gui, editor.Gui, false)
     originalName := child.DraftName
-    CTGuiFixtureActivate(child.Buttons["edit-property"], () => IsObject(child.Detail))
+    CTGuiFixtureActivate(child.Buttons["edit-property"], () => IsObject(child.Detail), false, "Open property detail")
     detail := child.Detail
     detailHandles := CTGuiFixturePrompt(detail.Gui, child.Gui, false)
     detail.Edit.Value := "Cancelled property value"
-    CTGuiFixtureActivate(detail.Buttons["cancel"], () => detail.Closed && !IsObject(child.Detail))
+    CTGuiFixtureActivate(detail.Buttons["cancel"], () => detail.Closed && !IsObject(child.Detail), false, "Cancel property detail")
     CTGuiFixtureAssertGone(detailHandles)
     CTGuiFixtureAssert(child.DraftName = originalName && DllCall("IsWindowEnabled", "Ptr", child.Gui.Hwnd)
         && !DllCall("IsWindowEnabled", "Ptr", editor.Gui.Hwnd), "Detail Cancel changed the property draft or unlocked the grandparent.")
-    CTGuiFixtureActivate(child.Buttons["cancel"], () => child.Closed && !IsObject(editor.Child))
+    CTGuiFixtureActivate(child.Buttons["cancel"], () => child.Closed && !IsObject(editor.Child), false, "Cancel property")
     CTGuiFixtureAssertGone(childHandles)
     CTGuiFixtureAssert(DllCall("IsWindowEnabled", "Ptr", editor.Gui.Hwnd)
         && !DllCall("IsWindowEnabled", "Ptr", context.Gui.Hwnd), "Property cancel did not restore only its immediate owner.")
-    CTGuiFixtureActivate(editor.Buttons["duplicate"], () => editor.Lists[1].Length = 2)
+    CTGuiFixtureActivate(editor.Buttons["duplicate"], () => editor.Lists[1].Length = 2, false, "Duplicate action")
     CTGuiFixtureAssert(editor.Lists[1][1].Id != editor.Lists[1][2].Id, "Duplicate action reused its source instance ID.")
     editor.BoundEdit.Value := 11
-    CTGuiFixtureActivate(editor.Buttons["cancel"], () => editor.Closed && !IsObject(context.ListEditor))
+    CTGuiFixtureActivate(editor.Buttons["cancel"], () => editor.Closed && !IsObject(context.ListEditor), false, "Cancel Action List")
     CTGuiFixtureAssertGone(editorHandles)
     CTGuiFixtureAssert(context.Edits["interval"].Value = before.Profiles[6].Interval
         && DllCall("IsWindowEnabled", "Ptr", context.Gui.Hwnd), "List Cancel staged changes or left its editor locked.")
 
-    CTGuiFixtureActivate(launchList, () => IsObject(context.ListEditor))
+    CTGuiFixtureActivate(launchList, () => IsObject(context.ListEditor), false, "Open Action List")
     editor := context.ListEditor
     editorHandles := CTGuiFixturePrompt(editor.Gui, context.Gui, true)
     CTGuiFixtureAssert(editor.Lists[1].Length = 1 && editor.BoundEdit.Value = before.Profiles[6].Interval,
         "Cancelled Action List changed its reopened draft.")
     editor.BoundEdit.Value := 9
-    CTGuiFixtureActivate(editor.Buttons["apply"], () => editor.Closed && !IsObject(context.ListEditor))
+    CTGuiFixtureActivate(editor.Buttons["apply"], () => editor.Closed && !IsObject(context.ListEditor), false, "Apply staged Action List")
     CTGuiFixtureAssertGone(editorHandles)
     CTGuiFixtureAssert(context.Edits["interval"].Value = 9 && context.Draft.Timings["FishingSeconds"] = 9
         && SHA256File(CTStoragePath(AppDataDirectory)) = hash, "Apply failed to stage the interval or wrote the library early.")
     save := CTGuiFixtureButton(context.Gui, "Save Trainer")
-    CTGuiFixturePromptAction(context.Gui, save, "Character Trainer", 1, () => context.Closed && !IsObject(controller.Modal))
+    CTGuiFixturePromptAction(context.Gui, save, "Character Trainer", "Trainer saved.", 1,
+        () => context.Closed && !IsObject(controller.Modal), "Save Trainer confirmation")
     CTGuiFixtureAssertGone(contextHandles)
     saved := CTStorageLoad()
     CTGuiFixtureAssert(saved.Profiles.Length = 6 && saved.Profiles[6].Id = 6
@@ -266,7 +379,7 @@ CTGuiFixtureSettings(controller)
     nativeLog := folder "\Trainer-All-2026-01-01.log", otherLog := folder "\AutoFish-All-2026-01-01.log"
     FileAppend("native fixture", nativeLog, "UTF-8-RAW")
     FileAppend("other fixture", otherLog, "UTF-8-RAW")
-    CTGuiFixtureActivate(controller.Panel.Settings, () => IsObject(controller.Modal) && !controller.Busy)
+    CTGuiFixtureActivate(controller.Panel.Settings, () => IsObject(controller.Modal) && !controller.Busy, false, "Open Trainer Settings")
     context := controller.Modal
     contextHandles := CTGuiFixturePrompt(context.Gui, controller.Page, true)
     CTGuiFixtureAssert(context.Edits["toggle"].Value = before.Toggle && context.Edits["restart"].Value = before.Restart,
@@ -281,19 +394,19 @@ CTGuiFixtureSettings(controller)
     CTGuiFixtureAssert(setButtons = 2 && CTGuiFixtureButton(context.Gui, "Open Logs").Visible,
         "Trainer Settings lost a Set or Open Logs button.")
     clear := CTGuiFixtureButton(context.Gui, "Clear Logs")
-    CTGuiFixturePromptAction(context.Gui, clear, "Clear Trainer Logs", 7,
-        () => DllCall("IsWindowEnabled", "Ptr", context.Gui.Hwnd))
+    CTGuiFixturePromptAction(context.Gui, clear, "Clear Trainer Logs", "Delete the Character Trainer's own activity and error logs?", 7,
+        () => DllCall("IsWindowEnabled", "Ptr", context.Gui.Hwnd), "Decline Clear Logs confirmation")
     CTGuiFixtureAssert(FileRead(nativeLog, "UTF-8") = "native fixture" && FileRead(otherLog, "UTF-8") = "other fixture",
         "Declining Clear Logs changed a file.")
-    CTGuiFixtureActivate(CTGuiFixtureButton(context.Gui, "Cancel"), () => context.Closed)
+    CTGuiFixtureActivate(CTGuiFixtureButton(context.Gui, "Cancel"), () => context.Closed, false, "Cancel draft")
     CTGuiFixtureAssertGone(contextHandles)
     CTGuiFixtureAssert(CTStorageSame(before, CTStorageLoad()) && SHA256File(CTStoragePath(AppDataDirectory)) = hash
         && DllCall("IsWindowEnabled", "Ptr", controller.Page.Hwnd), "Settings Cancel changed data or left the book locked.")
     CTGuiFixtureActivate(controller.Panel.Settings, () => IsObject(controller.Modal) && !controller.Modal.Closed && !controller.Busy)
     context := controller.Modal
     contextHandles := CTGuiFixturePrompt(context.Gui, controller.Page, true)
-    CTGuiFixturePromptAction(context.Gui, CTGuiFixtureButton(context.Gui, "Save Settings"), "Character Trainer", 1,
-        () => context.Closed && !IsObject(controller.Modal))
+    CTGuiFixturePromptAction(context.Gui, CTGuiFixtureButton(context.Gui, "Save Settings"), "Character Trainer", "Trainer settings saved.", 1,
+        () => context.Closed && !IsObject(controller.Modal), "Save Settings confirmation")
     CTGuiFixtureAssertGone(contextHandles)
     CTGuiFixtureAssert(CTStorageSame(before, CTStorageLoad()) && SHA256File(CTStoragePath(AppDataDirectory)) = hash
         && DllCall("IsWindowEnabled", "Ptr", controller.Page.Hwnd), "Unchanged Settings Save rewrote data or left the book locked.")
