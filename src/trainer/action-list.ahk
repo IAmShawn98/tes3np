@@ -57,7 +57,7 @@ CTOpenTrainerActionList(context, *)
         editor := NativeListV2Content(popup, context, spec, view, width - 56,
             CTApplyTrainerActionList.Bind(context), CTCloseTrainerActionList.Bind(context))
         context.ListEditor := editor
-        if !AttachNativeMacroListDrag(editor) || !NativeListV2AttachControls(editor)
+        if !AttachNativeListV2Drag(editor) || !NativeListV2AttachControls(editor)
             throw Error("Could not initialize native Action List controls.")
         CTParchmentResize(popup, editor.Height)
         popup.OnEvent("Escape", CTCloseTrainerActionList.Bind(context, editor))

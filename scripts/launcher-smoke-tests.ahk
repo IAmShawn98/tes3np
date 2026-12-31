@@ -21,7 +21,7 @@ RunLauncherChecks(args)
     ; Native build probes may invoke production log and settings helpers.
     ; Give each recognized check a unique disposable root before any of those
     ; helpers run. Do not redirect normal startup or the updater handshake.
-    if args[1] ~= "^--check(?:-macro-regressions|-reset-restart-handoff|-expansion-ui|-expansion-window|-page-compositor|-cached-character-return|-owned-menu-scaling|-extension-review-input|-game-login-card)?$"
+    if args[1] ~= "^--check(?:-trainer-regressions|-macro-regressions|-reset-restart-handoff|-expansion-ui|-expansion-window|-page-compositor|-cached-character-return|-owned-menu-scaling|-extension-review-input|-game-login-card)?$"
         InitializeLauncherCheckProfile()
 
     if LauncherCheckUsesThemeFont(args)
@@ -32,6 +32,9 @@ RunLauncherChecks(args)
 
     switch args[1]
     {
+        case "--check-trainer-regressions":
+            CheckNativeTrainerRegressionFixtures()
+            ExitApp(0)
         case "--check-macro-regressions":
             CheckMacroRegressionFixtures()
             ExitApp(0)
@@ -941,6 +944,20 @@ CheckExpansionPackToggleState()
         try DirDelete(root, true)
     }
     return true
+}
+
+; Dedicated resource-free native and shared control gate. The full historical
+; --check suite remains mandatory separately, including migration/recovery.
+CheckNativeTrainerRegressionFixtures()
+{
+    CheckNativeTrainerSourceFixtures()
+    if !CheckNativeListV2Data()
+        ExitApp(245)
+    if !CheckNativeMacroCopyAlignment()
+        ExitApp(252)
+    if !CheckNativeMacroStatusSpacing()
+        ExitApp(243)
+    FileAppend("COMPLETE | Native Trainer regressions | 10" Chr(10), "*")
 }
 
 CheckMacroRegressionFixtures()
@@ -9394,7 +9411,7 @@ CheckNativeListV2Window()
     try
     {
         editor := NativeListV2Content(fixtureGui, {}, fixture.Spec, view, 944)
-        if !AttachNativeMacroListDrag(editor) || !NativeListV2AttachControls(editor)
+        if !AttachNativeListV2Drag(editor) || !NativeListV2AttachControls(editor)
             return false
         if editor.ListRows.Length != 2 || editor.HasOwnProp("Mode")
             || editor.Buttons.Has("up") || editor.Buttons.Has("down")
@@ -10230,7 +10247,7 @@ CheckNativeListV2LayoutVariants()
                 if !editor.HasOwnProp("Mode") || editor.HasOwnProp("ListRows")
                     return false
                 editor.Mode.Choose(count)
-                NativeMacroListSwitch(editor)
+                NativeListV2ModeSwitch(editor)
             }
             NativeListV2Choose(editor, 5), NativeListV2Action(editor, "add")
             if editor.Lists[count].Length != 1 || editor.Lists[count][1].Kind != "fixed"
@@ -10262,9 +10279,9 @@ CheckNativeListV2ModalClose(owner, spec, view)
     popup := CreateGoldNativePrompt(owner, "Native list close fixture", 660, 620)
     try
     {
-        parent.ListEditor := NativeListV2Content(popup, parent, spec, view, 604)
+        parent.ListEditor := NativeListV2Content(popup, parent, spec, view, 604, 0, CTCloseTrainerActionList.Bind(parent))
         editor := parent.ListEditor
-        if !AttachNativeMacroListDrag(editor) || !NativeListV2AttachControls(editor)
+        if !AttachNativeListV2Drag(editor) || !NativeListV2AttachControls(editor)
             return false
         editor.ParentWasEnabled := !!DllCall("IsWindowEnabled", "Ptr", owner.Hwnd)
         DllCall("EnableWindow", "Ptr", owner.Hwnd, "Int", 0)
@@ -10292,7 +10309,8 @@ CheckNativeListV2ModalClose(owner, spec, view)
                 throw Error("Gold prompt scrollbar did not repaint at the final offset.")
         }
         popupHwnd := popup.Hwnd, backdropHwnd := popup.NativePromptBackdrop.Hwnd
-        CloseNativeMacroListEditor(parent)
+        if !NativeListV2InvokeOwner(editor, "cancel")
+            return false
         return !IsObject(parent.ListEditor)
             && !DllCall("IsWindow", "Ptr", popupHwnd)
             && !DllCall("IsWindow", "Ptr", backdropHwnd)
@@ -10303,7 +10321,7 @@ CheckNativeListV2ModalClose(owner, spec, view)
     finally
     {
         if IsObject(parent.ListEditor)
-            CloseNativeMacroListEditor(parent)
+            CTCloseTrainerActionList(parent)
         else
             try CloseGoldNativePrompt(popup)
     }

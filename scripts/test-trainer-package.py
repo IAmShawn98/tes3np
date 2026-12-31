@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import struct
+import re
 import unittest
 import zipfile
 from pathlib import Path
@@ -114,7 +115,8 @@ class TrainerPackageTests(unittest.TestCase):
         self.assertIn("ReadNativeListV2View(link, spec)", legacy)
         self.assertIn('NativeListV2InvokeOwner(editor, "apply")', ui)
         self.assertIn("NativeListV2DispatchAction(editor, action, *)", ui)
-        self.assertIn("editor.Version = 2 ? NativeListV2DispatchAction : NativeMacroListAction", legacy)
+        self.assertIn("AddNativeOrderedListButtons(popup, editor, definitions, y, contentWidth, NativeListV2DispatchAction", ui)
+        self.assertIn("AddNativeOrderedListButtons(popup, editor, definitions, y, contentWidth, NativeMacroListAction", legacy)
         self.assertIn("CTApplyTrainerActionList.Bind(context), CTCloseTrainerActionList.Bind(context)", trainer)
         self.assertNotIn("CloseNativeMacroListEditor(", trainer)
         self.assertIn("global NativeMacroPanel\n    if LegacyExtensionsRetired()\n        return", legacy)
@@ -143,7 +145,45 @@ class TrainerPackageTests(unittest.TestCase):
         self.assertIn("NativeTrainerOverlay.Overlay == expectedOverlay", native)
         self.assertIn("overlay.OwnerHost == host", native)
         self.assertIn("overlay.Tracking.ThreadId = threadId", native)
-        self.assertIn("CheckNativeTrainerOverlay()", launcher)
+        self.assertIn("CheckNativeTrainerSourceFixtures()", launcher)
+        self.assertIn("CheckNativeTrainerOverlay()", read("scripts/trainer-worker-fixtures.ahk"))
+
+    def test_native_shared_control_boundary_and_preflight(self):
+        root = Path(__file__).resolve().parents[1]
+        read = lambda path: (root / path).read_text(encoding="utf-8-sig")
+        launcher = read("tes3np.ahk")
+        worker = read("tes3np-trainer-worker.ahk")
+        legacy = read("src/ui/macros.ahk")
+        controls = read("src/ui/list-controls.ahk")
+        ui = read("src/ui/ordered-list.ahk")
+        trainer = read("src/trainer/action-list.ahk")
+        overlay = read("src/trainer/overlay.ahk")
+        legacy_functions = {name.lower() for name in re.findall(r"(?m)^([A-Za-z_]\w*)\([^\n]*\)\n\{", legacy)}
+        for source in (controls, ui, trainer, overlay, read("src/ui/session-overlay.ahk")):
+            words = {name.lower() for name in re.findall(r"\b[A-Za-z_]\w*\b", source)}
+            self.assertFalse(words & legacy_functions)
+        directive = "#Include src\\ui\\list-controls.ahk"
+        self.assertEqual(launcher.count(directive), 1)
+        self.assertNotIn(directive, worker)
+        self.assertIn("AttachNativeListV2Drag(editor)", trainer)
+        self.assertIn("NativeListV2ModeSwitch.Bind(editor)", ui)
+        self.assertIn("NativeListV2RefreshRows, NativeListV2UpdateActions", ui)
+        self.assertIn("handler.Bind(editor, definition[1])", controls)
+        smoke = read("scripts/launcher-smoke-tests.ahk")
+        build = read("scripts/build-windows.ps1")
+        self.assertIn('case "--check-trainer-regressions":', smoke)
+        self.assertIn("COMPLETE | Native Trainer regressions | 10", smoke)
+        self.assertIn("--check-trainer-regressions", build)
+        self.assertIn("-RequiredReceipt", build.split("'Resource-free Trainer validation'", 1)[1].split("$smokeSource", 1)[0])
+        self.assertIn("CheckMacroRegressionFixtures()", smoke)
+        self.assertIn("CheckOfficialExtensionCatalogContracts, CheckExtensionEnvironmentFixture", smoke)
+        self.assertIn("CheckNativeListV2ModalClose(fixtureGui, fixture.Spec, view)", smoke)
+        self.assertIn("CTCloseTrainerActionList.Bind(parent)", smoke)
+        self.assertIn('NativeListV2InvokeOwner(editor, "cancel")', smoke)
+        self.assertIn("CheckNativeTrainerSharedControls()", read("scripts/trainer-dialog-fixtures.ahk"))
+        self.assertIn("'Launcher source preflight'", build)
+        self.assertIn("'Staged launcher source preflight'", build)
+        self.assertIn("'Compiled launcher --check'", build)
 
     def test_invalid_executable(self):
         for data in (b"", b"MZ" + bytes(100), bytes(100)):

@@ -1299,7 +1299,7 @@ NativeListV2ControlsRowPlan(width, choice, first, second)
 NativeListV2FramedActions(editor, y, width, metrics)
 {
     popup := editor.Gui, definitions := editor.Spec.Content.Actions
-    nextY := AddNativeMacroListButtons(popup, editor, definitions, y, width - 32, metrics, "center")
+    nextY := AddNativeListV2Buttons(popup, editor, definitions, y, width - 32, metrics, "center")
     first := editor.Buttons[definitions[1][1]], second := editor.Buttons[definitions[2][1]]
     editor.Choice.GetPos(, &choiceY, &choiceW, &choiceH)
     first.GetPos(&firstX), second.GetPos(&secondX)
@@ -1491,7 +1491,7 @@ NativeListV2Content(popup, parent, spec, view, width, applyAction := 0, closeAct
                     height := editor.RowHeight * 7 + 4
                     editor.Rows.Move(, , , height)
                     y += height + 8
-                    y := AddNativeMacroListButtons(popup, editor, [["up", "Move up"], ["down", "Move down"]], y, width)
+                    y := AddNativeListV2Buttons(popup, editor, [["up", "Move up"], ["down", "Move down"]], y, width)
                 }
             case "choice":
                 if editor.FramedControls
@@ -1530,11 +1530,11 @@ NativeListV2Content(popup, parent, spec, view, width, applyAction := 0, closeAct
                 if editor.FramedControls
                     y := NativeListV2FramedActions(editor, y, width, sharedMetrics)
                 else if spec.HasOwnProp("Content")
-                    y := AddNativeMacroListButtons(popup, editor, spec.Content.Actions, y, width, sharedMetrics, spec.Content.ActionAlignment)
+                    y := AddNativeListV2Buttons(popup, editor, spec.Content.Actions, y, width, sharedMetrics, spec.Content.ActionAlignment)
                 else
-                    y := AddNativeMacroListButtons(popup, editor, definitions, y, modern ? width : lowerWidth, sharedMetrics)
+                    y := AddNativeListV2Buttons(popup, editor, definitions, y, modern ? width : lowerWidth, sharedMetrics)
                 if !modern
-                    y := AddNativeMacroListButtons(popup, editor, [["edit", "Edit selected"], ["remove", "Remove selected"]], y, width)
+                    y := AddNativeListV2Buttons(popup, editor, [["edit", "Edit selected"], ["remove", "Remove selected"]], y, width)
             case "field":
                 if editor.FramedControls
                 {
@@ -1587,12 +1587,12 @@ NativeListV2Content(popup, parent, spec, view, width, applyAction := 0, closeAct
                 {
                     footerMetrics := {ButtonWidth: Max(sharedMetrics.ButtonWidth, Round(width * 0.25)),
                         ButtonHeight: sharedMetrics.ButtonHeight}
-                    y := AddNativeMacroListButtons(popup, editor, spec.Content.Footer, y, lowerWidth, footerMetrics, spec.Content.FooterAlignment)
+                    y := AddNativeListV2Buttons(popup, editor, spec.Content.Footer, y, lowerWidth, footerMetrics, spec.Content.FooterAlignment)
                 }
                 else if spec.HasOwnProp("Content")
-                    y := AddNativeMacroListButtons(popup, editor, spec.Content.Footer, y, lowerWidth, sharedMetrics, spec.Content.FooterAlignment)
+                    y := AddNativeListV2Buttons(popup, editor, spec.Content.Footer, y, lowerWidth, sharedMetrics, spec.Content.FooterAlignment)
                 else
-                    y := AddNativeMacroListButtons(popup, editor, [["apply", "Apply"], ["cancel", "Cancel"]], y, lowerWidth, sharedMetrics, "center")
+                    y := AddNativeListV2Buttons(popup, editor, [["apply", "Apply"], ["cancel", "Cancel"]], y, lowerWidth, sharedMetrics, "center")
         }
     }
     editor.Height := y + (parchment ? 42 : 16)
@@ -1603,7 +1603,7 @@ NativeListV2Content(popup, parent, spec, view, width, applyAction := 0, closeAct
     }
     else
     {
-        editor.Mode.OnEvent("Change", NativeMacroListSwitch.Bind(editor))
+        editor.Mode.OnEvent("Change", NativeListV2ModeSwitch.Bind(editor))
         editor.Rows.OnEvent("Change", NativeMacroListV2Selection.Bind(editor))
     }
     editor.Choice.OnEvent("Change", NativeListV2ChoiceChanged.Bind(editor))
@@ -1862,7 +1862,7 @@ OpenNativeListV2Property(editor, mode, index, row, requiredValueOnly := false)
                     child.Properties.GetPos(, , , &height), y += height + 6
                     child.Properties.OnEvent("DoubleClick", (*) => NativeListV2PropertyAction(child, "edit-property"))
                 case "property-actions":
-                    y := AddNativeMacroListButtons(popup, child, NativeListV2PropertyButtons(content, ["edit-property"]), y, width)
+                    y := AddNativeListV2Buttons(popup, child, NativeListV2PropertyButtons(content, ["edit-property"]), y, width)
                     NativeListV2PropertyRefresh(child, 1)
                 case "route":
                     if type.Editor = "order"
@@ -1883,7 +1883,7 @@ OpenNativeListV2Property(editor, mode, index, row, requiredValueOnly := false)
                             child.Rows := popup.Add("ListBox", "x28 y" y " w" width " r5 +0x100000 Background241C12 cEDE1C9", [])
                             child.Rows.GetPos(, , , &height), y += height + 6
                             buttons := NativeListV2PropertyButtons(content, content.RouteOrder, !!child.Route.Timing.Count)
-                            y := AddNativeMacroListButtons(popup, child, buttons, y, width)
+                            y := AddNativeListV2Buttons(popup, child, buttons, y, width)
                             child.Rows.OnEvent("Change", NativeListV2RouteSelection.Bind(child))
                             if !NativeListV2AttachRouteDrag(child)
                                 throw Error("Could not initialize ordered property drag list.")
@@ -1894,9 +1894,9 @@ OpenNativeListV2Property(editor, mode, index, row, requiredValueOnly := false)
                             y += 24 + AddGoldPromptCopy(popup, 28, y, width, 24, copy["DefaultOnly"])
                         }
                         if IsObject(child.Route) && child.Route.AllowSubset
-                            y := AddNativeMacroListButtons(popup, child, NativeListV2PropertyButtons(content, ["route-remove"]), y, width)
+                            y := AddNativeListV2Buttons(popup, child, NativeListV2PropertyButtons(content, ["route-remove"]), y, width)
                         resetKey := IsObject(child.Route) && child.Route.Timing.Count ? "reset-timed" : "reset-route"
-                        y := AddNativeMacroListButtons(popup, child, NativeListV2PropertyButtons(content, [resetKey]), y, width)
+                        y := AddNativeListV2Buttons(popup, child, NativeListV2PropertyButtons(content, [resetKey]), y, width)
                     }
                 case "feedback":
                     SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
@@ -1908,7 +1908,7 @@ OpenNativeListV2Property(editor, mode, index, row, requiredValueOnly := false)
                     height += 6
                     child.Feedback.Move(, , , height), y += height + 6
                 case "footer":
-                    y := AddNativeMacroListButtons(popup, child, NativeListV2PropertyButtons(content, content.FooterOrder), y, width)
+                    y := AddNativeListV2Buttons(popup, child, NativeListV2PropertyButtons(content, content.FooterOrder), y, width)
             }
         }
         if child.Stale
@@ -2240,7 +2240,7 @@ NativeListV2OpenDetail(child, entry, index)
                     detail.Edit.GetPos(, , , &height), y += height + 6
                 case "restore":
                     if entry.HasOwnProp("Default")
-                        y := AddNativeMacroListButtons(popup, detail, NativeListV2DetailButtons(composition, ["default"], timing), y, width)
+                        y := AddNativeListV2Buttons(popup, detail, NativeListV2DetailButtons(composition, ["default"], timing), y, width)
                 case "feedback":
                     SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
                     detail.Feedback := AddGoldPromptText(popup, "x28 y" y " w" width " Background171008 +Wrap", "", true)
@@ -2250,7 +2250,7 @@ NativeListV2OpenDetail(child, entry, index)
                         height := Max(height, NativeMacroStatusHeight(detail.Feedback, copy["DetailInvalid"]))
                     detail.Feedback.Move(, , , height), y += height + 6
                 case "footer":
-                    y := AddNativeMacroListButtons(popup, detail, NativeListV2DetailButtons(composition, composition.DetailFooter, timing), y, width)
+                    y := AddNativeListV2Buttons(popup, detail, NativeListV2DetailButtons(composition, composition.DetailFooter, timing), y, width)
             }
         }
         popup.NativePromptHeight := y + 12
@@ -2409,4 +2409,39 @@ NativeListV2DetachRouteDoubleClick(child)
                 break
             }
     child.RouteHandle := 0
+}
+
+; Direct V2 bindings, including the stacked/single-list presentation used
+; by shared layout fixtures. No fall-through to the retired V1 adapter.
+AddNativeListV2Buttons(popup, editor, definitions, y, contentWidth, sharedMetrics := 0, alignment := "left")
+{
+    return AddNativeOrderedListButtons(popup, editor, definitions, y, contentWidth, NativeListV2DispatchAction, sharedMetrics, alignment)
+}
+
+NativeListV2ModeSwitch(editor, *)
+{
+    if editor.Closed || editor.Busy || editor.Mode.Value < 1 || editor.Mode.Value > editor.Lists.Length
+        return
+    editor.Index := editor.Mode.Value
+    editor.DragFrom := 0
+    SetNativeGoldCaption(editor.Feedback, "")
+    NativeListV2RefreshRows(editor, 1)
+}
+
+AttachNativeListV2Drag(editor)
+{
+    return AttachOrderedListDrag(editor, NativeListV2DragMessage)
+}
+
+NativeListV2DragMessage(editor, wParam, lParam, msg, hwnd)
+{
+    if editor.Closed || !lParam || hwnd != editor.Gui.Hwnd || editor.Busy
+        || (editor.HasOwnProp("Child") && IsObject(editor.Child))
+        return
+    handle := NumGet(lParam, A_PtrSize, "Ptr")
+    notification := NumGet(lParam, 0, "UInt")
+    if editor.HasOwnProp("ListRows")
+        return NativeListV2Drag(editor, handle, notification, lParam)
+    return NativeOrderedListSingleDrag(editor, handle, notification, lParam,
+        NativeListV2RefreshRows, NativeListV2UpdateActions)
 }

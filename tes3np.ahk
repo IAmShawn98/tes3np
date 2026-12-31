@@ -26,6 +26,7 @@
 #Include src\ui\characters.ahk
 #Include src\data\list-value-model.ahk
 #Include src\data\list-view-model.ahk
+#Include src\ui\list-controls.ahk
 #Include src\ui\ordered-list.ahk
 #Include src\ui\session-overlay.ahk
 #Include src\ui\macros.ahk
@@ -76,15 +77,7 @@
 Thread("Interrupt", 0)
 CoordMode("Mouse", "Screen")
 if A_Args.Length && A_Args[1] = "--check"
-{
-    CheckNativeTrainerModel()
-    CheckNativeTrainerStorage()
-    CheckNativeTrainerDraft()
-    CheckNativeTrainerLogs()
-    CheckNativeTrainerWorker()
-    CheckNativeTrainerHost()
-    CheckNativeTrainerOverlay()
-}
+    CheckNativeTrainerSourceFixtures()
 if A_Args.Length = 1 && A_Args[1] == "--check-trainer-worker"
     ExitApp(CTHostVerifyWorkerFile() ? 0 : 1)
 RunLauncherChecks(A_Args)

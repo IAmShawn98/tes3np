@@ -2377,7 +2377,8 @@ ordered_list_ui = (ROOT / "src" / "ui" / "ordered-list.ahk").read_text(encoding=
 list_view_model = (ROOT / "src" / "data" / "list-view-model.ahk").read_text(encoding="utf-8-sig")
 # Historical UI contracts now span the same actual launcher include modules.
 session_overlay_ui = (ROOT / "src" / "ui" / "session-overlay.ahk").read_text(encoding="utf-8-sig")
-macro_menu_ui = "\n".join((legacy_macro_ui, list_view_model, ordered_list_ui, session_overlay_ui))
+list_controls_ui = (ROOT / "src" / "ui" / "list-controls.ahk").read_text(encoding="utf-8-sig")
+macro_menu_ui = "\n".join((legacy_macro_ui, list_view_model, ordered_list_ui, session_overlay_ui, list_controls_ui))
 expect(
     "Native panel layout replacement retains the presented backdrop until the next panel is ready",
     'previous := NativeMacroPanel.Gui' in macro_menu_ui
@@ -2923,8 +2924,12 @@ expect(
     and 'Get-Content -LiteralPath $macroCheckReceipt -Raw -Encoding UTF8' in windows_build
     and 'CheckNativeMacroCopyAlignment()' in launcher_smoke_tests
     and 'CheckMacroRegressionFixtures()' in launcher_smoke_tests
-    and '--check-macro-regressions' in windows_build
-    and "'Resource-free macro validation' 45000 -ShowOutput -RejectWarnings" in windows_build
+    and 'case "--check-macro-regressions":' in launcher_smoke_tests
+    and 'case "--check-trainer-regressions":' in launcher_smoke_tests
+    and '--check-trainer-regressions' in windows_build
+    and "'Resource-free Trainer validation' 45000 -ShowOutput -RejectWarnings" in windows_build
+    and "Native Trainer regressions" in windows_build
+    and 'CheckNativeTrainerRegressionFixtures()' in launcher_smoke_tests
     and 'feedbackHeight := NativeMacroStatusHeight(feedback, "")' in macro_menu_ui
     and 'UpdateNativeMacroPanelFeedback(panel, caption)' in macro_menu_ui
     and 'view.Message = "Saved" ? "Settings saved"' in macro_menu_ui
@@ -3326,6 +3331,7 @@ native_font_paths = [
     "src/ui/login-progress.ahk",
     "src/ui/macros.ahk",
     "src/ui/ordered-list.ahk",
+    "src/ui/list-controls.ahk",
     "src/ui/session-overlay.ahk",
     "src/ui/patcher.ahk",
     "src/ui/update-dialogs.ahk",
@@ -3622,7 +3628,7 @@ expect(
     and 'editor.Buttons["add"].Text != "Insert"' in launcher_smoke_tests
     and '["add,add", "execute", "add,unknown"]' in launcher_smoke_tests,
 )
-property_content = section_between(macro_menu_ui, "\nReadNativeListPropertyContent(path)\n{", "\nNativeListV2PropertyButtons(")
+property_content = section_between(legacy_macro_ui, "\nReadNativeListPropertyContent(path)\n{", "\nReadNativeListComposition(")
 property_dialog = section_between(macro_menu_ui, "\nOpenNativeListV2Property(editor, mode, index, row, requiredValueOnly := false)\n{", "\nCloseNativeListV2Property(")
 expect(
     "Optional versioned event property content is package-defined and uses only validated native actions",
@@ -3642,7 +3648,7 @@ expect(
     and 'child.Buttons["ok"].Text != "Apply event"' in launcher_smoke_tests
     and 'route-up,route-down,execute' in launcher_smoke_tests,
 )
-modal_composition = section_between(macro_menu_ui, "\nReadNativeListComposition(path)\n{", "\nNativeListV2DetailButtons(")
+modal_composition = section_between(legacy_macro_ui, "\nReadNativeListComposition(path)\n{", "\nReadNativeMacroBodyLayout(")
 expect(
     "List and nested property composition is package-owned with bounded blocks and native action IDs",
     'listEditor.Composition := composition' in macro_menu_ui

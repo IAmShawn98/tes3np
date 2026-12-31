@@ -58,6 +58,30 @@ CheckNativeTrainerDraft()
         || spec.ShortcutDescription != "F8 toggles repeating actions."
         throw Error("Native Action List did not reuse the approved model.")
     CheckNativeTrainerListOwner()
+    CheckNativeTrainerSharedControls()
+}
+
+CheckNativeTrainerSharedControls()
+{
+    items := [{Id: 1}, {Id: 2}, {Id: 3}]
+    first := items[1]
+    if !NativeMacroListMove(items, 1, 3) || items[3] != first
+        || NativeMacroListMove(items, 0, 2) || NativeMacroListMove(items, 1, 4)
+        || !NativeMacroListMove(items, 3, 1) || items[1] != first
+        throw Error("Shared ordered-list local move changed.")
+    layout := NativeMacroPanelActionPlan(2, 424, 80, 40, false, "center", 100)
+    if layout.Height != 40 || layout.Positions.Length != 2
+        || layout.Positions[1].X != 131 || layout.Positions[2].X != 249
+        || layout.Positions[1].Width != 100 || layout.Positions[2].Width != 100
+        throw Error("Shared centered Action List button geometry changed.")
+    propertySpec := NativeListV2DefaultPropertyContent()
+    buttons := NativeListV2PropertyButtons(propertySpec, ["route-up", "route-down", "edit-step"], false)
+    if buttons.Length != 2 || buttons[1][1] != "route-up" || buttons[2][1] != "route-down"
+        throw Error("Shared untimed route actions changed.")
+    firstSpec := CTNativeListSpec(CTStorageEmpty()), secondSpec := CTNativeListSpec(CTStorageEmpty())
+    firstSpec.Composition.Copy["ListHint"] := "fixture"
+    if secondSpec.Composition.Copy["ListHint"] != "Apply stages both lists. Save Trainer to keep the changes."
+        throw Error("Independent Trainer modal compositions share mutable data.")
 }
 
 ; Pure owner-routing fixture: no GUI, file publication, or live extension.

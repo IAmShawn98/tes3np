@@ -286,3 +286,16 @@ CheckNativeTrainerOverlay()
         || view["fishkey"].Copy != "Fishing with LCtrl" || view["stage1"].Color != "E6BD61"
         throw Error("Trainer overlay run status or reboot countdown changed.")
 }
+
+; Full native fixture set, also required by the isolated preflight below.
+; No extension installation, worker spawn or live game session.
+CheckNativeTrainerSourceFixtures()
+{
+    CheckNativeTrainerModel()
+    CheckNativeTrainerStorage()
+    CheckNativeTrainerDraft()
+    CheckNativeTrainerLogs()
+    CheckNativeTrainerWorker()
+    CheckNativeTrainerHost()
+    CheckNativeTrainerOverlay()
+}

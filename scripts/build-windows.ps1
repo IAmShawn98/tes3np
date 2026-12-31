@@ -532,14 +532,16 @@ try {
         throw "Launcher source preflight failed: $detail (exit $launcherExit)."
     }
 
-    # The compiled --check intentionally runs before resource extraction.
-    # Exercise the same macro fixtures without the source theme font first.
-    Step 'Checking resource-free native macro fixtures before compilation'
-    $macroExit = Invoke-BuildProcess $base ('/ErrorStdOut "' + $launcherSource + '" --check-macro-regressions') 'Resource-free macro validation' 45000 -ShowOutput -RejectWarnings
-    if ($macroExit -ne 0) {
-        $detail = $launcherCheckNames[[int]$macroExit]
-        if (!$detail) { $detail = 'Unknown check' }
-        throw "Resource-free macro validation failed: $detail (exit $macroExit)."
+    # Full --check retains historical and shared recovery/UI coverage.
+    # The additional no-theme source preflight now targets native Trainer
+    # plus shared list and accessible-control regression fixtures.
+    Step 'Checking resource-free native Trainer fixtures before compilation'
+    $trainerCheckExit = Invoke-BuildProcess $base ('/ErrorStdOut "' + $launcherSource + '" --check-trainer-regressions') 'Resource-free Trainer validation' 45000 -ShowOutput -RejectWarnings `
+        -RequiredReceipt '(?m)^COMPLETE \| Native Trainer regressions \| 10\r?$'
+    if ($trainerCheckExit -ne 0) {
+        $detail = $launcherCheckNames[[int]$trainerCheckExit]
+        if (!$detail) { $detail = 'Native Trainer fixture' }
+        throw "Resource-free Trainer validation failed: $detail (exit $trainerCheckExit)."
     }
 
     $smokeSource = Join-Path $buildRoot 'compiler-smoke.ahk'; $smokeExe = Join-Path $buildRoot 'compiler-smoke.exe'
