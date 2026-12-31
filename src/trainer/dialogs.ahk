@@ -1,13 +1,49 @@
 ﻿; Native launcher-owned Trainer dialogs. Use the existing parchment resource,
 ; modal backdrop, fonts, button painter and nested gold property editors.
 
+; Keep the existing scroll artwork. Its 1142x1378 source has a rolled top,
+; shadow, paper body and rolled bottom. Only the paper band is resampled
+; vertically as the measured content grows; the caps have stable logical heights.
+CTParchmentPlan(width)
+{
+    top := Max(76, Min(94, Round(width * 0.12)))
+    bottom := Max(64, Min(82, Round(width * 0.10)))
+    return {Inset: Max(48, Ceil(width * 0.075)), Top: top, Bottom: bottom,
+        BodyTop: top + 10, FooterGap: 14}
+}
+
+; Fit to the current owner's monitor and requested text size before measuring
+; any content. A narrow monitor uses the same whole-menu fit path as other
+; owned menus; never shrink individual fonts to force a caption into a box.
+CTParchmentWidth(owner, minimum, preferred)
+{
+    bounds := Buffer(16, 0)
+    if !DllCall("GetWindowRect", "Ptr", owner.Hwnd, "Ptr", bounds)
+        throw OSError()
+    monitor := MonitorFromPoint((NumGet(bounds, 0, "Int") + NumGet(bounds, 8, "Int")) // 2,
+        (NumGet(bounds, 4, "Int") + NumGet(bounds, 12, "Int")) // 2)
+    MonitorGetWorkArea(monitor, &left, &top, &right, &bottom)
+    available := Floor((right - left - 48) / GetOwnedMenuScale())
+    dpi := DllCall("GetDpiForWindow", "Ptr", owner.Hwnd, "UInt")
+    textFactor := AccessibilityFontMultiplier() * Max(1, dpi / 96)
+    ; The compact layout is still a lower bound, so a very small work area
+    ; uses existing uniform menu fit rather than truncating individual controls.
+    return Max(Ceil(minimum * Max(1, dpi / 96)), Min(Ceil(preferred * textFactor), available))
+}
+
 CTParchmentPrompt(owner, title, width, height)
 {
     popup := CreateGoldNativePrompt(owner, "tes3np - " title, width, height)
     try
     {
+        popup.BackColor := "010101"
+        popup.NativePromptBackground.Visible := false
+        popup.TrainerPaper := CTParchmentPlan(width)
         popup.TrainerParchment := popup.Add("Picture", "x0 y0 w" width " h" height,
             A_ScriptDir "\assets\controls\scroll-panel.png")
+        ; Use the existing parchment brush/cache for transparent text and
+        ; rounded button corners, not the dark gold-dialog interior.
+        popup.Parchment := popup.TrainerParchment
         return popup
     }
     catch
@@ -24,12 +60,142 @@ CTParchmentResize(popup, height)
     popup.TrainerParchment.Move(, , , height)
 }
 
-CTDialogTitle(popup, title, width, y := 45)
+; Called once after all controls have their final positions and scale, before
+; either the modal or its dimmer is visible. Share the exact raster between
+; picture, parent erase, transparent captions and themed button faces.
+CTParchmentPrepare(popup, scale)
+{
+    global ButtonFaces, SettingsParchmentFrames
+    InitButtonPainter()
+    for control in popup
+        if ButtonFaces.Has(control.Hwnd)
+            ButtonFaces[control.Hwnd].NoAccessibleDownfit := true
+    ScaleOwnedMenuContent(popup, scale)
+    width := Round(popup.NativePromptWidth * scale), height := Round(popup.NativePromptHeight * scale)
+    popup.Show("Hide w" width " h" height)
+    AttachSettingsParchmentPainter(popup)
+    if !SetPageColorKey(popup, 0x010101)
+        throw Error("Could not prepare Trainer parchment transparency.")
+    dc := DllCall("GetDC", "Ptr", popup.Hwnd, "Ptr")
+    if !dc
+        throw OSError()
+    try
+    {
+        if !PaintSettingsParchmentBackground(popup, popup.Hwnd, dc)
+            || !SettingsParchmentFrames.Has(popup.Hwnd)
+            throw Error("Could not compose the Trainer parchment.")
+        CTParchmentCopyPicture(popup, dc, SettingsParchmentFrames[popup.Hwnd], width, height)
+    }
+    finally DllCall("ReleaseDC", "Ptr", popup.Hwnd, "Ptr", dc)
+}
+
+CTParchmentCopyPicture(popup, target, frame, width, height)
+{
+    dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", target, "Ptr")
+    bitmap := 0, previous := 0
+    if !dc
+        throw OSError()
+    try
+    {
+        bitmap := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", target, "Int", width, "Int", height, "Ptr")
+        if !bitmap
+            throw OSError()
+        previous := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
+        if !previous || previous = -1
+        {
+            previous := 0
+            throw OSError()
+        }
+        if !DllCall("gdi32\BitBlt", "Ptr", dc, "Int", 0, "Int", 0, "Int", width, "Int", height,
+            "Ptr", frame.DC, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
+            throw OSError()
+        DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
+        previous := 0
+        ; Give the STATIC its own copied bitmap, leaving the cache selected
+        ; in its own DC for synchronous child-paint callbacks.
+        popup.TrainerParchment.Value := "*w0 *h0 HBITMAP:*" bitmap
+        popup.TrainerParchment.Move(0, 0, width, height)
+    }
+    finally
+    {
+        if previous
+            DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
+        DllCall("gdi32\DeleteDC", "Ptr", dc)
+        if bitmap
+            DllCall("gdi32\DeleteObject", "Ptr", bitmap)
+    }
+}
+
+CTParchmentFinish(popup, contentBottom)
+{
+    return contentBottom + popup.TrainerPaper.FooterGap + popup.TrainerPaper.Bottom
+}
+
+; Draw original, small tapered rules with native controls, no new artwork.
+; Each side starts faint/thin at the outer edge and thickens toward the title.
+CTDecorativeRulePair(gui)
+{
+    left := [], right := []
+    for color in ["C19C63", "AA8148", "8A6034", "67441E", "553715"]
+    {
+        left.Push(gui.Add("Text", "x0 y0 w1 h1 Hidden Background" color, ""))
+        right.Push(gui.Add("Text", "x0 y0 w1 h1 Hidden Background" color, ""))
+    }
+    return {Left: left, Right: right}
+}
+
+CTDecorativeRuleLayout(width, headingWidth, gap := 14)
+{
+    return Max(0, Floor((width - headingWidth - 2 * gap) / 2))
+}
+
+CTDecorativeRuleMove(pair, x, y, width, height, headingWidth, scale := 1)
+{
+    lane := CTDecorativeRuleLayout(width, headingWidth)
+    ; Coordinates are logical; a cached book may already be physically scaled.
+    shown := lane >= 26
+    for index, control in pair.Left
+    {
+        start := Floor(lane * (index - 1) / 5)
+        finish := Floor(lane * index / 5)
+        thick := index <= 2 ? 1 : 2
+        for side in [[control, x + start], [pair.Right[index], x + width - finish]]
+        {
+            if shown
+                MoveMacroTextIfChanged(side[1], Round(side[2] * scale),
+                    Round((y + (height - thick) / 2) * scale),
+                    Max(1, Round((side[2] + finish - start) * scale) - Round(side[2] * scale)),
+                    Max(1, Round(thick * scale)))
+            if side[1].Visible != shown
+                SetBookControlVisible(side[1], shown)
+        }
+    }
+}
+
+CTPaperOutline(popup, x, y, width, height)
+{
+    for bounds in [[x,y,width,1], [x,y+height-1,width,1], [x,y,1,height], [x+width-1,y,1,height]]
+        popup.Add("Text", "x" bounds[1] " y" bounds[2] " w" bounds[3] " h" bounds[4]
+            " Background79532A", "")
+}
+
+CTDialogTitle(popup, title, width)
 {
     global LauncherMorrowindFont
+    inset := popup.TrainerPaper.Inset, y := popup.TrainerPaper.BodyTop
     SetAccessibleTextFont(popup, "s23 Bold c241408", LauncherMorrowindFont)
-    h := 42 + AddGoldPromptCopy(popup, 42, y, width - 84, 42, title, true)
+    h := 42 + AddGoldPromptCopy(popup, inset, y, width - 2 * inset, 42, title, true)
     return y + h + 12
+}
+
+CTDialogSectionHeading(popup, title, width, y)
+{
+    inset := popup.TrainerPaper.Inset
+    header := CTDialogCopy(popup, title, inset, y, width - 2 * inset, 16, true)
+    pair := CTDecorativeRulePair(popup)
+    extent := MeasureAccessibleSingleLineText(header.Control, title)
+    CTDecorativeRuleMove(pair, inset, y, width - 2 * inset, header.Height, extent.Width)
+    return y + header.Height + 10
 }
 
 CTDialogCopy(popup, text, x, y, width, size := 12, center := false)
@@ -42,40 +208,55 @@ CTDialogCopy(popup, text, x, y, width, size := 12, center := false)
     return {Control: control, Height: h}
 }
 
-CTDialogField(popup, label, value, y, width, limit := 48, suffix := "", readOnly := false)
+CTDialogField(popup, label, value, y, width, limit := 48, suffix := "", readOnly := false, reserveRight := 0)
 {
     global LauncherMorrowindFont
-    labelWidth := Floor((width - 96) * 0.49)
-    left := 48, x := left + labelWidth + 12, right := width - 48
+    left := popup.TrainerPaper.Inset, right := width - left - reserveRight
+    labelWidth := Floor((width - 2 * left) * 0.49)
+    x := left + labelWidth + 12
     copy := CTDialogCopy(popup, label, left, y, labelWidth, 12)
     SetAccessibleTextFont(popup, "s13 Norm c382314", LauncherThemeFont())
-    input := AddThemedEdit(popup, "x" x " y" y " w" (right - x) " h30 Limit" limit " -Multi" (readOnly ? " +ReadOnly" : ""))
+    input := AddThemedEdit(popup, "x" x " y" y " w" Max(64, right - x) " h30 Limit" limit " -Multi" (readOnly ? " +ReadOnly" : ""))
     input.Value := value
     h := Max(32, MeasureAccessibleSingleLineText(input, "Ag").Height + 10)
-    input.Move(, , , h)
+    minInput := Max(84, MeasureAccessibleSingleLineText(input, "0000").Width + 22)
+    unit := 0, unitWidth := 0, unitH := 0
     if suffix != ""
     {
         SetAccessibleTextFont(popup, "s11 Norm c241408", LauncherMorrowindFont)
         unit := AddGoldPromptText(popup, "x" x " y" y " w100 h" h " BackgroundTrans", suffix)
         ext := MeasureAccessibleSingleLineText(unit, suffix)
-        unitWidth := Max(50, ext.Width + 8)
-        input.Move(, , Max(64, right - x - unitWidth - 6))
-        unit.Move(right - unitWidth, y + Max(0, (h - ext.Height) // 2), unitWidth, ext.Height + 4)
+        unitWidth := Max(40, ext.Width + 8), unitH := ext.Height + 4
+        h := Max(h, unitH)
     }
-    return {Edit: input, Next: y + Max(h, copy.Height) + 7}
+    gap := unitWidth ? 8 : 0
+    editY := y
+    if right - x - unitWidth - gap < minInput
+    {
+        labelWidth := right - left
+        labelH := Max(26, MeasureAccessibleWrappedText(copy.Control, label, labelWidth) + 6)
+        copy.Control.Move(left, y, labelWidth, labelH)
+        x := left, editY := y + labelH + 4
+    }
+    input.Move(x, editY, right - x - unitWidth - gap, h)
+    if IsObject(unit)
+        unit.Move(right - unitWidth, editY + Max(0, (h - unitH) // 2), unitWidth, unitH)
+    height := Max(copy.Height, editY - y + h)
+    return {Edit: input, Height: height, Next: y + height + 7}
 }
 
 CTDialogFooter(popup, y, width, definitions)
 {
     global ButtonFaces
-    count := definitions.Length, gap := 12, w := Floor((width - 96 - (count - 1) * gap) / count)
+    inset := popup.TrainerPaper.Inset
+    count := definitions.Length, gap := 12, w := Floor((width - 2 * inset - (count - 1) * gap) / count)
     buttons := [], height := 36
     for index, definition in definitions
     {
-        button := AddStyledButton(popup, 48 + (index - 1) * (w + gap), y, w, height, definition[1], definition[2])
+        button := AddStyledButton(popup, inset + (index - 1) * (w + gap), y, w, height, definition[1], definition[2])
         ButtonFaces[button.Hwnd].AccessibleWrappedButton := true
         ButtonFaces[button.Hwnd].DeferredAction := true
-        height := Max(height, MeasureAccessibleWrappedText(button, definition[1], w - 12) + 12)
+        height := Max(height, MeasureAccessibleWrappedText(button, definition[1], w - 20) + 14)
         buttons.Push(button)
     }
     for button in buttons
@@ -94,7 +275,9 @@ CTDialogShow(context, height)
     DllCall("EnableWindow", "Ptr", context.Owner.Hwnd, "Int", 0)
     gui.OnEvent("Close", CTDialogClose.Bind(context))
     gui.OnEvent("Escape", CTDialogClose.Bind(context))
-    ShowGoldNativePrompt(gui)
+    scale := Min(GetOwnedMenuScale(), GetOwnedMenuFitScale(gui.NativePromptBackdrop, gui.NativePromptWidth, height))
+    CTParchmentPrepare(gui, scale)
+    ShowGoldNativePrompt(gui, scale)
 }
 
 CTDialogClose(context, *)
@@ -127,17 +310,31 @@ CTDialogRequireIdle(context)
 CTDialogBuildQuickGrid(context, y, width)
 {
     global ButtonFaces, LauncherMorrowindFont
-    popup := context.Gui, inner := width - 96
+    popup := context.Gui, frameX := popup.TrainerPaper.Inset, frameY := y
+    inset := frameX + 14, inner := width - 2 * inset
+    y += 12
     SetAccessibleTextFont(popup, "s15 Bold c241408", LauncherMorrowindFont)
-    heading := AddGoldPromptText(popup, "x48 y" y " w" inner " h30 BackgroundTrans", "", true)
-    y += Max(32, MeasureAccessibleSingleLineText(heading, "Quick Keys - Page 100").Height + 8)
-    copy := CTDialogCopy(popup, CTDraftGridState(context.Draft).Help, 48, y, inner, 11, true)
+    heading := AddGoldPromptText(popup, "x" inset " y" y " w" inner " h30 BackgroundTrans", "", true)
+    headingH := Max(32, MeasureAccessibleSingleLineText(heading, "Quick Keys - Page 100").Height + 8)
+    heading.Move(, , , headingH)
+    y += headingH
+    copy := CTDialogCopy(popup, CTDraftGridState(context.Draft).Help, inset, y, inner, 11, true)
     help := copy.Control
-    y += copy.Height + 10
+    helpHeight := copy.Height
+    ; Reserve the longest of the actual draft help variants, including
+    ; assignment mode. Probe a copy; never mutate selection/page data.
+    for direction in [-1, 1]
+    {
+        probe := context.Draft.Clone()
+        probe.Direction := direction, probe.Page := probe.Plan.Start + 99
+        helpHeight := Max(helpHeight, MeasureAccessibleWrappedText(help, CTDraftGridState(probe).Help, inner) + 8)
+    }
+    help.Move(, , , helpHeight)
+    y += helpHeight + 10
     slots := [], size := 54
     Loop 10
     {
-        button := AddStyledButton(popup, 48, y, size, size, "", CTDialogGridAction.Bind(context, "slot" A_Index))
+        button := AddStyledButton(popup, inset, y, size, size, "", CTDialogGridAction.Bind(context, "slot" A_Index))
         face := ButtonFaces[button.Hwnd]
         face.SquareSlot := true, face.SquareSelected := false, face.AccessibleWrappedButton := true
         size := Max(size, MeasureAccessibleSingleLineText(button, "#10").Width + 14,
@@ -152,20 +349,24 @@ CTDialogBuildQuickGrid(context, y, width)
         MoveStyledButton(button, start + Mod(index - 1, 5) * (size + gap),
             y + ((index - 1) // 5) * (size + gap), size, size)
     sideY := y + size - 17
-    left := AddStyledButton(popup, 48, sideY, 38, 38, "<", CTDialogGridAction.Bind(context, "left"))
-    right := AddStyledButton(popup, width - 86, sideY, 38, 38, ">", CTDialogGridAction.Bind(context, "right"))
+    left := AddStyledButton(popup, inset, sideY, 38, 38, "<", CTDialogGridAction.Bind(context, "left"))
+    right := AddStyledButton(popup, width - inset - 38, sideY, 38, 38, ">", CTDialogGridAction.Bind(context, "right"))
     y += size * 2 + gap + 12
     w := (inner - 12) // 2
-    previous := AddStyledButton(popup, 48, y, w, 35, "(<) Assign Previous", CTDialogGridAction.Bind(context, "previous"))
-    next := AddStyledButton(popup, 60 + w, y, w, 35, "Assign Next (>)", CTDialogGridAction.Bind(context, "next"))
-    h := Max(35, MeasureAccessibleWrappedText(previous, "Remove previous key", w - 12) + 12,
-        MeasureAccessibleWrappedText(next, "Assign Next (>)", w - 12) + 12)
-    MoveStyledButton(previous, 48, y, w, h), MoveStyledButton(next, 60 + w, y, w, h)
+    previous := AddStyledButton(popup, inset, y, w, 35, "(<) Assign Previous", CTDialogGridAction.Bind(context, "previous"))
+    next := AddStyledButton(popup, inset + 12 + w, y, w, 35, "Assign Next (>)", CTDialogGridAction.Bind(context, "next"))
+    h := 35
+    for caption in ["(<) Assign Previous", "Cancel assignment"]
+        h := Max(h, MeasureAccessibleWrappedText(previous, caption, w - 20) + 14)
+    for caption in ["Assign Next (>)", "Remove previous key", "Remove next key"]
+        h := Max(h, MeasureAccessibleWrappedText(next, caption, w - 20) + 14)
+    MoveStyledButton(previous, inset, y, w, h), MoveStyledButton(next, inset + 12 + w, y, w, h)
     ButtonFaces[previous.Hwnd].AccessibleWrappedButton := true
     ButtonFaces[next.Hwnd].AccessibleWrappedButton := true
     context.Grid := {Heading: heading, Help: help, Slots: slots, Left: left, Right: right, Previous: previous, Next: next}
     CTDialogRefreshGrid(context)
-    return y + h + 16
+    CTPaperOutline(popup, frameX, frameY, width - 2 * frameX, y + h + 12 - frameY)
+    return y + h + 26
 }
 
 CTDialogRefreshGrid(context)
@@ -211,7 +412,8 @@ CTOpenTrainerEditor(owner, snapshot, id, canEdit, changed, labels := 0)
     if !canEdit.Call()
         throw Error("Stop the active Trainer before editing.")
     draft := CTDraftOpen(snapshot, id)
-    width := 680, popup := CTParchmentPrompt(owner, id ? "Edit Trainer" : "Create Trainer", width, 720)
+    width := CTParchmentWidth(owner, 780, 780)
+    popup := CTParchmentPrompt(owner, id ? "Edit Trainer" : "Create Trainer", width, 820)
     context := {Gui: popup, Owner: owner, Draft: draft, CanEdit: canEdit, Changed: changed,
         Labels: labels, Edits: Map(), ListEditor: 0, Closed: false, ParentWasEnabled: false}
     try
@@ -231,7 +433,7 @@ CTOpenTrainerEditor(owner, snapshot, id, canEdit, changed, labels := 0)
         }
         y := CTDialogFooter(popup, y + 14, width, [["Save Trainer", CTDialogSaveTrainer.Bind(context)],
             ["Action List", CTOpenTrainerActionList.Bind(context)], ["Cancel", CTDialogClose.Bind(context)]])
-        CTDialogShow(context, y + 45)
+        CTDialogShow(context, CTParchmentFinish(popup, y))
         return context
     }
     catch
@@ -264,28 +466,32 @@ CTOpenTrainerSettings(owner, snapshot, canEdit, changed)
 {
     if !canEdit.Call()
         throw Error("Stop the active Trainer before changing settings.")
-    width := 600, popup := CTParchmentPrompt(owner, "Trainer Settings", width, 460)
+    width := CTParchmentWidth(owner, 680, 680)
+    popup := CTParchmentPrompt(owner, "Trainer Settings", width, 540)
     context := {Gui: popup, Owner: owner, Snapshot: snapshot, CanEdit: canEdit, Changed: changed,
         Edits: Map(), Closed: false, ParentWasEnabled: false}
     try
     {
         y := CTDialogTitle(popup, "Trainer Settings", width)
-        header := CTDialogCopy(popup, "Hotkeys", 48, y, width - 96, 16)
-        y += header.Height + 10
+        y := CTDialogSectionHeading(popup, "Hotkeys", width, y)
         for definition in [["toggle", "Start / Pause", snapshot.Toggle], ["restart", "Full Restart", snapshot.Restart]]
         {
-            field := CTDialogField(popup, definition[2], definition[3], y, width - 100, 48, "", true)
+            button := AddStyledButton(popup, 0, y, 100, 34, "Set...", CTDialogSetHotkey.Bind(context, definition[1]))
+            extent := MeasureAccessibleSingleLineText(button, button.Text)
+            buttonW := Max(100, extent.Width + 20), buttonH := Max(34, extent.Height + 14)
+            field := CTDialogField(popup, definition[2], definition[3], y, width, 48, "", true, buttonW + 12)
             context.Edits[definition[1]] := field.Edit
-            button := AddStyledButton(popup, width - 140, y, 92, 32, "Set...", CTDialogSetHotkey.Bind(context, definition[1]))
-            y := Max(field.Next, y + 38)
+            field.Edit.GetPos(, &editY, , &editH)
+            buttonH := Max(buttonH, editH)
+            MoveStyledButton(button, width - popup.TrainerPaper.Inset - buttonW, editY, buttonW, buttonH)
+            y := Max(field.Next, editY + buttonH + 10)
         }
-        header := CTDialogCopy(popup, "Logs", 48, y + 10, width - 96, 16)
-        y += header.Height + 20
+        y := CTDialogSectionHeading(popup, "Logs", width, y + 10)
         y := CTDialogFooter(popup, y, width, [["Open Logs", CTDialogOpenLogs.Bind(context)],
             ["Clear Logs", CTDialogClearLogs.Bind(context)]])
         y := CTDialogFooter(popup, y + 30, width, [["Save Settings", CTDialogSaveSettings.Bind(context)],
             ["Cancel", CTDialogClose.Bind(context)]])
-        CTDialogShow(context, y + 45)
+        CTDialogShow(context, CTParchmentFinish(popup, y))
         return context
     }
     catch

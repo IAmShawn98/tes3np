@@ -19,7 +19,7 @@ CTNativeListSpec(snapshot)
             Footer: [["apply", "Apply"], ["cancel", "Cancel"]], FocusCaption: "Focused List",
             BusyCloseCaption: "Close", CancelCaption: "Cancel", ActionAlignment: "center",
             FooterAlignment: "center", ContentAlignment: "center", ControlsHeading: "Action Controls",
-            WideWidth: 1000, NarrowWidth: 660, ColumnThreshold: 800, WideRows: 7, NarrowRows: 4}}
+            WideWidth: 1080, NarrowWidth: 740, ColumnThreshold: 800, WideRows: 7, NarrowRows: 4}}
 }
 
 CTNativeListView(draft, labels := 0)
@@ -46,16 +46,15 @@ CTOpenTrainerActionList(context, *)
             throw Error("Finish or cancel the page-key assignment first.")
         CTDialogReadFields(context)
         spec := CTNativeListSpec(context.Draft.Snapshot), view := CTNativeListView(context.Draft, context.Labels)
-        width := spec.Content.WideWidth
-        popup := CTParchmentPrompt(context.Gui, spec.Title, width, 680)
-        if GetOwnedMenuFitScale(popup.NativePromptBackdrop, width, 680) < GetOwnedMenuScale() - 0.001
-        {
-            CloseGoldNativePrompt(popup)
-            popup := CTParchmentPrompt(context.Gui, spec.Title, spec.Content.NarrowWidth, 680)
-            width := spec.Content.NarrowWidth
-        }
-        editor := NativeListV2Content(popup, context, spec, view, width - 56,
+        width := CTParchmentWidth(context.Gui, spec.Content.NarrowWidth, spec.Content.WideWidth)
+        popup := CTParchmentPrompt(context.Gui, spec.Title, width, 800)
+        inset := popup.TrainerPaper.Inset
+        editor := NativeListV2Content(popup, context, spec, view, width - 2 * inset,
             CTApplyTrainerActionList.Bind(context), CTCloseTrainerActionList.Bind(context))
+        ; Shared list layout uses a 28px origin. Move the fully measured
+        ; contents into the wider safe paper margins, keeping ownership and
+        ; relative control geometry exactly as constructed.
+        CTInsetTrainerActionList(popup, inset - 28)
         context.ListEditor := editor
         if !AttachNativeListV2Drag(editor) || !NativeListV2AttachControls(editor)
             throw Error("Could not initialize native Action List controls.")
@@ -65,7 +64,7 @@ CTOpenTrainerActionList(context, *)
         editor.ParentWasEnabled := !!DllCall("IsWindowEnabled", "Ptr", context.Gui.Hwnd)
         DllCall("EnableWindow", "Ptr", context.Gui.Hwnd, "Int", 0)
         scale := Min(GetOwnedMenuScale(), GetOwnedMenuFitScale(popup.NativePromptBackdrop, width, editor.Height))
-        ScaleOwnedMenuContent(popup, scale)
+        CTParchmentPrepare(popup, scale)
         NativeListV2SetItemHeights(editor)
         NativeListV2RefreshAll(editor)
         ShowGoldNativePrompt(popup, scale)
@@ -77,6 +76,21 @@ CTOpenTrainerActionList(context, *)
         else if IsObject(popup)
             try CloseGoldNativePrompt(popup)
         CTDialogError(context, err.Message)
+    }
+}
+
+CTInsetTrainerActionList(popup, offset)
+{
+    global ButtonFaces
+    for control in popup
+    {
+        if control = popup.TrainerParchment || control = popup.NativePromptBackground
+            continue
+        control.GetPos(&x, &y, &w, &h)
+        if ButtonFaces.Has(control.Hwnd)
+            MoveStyledButton(control, x + offset, y, w, h)
+        else
+            control.Move(x + offset, y)
     }
 }
 

@@ -82,6 +82,11 @@ BuildNativeTrainerBookPanel(page, command)
         "Create and run custom character training routines with configurable actions, hotkeys, and timing, alongside automatic crash recovery and an in-game activity overlay.")
     SetAccessibleTextFont(page, "s16 Norm c241408", LauncherMorrowindFont)
     panel.ListHeading := page.Add("Text", "x525 y145 w355 h28 Center BackgroundTrans", "My Trainers")
+    panel.ListRules := CTDecorativeRulePair(page)
+    for control in panel.ListRules.Left
+        panel.Controls.Push(control)
+    for control in panel.ListRules.Right
+        panel.Controls.Push(control)
     SetAccessibleTextFont(page, "s11 Norm c241408", LauncherMorrowindFont)
     panel.Help := page.Add("Text", "x525 y177 w355 h24 Center BackgroundTrans", "Click one of your custom trainers below to get started.")
     panel.Detail := page.Add("Text", "x525 y201 w355 h24 Center BackgroundTrans", "")
@@ -167,11 +172,11 @@ CTBookDetailCaption(panel, prefix, name)
     return prefix name Chr(0x2026)
 }
 
-CTBookButtonMetrics(panel, control, caption, width, height)
+CTBookButtonMetrics(panel, control, caption, width, height, padding := 8)
 {
     scale := CTBookScale(panel)
     extent := MeasureAccessibleSingleLineText(control, caption)
-    return {Width: Max(width, Ceil((extent.Width + Round(8 * scale)) / scale)),
+    return {Width: Max(width, Ceil((extent.Width + Round(padding * scale)) / scale)),
         Height: Max(height, Ceil((extent.Height + Max(2, Round(4 * scale))) / scale))}
 }
 
@@ -312,15 +317,15 @@ CTBookReflow(panel)
 {
     global CharacterPage
     row := panel.Rows[1]
-    run := CTBookButtonMetrics(panel, row.Run, "Run", 52, 26)
-    stop := CTBookButtonMetrics(panel, row.Run, "Stop", 52, 26)
-    edit := CTBookButtonMetrics(panel, row.Edit, "Edit", 53, 26)
-    remove := CTBookButtonMetrics(panel, row.Delete, "Delete", 64, 26)
+    run := CTBookButtonMetrics(panel, row.Run, "Run", 52, 26, 16)
+    stop := CTBookButtonMetrics(panel, row.Run, "Stop", 52, 26, 16)
+    edit := CTBookButtonMetrics(panel, row.Edit, "Edit", 53, 26, 16)
+    remove := CTBookButtonMetrics(panel, row.Delete, "Delete", 64, 26, 16)
     name := CTBookButtonMetrics(panel, row.Name, "Ag", 26, 26)
     previous := CTBookButtonMetrics(panel, panel.Previous, "<", 44, 30)
     next := CTBookButtonMetrics(panel, panel.Next, ">", 44, 30)
-    create := CTBookButtonMetrics(panel, panel.Create, "Create Trainer", 213, 31)
-    settings := CTBookButtonMetrics(panel, panel.Settings, "Trainer Settings", 213, 31)
+    create := CTBookButtonMetrics(panel, panel.Create, "Create Trainer", 213, 31, 16)
+    settings := CTBookButtonMetrics(panel, panel.Settings, "Trainer Settings", 213, 31, 16)
     m := {Heading: CTBookTextHeight(panel, panel.Heading, 355, 30),
         Copy: CTBookTextHeight(panel, panel.Description, 355, 57),
         ListHeading: CTBookTextHeight(panel, panel.ListHeading, 355, 28),
@@ -353,6 +358,10 @@ CTBookReflow(panel)
         [panel.ListHeading,layout.ListY,m.ListHeading],[panel.Help,layout.HelpY,m.Help],
         [panel.Detail,layout.DetailY,m.Detail]]
         CTBookMoveText(panel, part[1], 525, part[2], 355, part[3])
+    ruleScale := CTBookScale(panel)
+    titleExtent := MeasureAccessibleSingleLineText(panel.ListHeading, panel.ListHeading.Text)
+    CTDecorativeRuleMove(panel.ListRules, 525, layout.ListY, 355, m.ListHeading,
+        Ceil(titleExtent.Width / ruleScale), ruleScale)
     CTBookMoveText(panel, panel.EmptyFrame, 525, layout.RowTop, 355, layout.ContentH)
     emptyTop := layout.RowTop + (layout.ContentH - 56 - 6 - m.EmptyTitle - 4 - m.EmptyCopy) // 2
     CTBookMoveText(panel, panel.EmptyIcon, 663, emptyTop, 80, 56)

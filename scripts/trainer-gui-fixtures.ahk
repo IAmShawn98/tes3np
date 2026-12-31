@@ -206,8 +206,44 @@ CTGuiFixturePromptAction(owner, control, title, copy, button, predicate, step)
     }
 }
 
+CTGuiFixtureParchmentPicture(panel, frame, width, height)
+{
+    ; Borrow the visible STATIC-owned bitmap exactly as the Book painter
+    ; does. Verify it matches the prepared, keyed raster at two locations.
+    windowDC := DllCall("GetDC", "Ptr", panel.Hwnd, "Ptr"), dc := 0
+    bitmap := 0, previous := 0
+    CTGuiFixtureAssert(windowDC, "Could not inspect Trainer parchment picture.")
+    try
+    {
+        dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", windowDC, "Ptr")
+        bitmap := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", windowDC, "Int", 1, "Int", 1, "Ptr")
+        CTGuiFixtureAssert(dc && bitmap, "Could not prepare a Trainer parchment pixel probe.")
+        previous := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
+        CTGuiFixtureAssert(previous && previous != -1, "Could not select the Trainer parchment pixel probe.")
+        for point in [[0,0], [width//2,height//2]]
+        {
+            bounds := {Picture: panel.TrainerParchment.Hwnd, X: point[1], Y: point[2], Width: width, Height: height}
+            CTGuiFixtureAssert(CopyNativeBookPictureSlice(bounds, dc, 1, 1)
+                && DllCall("gdi32\GetPixel", "Ptr", dc, "Int", 0, "Int", 0, "UInt")
+                    = DllCall("gdi32\GetPixel", "Ptr", frame.DC, "Int", point[1], "Int", point[2], "UInt"),
+                "Visible Trainer parchment picture does not match its shared raster.")
+        }
+    }
+    finally
+    {
+        if previous && previous != -1
+            DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
+        if dc
+            DllCall("gdi32\DeleteDC", "Ptr", dc)
+        if bitmap
+            DllCall("gdi32\DeleteObject", "Ptr", bitmap)
+        DllCall("ReleaseDC", "Ptr", panel.Hwnd, "Ptr", windowDC)
+    }
+}
+
 CTGuiFixturePrompt(panel, owner, parchment)
 {
+    global ButtonFaces, SettingsParchmentFrames
     dim := panel.NativePromptBackdrop
     CTGuiFixtureAssert(DllCall("IsWindowVisible", "Ptr", panel.Hwnd)
         && DllCall("IsWindowVisible", "Ptr", dim.Hwnd)
@@ -216,10 +252,27 @@ CTGuiFixturePrompt(panel, owner, parchment)
         && !DllCall("IsWindowEnabled", "Ptr", owner.Hwnd),
         "Trainer modal lost its visible backdrop or immediate owner lock.")
     CTGuiFixtureAssert(panel.HasOwnProp("TrainerParchment") = parchment, "Trainer modal used the wrong visual surface.")
-    if parchment
-        CTGuiFixtureAssert(DllCall("IsWindowVisible", "Ptr", panel.TrainerParchment.Hwnd),
-            "Trainer parchment control was not displayed.")
     WinGetClientPos(, , &width, &height, "ahk_id " panel.Hwnd)
+    if parchment
+    {
+        CTGuiFixtureAssert(DllCall("IsWindowVisible", "Ptr", panel.TrainerParchment.Hwnd)
+            && !panel.NativePromptBackground.Visible && panel.Parchment = panel.TrainerParchment,
+            "Trainer parchment retained a visible dark frame or was not displayed.")
+        key := 0, alpha := 0, flags := 0
+        CTGuiFixtureAssert(DllCall("GetLayeredWindowAttributes", "Ptr", panel.Hwnd, "UInt*", &key,
+            "UChar*", &alpha, "UInt*", &flags) && key = 0x010101 && (flags & 1),
+            "Trainer parchment lacks the prepared transparent color key.")
+        CTGuiFixtureAssert(SettingsParchmentFrames.Has(panel.Hwnd), "Trainer parchment raster was not retained.")
+        frame := SettingsParchmentFrames[panel.Hwnd]
+        CTGuiFixtureAssert(DllCall("gdi32\GetPixel", "Ptr", frame.DC, "Int", 0, "Int", 0, "UInt") = 0x010101
+            && DllCall("gdi32\GetPixel", "Ptr", frame.DC, "Int", width // 2, "Int", height // 2, "UInt") != 0x010101,
+            "Trainer parchment outside contour is not keyed or the paper body is transparent.")
+        CTGuiFixtureParchmentPicture(panel, frame, width, height)
+        scale := width / panel.NativePromptWidth
+        inset := Round(panel.TrainerPaper.Inset * scale)
+        top := Round(panel.TrainerPaper.BodyTop * scale)
+        bottom := height - Round(panel.TrainerPaper.Bottom * scale)
+    }
     for control in panel
     {
         if !control.Visible
@@ -227,14 +280,32 @@ CTGuiFixturePrompt(panel, owner, parchment)
         control.GetPos(&x, &y, &w, &h)
         CTGuiFixtureAssert(x >= 0 && y >= 0 && x + w <= width + 2 && y + h <= height + 2,
             "A visible Trainer modal control exceeded its client bounds.")
+        if parchment && control != panel.TrainerParchment
+        {
+            CTGuiFixtureAssert(x >= inset - 2 && x + w <= width - inset + 2
+                && y >= top - 2 && y + h <= bottom + 2,
+                "Trainer content overlaps the paper roll or transparent margin.")
+            if ButtonFaces.Has(control.Hwnd)
+            {
+                face := ButtonFaces[control.Hwnd]
+                CTGuiFixtureAssert(face.HasOwnProp("NoAccessibleDownfit") && face.NoAccessibleDownfit,
+                    "Trainer caption used the old per-button font downfit.")
+                if control.Text != "" && !face.HasOwnProp("SquareSlot")
+                    CTGuiFixtureAssert(MeasureAccessibleWrappedText(control, control.Text, Max(1, w - 4)) <= h + 2,
+                        "Measured Trainer button caption did not fit: " control.Text)
+            }
+        }
     }
     return [panel.Hwnd, dim.Hwnd]
 }
 
 CTGuiFixtureAssertGone(handles)
 {
+    global SettingsParchmentFrames
     for handle in handles
-        CTGuiFixtureAssert(!DllCall("IsWindow", "Ptr", handle), "A closed Trainer modal retained its panel or backdrop.")
+        CTGuiFixtureAssert(!DllCall("IsWindow", "Ptr", handle)
+            && (!IsSet(SettingsParchmentFrames) || !SettingsParchmentFrames.Has(handle)),
+            "A closed Trainer modal retained its panel, backdrop or parchment raster.")
 }
 
 CTGuiFixtureWorkerStart(state, record, toggle, restart)
@@ -483,6 +554,30 @@ CTGuiFixtureOverlay()
     }
 }
 
+CTGuiFixtureBookRules(panel, expectVisible := true)
+{
+    title := panel.ListHeading
+    title.GetPos(&x, &y, &w, &h)
+    textW := MeasureAccessibleSingleLineText(title, title.Text).Width
+    center := x + w / 2
+    scale := CTBookScale(panel)
+    lane := CTDecorativeRuleLayout(355, Ceil(textW / scale))
+    for laneControls in [panel.ListRules.Left, panel.ListRules.Right]
+        for control in laneControls
+        {
+            CTGuiFixtureAssert(control.Visible = (expectVisible && lane >= 26),
+                "Trainer decorative rule visibility did not follow the book or measured heading.")
+            if control.Visible
+            {
+                control.GetPos(&rx, &ry, &rw, &rh)
+                CTGuiFixtureAssert(rx >= x - 2 && rx + rw <= x + w + 2
+                    && ry >= y && ry + rh <= y + h
+                    && (rx + rw <= center - textW / 2 + 2 || rx >= center + textW / 2 - 2),
+                    "Trainer decorative rule overlapped the measured heading.")
+            }
+        }
+}
+
 CTGuiFixtureNativeNavigation()
 {
     global CharacterPage, NativeTrainerBook, NativeTrainerOwner, LauncherScale, AccessibilityTextSize
@@ -517,13 +612,28 @@ CTGuiFixtureNativeNavigation()
         CTGuiFixtureAssert(!FileExist(CTStoragePath(AppDataDirectory)) && !FileExist(MacroRoot),
             "Opening the native book created a Trainer library or legacy directory.")
         CTGuiFixtureAssert(panel.HasOwnProp("FrameKey") && panel.HasOwnProp("Layout"), "Native book art and geometry were not applied.")
+        CTGuiFixtureBookRules(panel)
         headingHandle := panel.Heading.Hwnd
         EditProfile(0)
         CTGuiFixtureAssert(LaunchSettingsHeading.Visible && !panel.Heading.Visible && !panel.EmptyFrame.Visible,
             "Opening the existing character editor did not hide the Trainer.")
+        CTGuiFixtureBookRules(panel, false)
         HideProfileEditor()
         CTGuiFixtureAssert(!LaunchSettingsHeading.Visible && panel.Heading.Visible && panel.EmptyIcon.Visible,
             "Returning from character editing did not restore the native Trainer.")
+        HideCharacterBookPresentation(book)
+        CTLauncherHideBook(book)
+        LauncherScale := 60, AccessibilityTextSize := "Large"
+        OpenCharacterPage()
+        CTGuiFixtureAssert(CharacterPage = book && NativeTrainerBook = controller
+            && book.InterfaceFontMode = "Large" && Abs(GetCharacterBookScale() - 0.6) < 0.001,
+            "Large Interface Text lost the cached Trainer book.")
+        CTGuiFixtureBookRules(panel)
+        CTGuiFixtureActivate(panel.Settings, () => IsObject(controller.Modal) && !controller.Modal.Closed && !controller.Busy)
+        responsive := controller.Modal
+        responsiveHandles := CTGuiFixturePrompt(responsive.Gui, book, true)
+        CTGuiFixtureActivate(CTGuiFixtureButton(responsive.Gui, "Cancel"), () => responsive.Closed)
+        CTGuiFixtureAssertGone(responsiveHandles)
         HideCharacterBookPresentation(book)
         CTLauncherHideBook(book)
         LauncherScale := 50, AccessibilityTextSize := "Extra Large"
@@ -532,6 +642,27 @@ CTGuiFixtureNativeNavigation()
             && book.InterfaceFontMode = "Extra Large" && Abs(GetCharacterBookScale() - 0.5) < 0.001
             && panel.EmptyFrame.Visible && panel.EmptyIcon.Visible,
             "Cached navigation rebuilt or lost the scaled accessible Trainer.")
+        CTGuiFixtureBookRules(panel)
+        ; Real Extra Large dialog paths at the cached book's current scale.
+        ; No persistence, game input, or real worker. Entirely disposable.
+        CTGuiFixtureActivate(panel.Create, () => IsObject(controller.Modal) && !controller.Modal.Closed && !controller.Busy)
+        responsive := controller.Modal
+        responsiveHandles := CTGuiFixturePrompt(responsive.Gui, book, true)
+        CTGuiFixtureActivate(CTGuiFixtureButton(responsive.Gui, "Action List"), () => IsObject(responsive.ListEditor))
+        responsiveList := responsive.ListEditor
+        responsiveListHandles := CTGuiFixturePrompt(responsiveList.Gui, responsive.Gui, true)
+        for label in [responsiveList.ListFocus[1], responsiveList.ListFocus[2], responsiveList.Feedback]
+            CTGuiFixtureAssert(DllCall("GetWindowLongW", "Ptr", label.Hwnd, "Int", -20, "UInt") & 0x20,
+                "Trainer Action List inherited an opaque focus or feedback caption.")
+        CTGuiFixtureActivate(CTGuiFixtureButton(responsiveList.Gui, "Cancel"), () => !IsObject(responsive.ListEditor))
+        CTGuiFixtureAssertGone(responsiveListHandles)
+        CTGuiFixtureActivate(CTGuiFixtureButton(responsive.Gui, "Cancel"), () => responsive.Closed)
+        CTGuiFixtureAssertGone(responsiveHandles)
+        CTGuiFixtureActivate(panel.Settings, () => IsObject(controller.Modal) && !controller.Modal.Closed && !controller.Busy)
+        responsive := controller.Modal
+        responsiveHandles := CTGuiFixturePrompt(responsive.Gui, book, true)
+        CTGuiFixtureActivate(CTGuiFixtureButton(responsive.Gui, "Cancel"), () => responsive.Closed)
+        CTGuiFixtureAssertGone(responsiveHandles)
         panel.EmptyFrame.GetPos(&x, &y, &w, &h)
         panel.Empty.GetPos(&tx, &ty, &tw, &th)
         panel.Previous.GetPos(, &navY)

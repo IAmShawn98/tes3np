@@ -2290,7 +2290,9 @@ expect(
     and 'SettingsParchmentWindowProc(hwnd, message, wParam, lParam, subclassId, reference)' in native_renderer
     and 'if message = 0x0014 && wParam' in native_renderer
     and 'PaintSettingsParchmentBackground(settings, hwnd, wParam)' in native_renderer
-    and 'BuildSettingsParchmentFrame(targetDC, rect, width, height, x, y, w, h, key)' in native_renderer
+    and 'BuildSettingsParchmentFrame(targetDC, rect, width, height, x, y, w, h, key, capTop, capBottom)' in native_renderer
+    and 'capTop := 0, capBottom := 0' in native_renderer
+    and 'else if DllCall("gdiplus\\GdipDrawImageRectI", "Ptr", graphics, "Ptr", ButtonPaint.Parchment,' in native_renderer
     and 'SettingsParchmentFrames[root].Key != key' in native_renderer
     and 'ReleaseSettingsParchmentFrame(hwnd)' in native_renderer
     and 'CheckLiveControlPresentation()' in launcher_smoke_tests
@@ -3919,6 +3921,27 @@ expect(
 )
 extension_review_smoke = section_between(launcher_smoke_tests, "\nCheckExtensionReviewSmoke()\n{", "\nCheckExtensionReviewInputDispatch()")
 trainer_gui_smoke = (ROOT / "scripts/trainer-gui-fixtures.ahk").read_text(encoding="utf-8-sig")
+trainer_dialog_ui = (ROOT / "src/trainer/dialogs.ahk").read_text(encoding="utf-8-sig")
+trainer_list_ui = (ROOT / "src/trainer/action-list.ahk").read_text(encoding="utf-8-sig")
+trainer_book_ui = (ROOT / "src/trainer/book.ahk").read_text(encoding="utf-8-sig")
+expect(
+    "Native Trainer parchment must use dynamically fitted paper, transparent raster and approved book rules",
+    'CTParchmentWidth(owner, minimum, preferred)' in trainer_dialog_ui
+    and 'AccessibilityFontMultiplier()' in trainer_dialog_ui
+    and 'MonitorGetWorkArea(monitor' in trainer_dialog_ui
+    and 'popup.NativePromptBackground.Visible := false' in trainer_dialog_ui
+    and 'popup.Parchment := popup.TrainerParchment' in trainer_dialog_ui
+    and in_order(trainer_dialog_ui, 'ScaleOwnedMenuContent(popup, scale)', 'popup.Show("Hide w"',
+                 'AttachSettingsParchmentPainter(popup)', 'SetPageColorKey(popup, 0x010101)',
+                 'PaintSettingsParchmentBackground(popup, popup.Hwnd, dc)')
+    and 'PaintTrainerParchmentSlices(' in native_renderer
+    and 'CTParchmentPrepare(popup, scale)' in trainer_list_ui
+    and 'CTDecorativeRuleMove(panel.ListRules' in trainer_book_ui
+    and 'Trainer parchment outside contour is not keyed' in trainer_gui_smoke
+    and 'Trainer content overlaps the paper roll' in trainer_gui_smoke
+    and 'Trainer decorative rule overlapped the measured heading' in trainer_gui_smoke
+    and 'responsiveListHandles := CTGuiFixturePrompt' in trainer_gui_smoke,
+)
 trainer_ci = (ROOT / "scripts/check-ahk-compile.ps1").read_text(encoding="utf-8-sig")
 expect(
     "Native Trainer desktop regression replaces the required extension review without dropping shared checks",

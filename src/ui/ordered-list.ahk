@@ -1102,15 +1102,15 @@ NativeListV2BuildLists(editor, y, width)
     }
     editor.RowHeight := Max(26, MeasureAccessibleSingleLineText(editor.ListRows[1], "Ag").Height + 10)
     rowH := editor.RowHeight * plan.VisibleRows + 4
-    SetAccessibleTextFont(popup, "s10 Norm cC5A45C", LauncherThemeFont())
+    SetAccessibleTextFont(popup, parchment ? "s10 Norm c513419" : "s10 Norm cC5A45C", LauncherThemeFont())
     focusCaption := spec.HasOwnProp("Content") ? spec.Content.FocusCaption : "Focused List"
     framed := editor.HasOwnProp("FramedControls") && editor.FramedControls
     focusH := 24
     for rows in editor.ListRows
     {
         focus := AddGoldPromptText(popup, "x28 y" y " w" plan.Width
-            (framed ? " Background171008 +Wrap" : " BackgroundTrans +Wrap"), focusCaption, true)
-        if framed
+            (framed && !parchment ? " Background171008 +Wrap" : " BackgroundTrans +Wrap"), focusCaption, true)
+        if framed && !parchment
             PrepareNativeGoldCaption(focus)
         focusH := Max(focusH, MeasureAccessibleWrappedText(focus, focusCaption, plan.Width) + 6)
         editor.ListFocus.Push(focus)
@@ -1240,7 +1240,8 @@ NativeListV2UseControlsFrame(spec, composition)
 NativeListV2GoldLine(popup, x, y, width, height)
 {
     if width > 0 && height > 0
-        popup.Add("Text", "x" x " y" y " w" width " h" height " BackgroundC5A45C", "")
+        popup.Add("Text", "x" x " y" y " w" width " h" height
+            (popup.HasOwnProp("TrainerPaper") ? " Background79532A" : " BackgroundC5A45C"), "")
 }
 
 NativeListV2ChamferFrame(popup, x, y, width, height, gapLeft := 0, gapRight := 0)
@@ -1269,8 +1270,10 @@ NativeListV2ChamferFrame(popup, x, y, width, height, gapLeft := 0, gapRight := 0
 NativeListV2OpenControlsFrame(editor, y, width)
 {
     popup := editor.Gui
-    SetAccessibleTextFont(popup, "s13 Bold cC5A45C", LauncherThemeFont())
-    heading := AddGoldPromptText(popup, "x28 y" y " w" width " Background171008 +Wrap", editor.Spec.Content.ControlsHeading, true)
+    parchment := popup.HasOwnProp("TrainerPaper")
+    SetAccessibleTextFont(popup, parchment ? "s13 Bold c241408" : "s13 Bold cC5A45C", LauncherThemeFont())
+    heading := AddGoldPromptText(popup, "x28 y" y " w" width
+        (parchment ? " BackgroundTrans +Wrap" : " Background171008 +Wrap"), editor.Spec.Content.ControlsHeading, true)
     headingW := Min(width - 32, Max(160, MeasureAccessibleSingleLineText(heading, heading.Text).Width + 48))
     headingH := Max(36, MeasureAccessibleWrappedText(heading, heading.Text, headingW - 16) + 12)
     headingX := 28 + (width - headingW) // 2
@@ -1332,6 +1335,8 @@ NativeListV2FramedActions(editor, y, width, metrics)
 NativeListV2ControlsDivider(editor, y, width)
 {
     popup := editor.Gui, center := 28 + width // 2, diamond := 18
+    if popup.HasOwnProp("TrainerPaper")
+        return y + 8 ; the approved parchment uses a simple paper outline
     SetAccessibleTextFont(popup, "s13 Norm cC5A45C", LauncherThemeFont())
     ornament := AddGoldPromptText(popup, "x" (center - diamond) " y" y " w" (2 * diamond) " Background171008", Chr(0x25C6), true)
     h := Max(24, MeasureAccessibleWrappedText(ornament, ornament.Text, 2 * diamond) + 2)
@@ -1347,7 +1352,8 @@ NativeListV2CloseControlsFrame(editor, y)
     frame.Height := y + 8 - frame.Y
     NativeListV2ChamferFrame(popup, frame.X, frame.Y, frame.Width, frame.Height,
         frame.HeadingX, frame.HeadingX + frame.HeadingW)
-    NativeListV2ChamferFrame(popup, frame.HeadingX, frame.HeadingY, frame.HeadingW, frame.HeadingH)
+    if !popup.HasOwnProp("TrainerPaper")
+        NativeListV2ChamferFrame(popup, frame.HeadingX, frame.HeadingY, frame.HeadingW, frame.HeadingH)
     return frame.Y + frame.Height + 8
 }
 
@@ -1444,7 +1450,7 @@ NativeListV2Content(popup, parent, spec, view, width, applyAction := 0, closeAct
         editor.NextIds.Push(highest + 1)
     }
     parchment := spec.HasOwnProp("TrainerParchment") && spec.TrainerParchment
-    y := parchment ? 44 : 18
+    y := parchment ? popup.TrainerPaper.BodyTop : 18
     composition := NativeListV2Composition(spec)
     editor.RowActions := composition.RowActions
     editor.FramedControls := NativeListV2UseControlsFrame(spec, composition)
@@ -1571,11 +1577,13 @@ NativeListV2Content(popup, parent, spec, view, width, applyAction := 0, closeAct
                     y += 8
                 }
             case "feedback":
-                SetAccessibleTextFont(popup, "s10 Norm cEDE1C9", LauncherThemeFont())
+                SetAccessibleTextFont(popup, parchment ? "s10 Norm c513419" : "s10 Norm cEDE1C9", LauncherThemeFont())
                 if modern
                     lowerWidth := width
-                editor.Feedback := AddGoldPromptText(popup, "x28 y" y " w" lowerWidth " Background171008 +Wrap", "", !modern)
-                PrepareNativeGoldCaption(editor.Feedback)
+                editor.Feedback := AddGoldPromptText(popup, "x28 y" y " w" lowerWidth
+                    (parchment ? " BackgroundTrans +Wrap" : " Background171008 +Wrap"), "", parchment || !modern)
+                if !parchment
+                    PrepareNativeGoldCaption(editor.Feedback)
                 height := MeasureAccessibleSingleLineText(editor.Feedback, "Ag").Height * (editor.FramedControls ? 1 : 2)
                 feedbackKeys := spec.HasOwnProp("Composition") ? ["ListHint", "ListDataLimit", "BoundInvalid", "Applying", "SendFailed", "Waiting", "Pending"] : ["ListHint"]
                 for key in feedbackKeys
@@ -1595,7 +1603,7 @@ NativeListV2Content(popup, parent, spec, view, width, applyAction := 0, closeAct
                     y := AddNativeListV2Buttons(popup, editor, [["apply", "Apply"], ["cancel", "Cancel"]], y, lowerWidth, sharedMetrics, "center")
         }
     }
-    editor.Height := y + (parchment ? 42 : 16)
+    editor.Height := parchment ? CTParchmentFinish(popup, y) : y + 16
     if modern
     {
         for index, rows in editor.ListRows

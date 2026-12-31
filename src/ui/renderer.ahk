@@ -1345,11 +1345,18 @@ PaintSettingsParchmentBackground(settings, hwnd, targetDC)
         return false
     if !IsSet(SettingsParchmentFrames)
         SettingsParchmentFrames := Map()
-    key := width ":" height ":" x ":" y ":" w ":" h
+    capTop := 0, capBottom := 0
+    if settings.HasOwnProp("TrainerPaper")
+    {
+        factor := w / settings.NativePromptWidth
+        capTop := Max(1, Round(settings.TrainerPaper.Top * factor))
+        capBottom := Max(1, Round(settings.TrainerPaper.Bottom * factor))
+    }
+    key := width ":" height ":" x ":" y ":" w ":" h ":" capTop ":" capBottom
     if !SettingsParchmentFrames.Has(root) || SettingsParchmentFrames[root].Key != key
     {
         ReleaseSettingsParchmentFrame(root)
-        frame := BuildSettingsParchmentFrame(targetDC, rect, width, height, x, y, w, h, key)
+        frame := BuildSettingsParchmentFrame(targetDC, rect, width, height, x, y, w, h, key, capTop, capBottom)
         if !IsObject(frame)
             return false
         SettingsParchmentFrames[root] := frame
@@ -1376,7 +1383,7 @@ PaintSettingsParchmentBackground(settings, hwnd, targetDC)
         "Int", cw, "Int", ch, "Ptr", frame.DC, "Int", sx, "Int", sy, "UInt", 0x00CC0020)
 }
 
-BuildSettingsParchmentFrame(targetDC, rect, width, height, x, y, w, h, key)
+BuildSettingsParchmentFrame(targetDC, rect, width, height, x, y, w, h, key, capTop := 0, capBottom := 0)
 {
     global ButtonPaint
     memoryDC := DllCall("gdi32\CreateCompatibleDC", "Ptr", targetDC, "Ptr")
@@ -1398,7 +1405,12 @@ BuildSettingsParchmentFrame(targetDC, rect, width, height, x, y, w, h, key)
             || !graphics
             return 0
         DllCall("gdiplus\GdipSetInterpolationMode", "Ptr", graphics, "Int", 7)
-        if DllCall("gdiplus\GdipDrawImageRectI", "Ptr", graphics, "Ptr", ButtonPaint.Parchment,
+        if capTop && capBottom
+        {
+            if !PaintTrainerParchmentSlices(graphics, ButtonPaint.Parchment, x, y, w, h, capTop, capBottom)
+                return 0
+        }
+        else if DllCall("gdiplus\GdipDrawImageRectI", "Ptr", graphics, "Ptr", ButtonPaint.Parchment,
             "Int", x, "Int", y, "Int", w, "Int", h)
             return 0
         frame := {DC: memoryDC, Bitmap: bitmap, Previous: previous, Key: key}
@@ -1420,6 +1432,32 @@ BuildSettingsParchmentFrame(targetDC, rect, width, height, x, y, w, h, key)
             DllCall("gdi32\DeleteDC", "Ptr", memoryDC)
         }
     }
+}
+
+; Source-band proportions measured from the original scroll. They also work
+; with resolution changes to the same artwork. The top shadow and lower roll
+; stay inside their respective caps.
+; All three draws use the same original alpha-bearing image.
+PaintTrainerParchmentSlices(graphics, image, x, y, w, h, capTop, capBottom)
+{
+    sw := 0, sh := 0
+    if DllCall("gdiplus\GdipGetImageWidth", "Ptr", image, "UInt*", &sw)
+        || DllCall("gdiplus\GdipGetImageHeight", "Ptr", image, "UInt*", &sh)
+        || sw < 3 || sh < 3 || h <= capTop + capBottom
+        return false
+    topCut := Max(1, Round(sh * 260 / 1378))
+    bottomCut := Min(sh - 1, Round(sh * 1160 / 1378))
+    if bottomCut <= topCut
+        return false
+    for band in [[0,topCut,y,capTop],
+        [topCut,bottomCut-topCut,y+capTop,h-capTop-capBottom],
+        [bottomCut,sh-bottomCut,y+h-capBottom,capBottom]]
+        if DllCall("gdiplus\GdipDrawImageRectRectI", "Ptr", graphics, "Ptr", image,
+            "Int", x, "Int", band[3], "Int", w, "Int", band[4],
+            "Int", 0, "Int", band[1], "Int", sw, "Int", band[2], "Int", 2,
+            "Ptr", 0, "Ptr", 0, "Ptr", 0)
+            return false
+    return true
 }
 
 ReleaseSettingsParchmentFrame(hwnd)
