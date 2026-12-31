@@ -19,7 +19,6 @@ REQUIRED = {
     "assets/fonts/MysticCardsFontLicense.txt", "assets/happy-hour/jiub-happy-hour.png",
     "assets/happy-hour/pixie-dust.png", "assets/headings/quest.png",
     "assets/headings/together.png", "assets/icons/tes3np.ico", "assets/icons/discord.png",
-    "scripts/import-macro.ps1", "scripts/extension-catalog.ps1",
     "scripts/toggle-expansion-pack.ps1", "scripts/import-expansion-pack.ps1",
     "scripts/select-expansion-package.ps1", "scripts/tes3np-updater.ps1",
     "scripts/fetch-release-notes.ps1", "assets/carousel/clean.png",
@@ -105,14 +104,15 @@ with tempfile.TemporaryDirectory(prefix="tes3np-resource-generator-") as temp:
     root = Path(temp)
     (root / "src/app").mkdir(parents=True)
     for name in REQUIRED | SPECIES | {"assets/icons/tes3np.png", "patches/tes3mp.exe",
-                                      "assets/icons/species/nord.png", "scripts/extraneous.ps1"}:
+                                      "assets/icons/species/nord.png", "scripts/extraneous.ps1",
+                                      "scripts/import-macro.ps1", "scripts/extension-catalog.ps1"}:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"fixture\x00" + name.encode())
     first = generate(root)
     verify(root, REQUIRED | SPECIES, first)
     require(generate(root) == first, "generation is not deterministic")
-    worker = root / "scripts/import-macro.ps1"
+    worker = root / "scripts/toggle-expansion-pack.ps1"
     data = worker.read_bytes()
     worker.write_bytes(bytes([data[0] ^ 1]) + data[1:])
     changed = generate(root)

@@ -301,6 +301,8 @@ CTHostStart(host, record, toggle, restart)
     payload := CTLibraryFormat([record], toggle, restart)
     host.Snapshot := CTWorkerSnapshot(payload)
     host.ProfileLibrary := CTLibraryParse(payload)
+    if host.HasOwnProp("PreparedContinuation") && host.PreparedContinuation != ""
+        CTHostQueue(host, "restore-prepared", record.Id, host.PreparedContinuation)
     CTHostQueue(host, "start", record.Id, payload)
     host.ActiveId := record.Id, host.LastActiveId := record.Id, host.Phase := "arming", host.Deadline := CTWorkerTick() + 15000
 }
@@ -407,6 +409,8 @@ CTHostNotice(host, frame, log := 0)
             }
             ; Only record the intent. The launcher recovery coordinator must
             ; stop and verify this worker before authorizing a game restart.
+            CTWorkerParseContinuation(frame.Payload)
+            host.PreparedContinuation := frame.Payload
             host.Recovery := true
             CTHostStop(host, host.ActiveId)
         default: throw Error("Unexpected Trainer notice.")
@@ -504,8 +508,11 @@ CTHostPoll(host)
 
 CTHostStatus(host)
 {
+    id := host.ActiveId
+    if !id && (host.Phase = "stopped" || host.Phase = "closing") && host.HasOwnProp("LastActiveId")
+        id := host.LastActiveId
     return {Idle: host.Phase = "exited" || (host.Phase = "ready" && !host.ActiveId),
-        ActiveId: host.ActiveId, Phase: host.Phase, Recovery: host.Recovery,
+        ActiveId: id, Phase: host.Phase, Recovery: host.Recovery,
         CleanStop: host.Phase = "exited" && host.StoppedAck && host.ExitCode = 0, ExitCode: host.ExitCode}
 }
 
@@ -603,15 +610,18 @@ CTHostControllerStop(owner, id)
         {
             if owner.Pending.Record.Id != id
                 return false
+            owner.Host.UserStopped := true
             owner.Pending := 0
             CTHostAbort(owner.Host)
             return true
         }
-        if owner.Host.ActiveId != id
+        if CTHostStatus(owner.Host).ActiveId != id
             return false
         ; Explicit user stop cancels any automatic recovery intent even if
         ; the worker was already stopping for maintenance.
-        owner.Host.Recovery := false, owner.Host.LostWhileRunning := false
+        owner.Host.Recovery := false, owner.Host.LostWhileRunning := false, owner.Host.UserStopped := true
+        if owner.Host.Phase = "stopped" || owner.Host.Closing
+            return true
         return CTHostStop(owner.Host, id)
     }
     finally Critical(old)
@@ -642,11 +652,20 @@ CTHostControllerTick(owner)
             owner.LastOutcome := {Status: CTHostStatus(host), Record: host.Record,
                 Identity: host.Identity, LastActiveId: host.LastActiveId, ChatPending: host.ChatPending,
                 LostWhileRunning: host.LostWhileRunning, GameExited: host.GameExited,
-                Library: host.HasOwnProp("ProfileLibrary") ? host.ProfileLibrary : 0}
+                Library: host.HasOwnProp("ProfileLibrary") ? host.ProfileLibrary : 0,
+                PreparedContinuation: host.HasOwnProp("PreparedContinuation") ? host.PreparedContinuation : "",
+                UserStopped: host.HasOwnProp("UserStopped") && host.UserStopped}
             owner.Pending := 0, owner.Host := 0
             SetTimer(owner.Timer, 0)
         }
         notify := prior != host.Phase || priorId != host.ActiveId
+        ; Publish the new recovery ticket before another UI callback can see
+        ; an idle controller and start or edit a different Trainer.
+        if host.Phase = "exited" && notify
+        {
+            try owner.Changed.Call()
+            notify := false
+        }
     }
     catch
     {

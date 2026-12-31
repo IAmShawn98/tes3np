@@ -44,17 +44,17 @@ foreach ($entry in $manifest.files) {
     }
     $expected[$relative] = $entry
 }
-# Three required PR02 resources extend the original 23 mandatory / 10 optional inventory.
-if ($expected.Count -lt 26 -or $expected.Count -gt 37) { throw 'Unexpected bundled resource inventory count.' }
+# Native candidate retires two extension workers; remaining artwork and workers are pinned.
+if ($expected.Count -lt 24 -or $expected.Count -gt 35) { throw 'Unexpected bundled resource inventory count.' }
 foreach ($seasonal in @('background.png','jiub.png','jiub-happy-hour.png')) {
     if (!$expected.ContainsKey('assets\christmas\' + $seasonal)) { throw 'Missing required Christmas bundled artwork.' }
 }
-$expectedWorkers = @('import-macro.ps1','extension-catalog.ps1','toggle-expansion-pack.ps1',
+$expectedWorkers = @('toggle-expansion-pack.ps1',
     'import-expansion-pack.ps1','select-expansion-package.ps1','tes3np-updater.ps1','fetch-release-notes.ps1')
 foreach ($worker in $expectedWorkers) {
     if (!$expected.ContainsKey('scripts\' + $worker)) { throw 'Missing required bundled worker.' }
 }
-if (@($expected.Keys | Where-Object { $_ -like 'scripts\*' }).Count -ne 7) { throw 'Unexpected bundled worker.' }
+if (@($expected.Keys | Where-Object { $_ -like 'scripts\*' }).Count -ne 5) { throw 'Unexpected bundled worker.' }
 
 function Start-ResourceProbe([string]$Path, [string]$Worker = '') {
     $si = New-Object Diagnostics.ProcessStartInfo
@@ -199,7 +199,7 @@ foreach ($worker in $expectedWorkers) {
             throw "Resource worker $worker readiness failed ($state; exit $exit)."
         }
         $target = Join-Path $selected ('scripts\' + $worker)
-        if ($worker -eq 'import-macro.ps1') { Remove-Item -LiteralPath $target } else { Corrupt-File $target }
+        if ($worker -eq 'toggle-expansion-pack.ps1') { Remove-Item -LiteralPath $target } else { Corrupt-File $target }
         [IO.File]::WriteAllText($signal, 'go')
         if ((Finish-Probe $p) -notmatch 'RESOURCE WORKER \| DENIED') { throw 'Altered worker not denied.' }
         Write-Host "RESOURCE FIXTURE | worker $worker | DENIED"
@@ -210,7 +210,7 @@ foreach ($worker in $expectedWorkers) {
     }
     $old = $root; $root = Assert-Repair $old
 }
-Write-Host 'PASS | all seven post-start worker integrity denials and repairs (no dispatch)'
+Write-Host 'PASS | all five post-start worker integrity denials and repairs (no dispatch)'
 [IO.File]::WriteAllText((Join-Path $root 'resource-version.txt'), ('0' * 64))
 $root = Assert-Repair $root
 [IO.File]::WriteAllText((Join-Path $root 'unexpected.txt'), 'inert-extra')

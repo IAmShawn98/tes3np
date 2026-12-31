@@ -198,6 +198,8 @@ HasOfficialExtensionUpdates()
 
 StartOfficialCatalogWorker(mode, entry := 0, item := 0)
 {
+    if LegacyExtensionsRetired()
+        throw Error("Extensions are retired.")
     global MacroRoot
     if !IsPlainLauncherFolder(MacroRoot)
         throw Error("Extension folder unavailable.")
@@ -227,6 +229,8 @@ StartOfficialCatalogWorker(mode, entry := 0, item := 0)
 
 StartOfficialCatalogMonitoring(*)
 {
+    if LegacyExtensionsRetired()
+        return
     global OfficialExtensionCatalog
     if A_Args.Length && RegExMatch(A_Args[1], "^--check")
         return
@@ -239,6 +243,8 @@ StartOfficialCatalogMonitoring(*)
 
 OpenOfficialCatalog()
 {
+    if LegacyExtensionsRetired()
+        return
     global OfficialExtensionCatalog
     if A_Args.Length && RegExMatch(A_Args[1], "^--check")
         return
@@ -258,6 +264,8 @@ CloseOfficialCatalog()
 
 RequestOfficialCatalogRefresh(force := false)
 {
+    if LegacyExtensionsRetired()
+        return
     global OfficialExtensionCatalog, MacroRoot, AppDataDirectory, MacroImport, LauncherDataResetting
     state := OfficialExtensionCatalog
     if !state.HasOwnProp("Monitoring") || !state.Monitoring || IsObject(state.Job)
@@ -1013,6 +1021,8 @@ ActivateOfficialCatalogRow(position, *)
 
 StartOfficialPackageImport(entry, target := 0)
 {
+    if LegacyExtensionsRetired()
+        return false
     global MacroImport, MacroStatus, MacroImportButton, OfficialExtensionCatalog, MacroNameEdit
     if IsObject(MacroImport) || OfficialExtensionCatalog.RecoveryPending || !OfficialExtensionCompatible(entry)
         return false
@@ -1048,6 +1058,8 @@ StartOfficialPackageImport(entry, target := 0)
 
 QueueOfficialExtensionUpdates()
 {
+    if LegacyExtensionsRetired()
+        return
     global MacroItems, OfficialExtensionCatalog
     state := OfficialExtensionCatalog
     state.Queue := []
@@ -1066,6 +1078,8 @@ QueueOfficialExtensionUpdates()
 
 ContinueOfficialExtensionUpdates()
 {
+    if LegacyExtensionsRetired()
+        return
     global OfficialExtensionCatalog, MacroImport
     state := OfficialExtensionCatalog
     blocked := 0

@@ -151,10 +151,42 @@ CTWorkerLogEntry(code)
         case "recover": return {Category: "activity", Message: "Trainer requested launcher recovery."}
         case "chat-pending": return {Category: "activity", Message: "Clear unfinished game chat before resuming."}
         case "lifetime": return {Category: "error", Message: "Trainer session lifetime changed."}
+        case "worker-exit": return {Category: "error", Message: "Trainer worker stopped unexpectedly. Review Trainer logs before restarting."}
         case "input": return {Category: "error", Message: "Trainer input operation failed."}
         case "binding": return {Category: "error", Message: "Trainer binding unavailable or changed."}
         case "hotkey": return {Category: "error", Message: "Trainer hotkey registration failed."}
         case "protocol": return {Category: "error", Message: "Trainer session message rejected."}
         default: throw Error("Unknown Trainer diagnostic event.")
     }
+}
+
+CTWorkerContinuationToken(state, bindings)
+{
+    if state.Phase != "recovering" || !state.RecoverRequested || state.RunGeneration
+        || state.ChatPending || !(state.Identity == bindings.Identity)
+        throw Error("Trainer continuation state unavailable.")
+    token := (state.Camera ? "1" : "0") (state.Pole ? "1" : "0")
+    for role in CTWorkerContinuationRoles()
+    {
+        key := bindings.AtAttach[role]
+        if key != "" && !RegExMatch(key, "^sc[0-9A-F]{3}\z")
+            throw Error("Trainer continuation binding unavailable.")
+        token .= (bindings.Blocked.Has(role) ? "1" : "0") (key = "" ? "---" : SubStr(key, 3))
+    }
+    CTWorkerParseContinuation(token)
+    return token
+}
+
+; A same-game replacement worker must never establish an unrelated fresh
+; binding baseline. Use current saved values only after reconciling against
+; the old snapshot and permanent blocked-role flags.
+CTWorkerRestoreContinuation(identity, continuation, current, exactLive)
+{
+    if !exactLive
+        throw Error("Trainer continuation lifetime unavailable.")
+    bindings := CTWorkerBindingSnapshot(identity, continuation.Baseline)
+    bindings.Blocked := continuation.Blocked.Clone()
+    if !CTWorkerReconcileBindings(bindings, identity, current, exactLive)
+        throw Error("Trainer continuation binding reconciliation failed.")
+    return bindings
 }

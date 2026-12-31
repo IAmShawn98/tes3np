@@ -1507,6 +1507,8 @@ RefreshMacroButtons(*)
 
 ImportMacroPackage(*)
 {
+    if LegacyExtensionsRetired()
+        return
     global MacroImport, MacroImportButton, MacroStatus, MacroRoot, CharacterPage
     if IsObject(MacroImport)
         return
@@ -1814,6 +1816,8 @@ AddImportedMacro(folder, name, description, entry, kind := "Macro", target := ""
 ; with side-by-side resources and would make launcher removal destructive.
 ImportMacroApplication(source)
 {
+    if LegacyExtensionsRetired()
+        return
     global MacroRoot
     if !ValidMacroApplication({Kind: "App", Target: source})
         return
@@ -1887,6 +1891,8 @@ AcceptMacroScript(chooser, list, scripts, result, *)
 
 LaunchLinkedMacroApplication(item, directory)
 {
+    if LegacyExtensionsRetired()
+        throw Error("Extensions are retired.")
     global LauncherDataResetting, DataFile
     previous := Critical("On"), lease := 0
     try
@@ -1921,6 +1927,8 @@ LaunchLinkedMacroApplication(item, directory)
 
 RunSelectedMacro(*)
 {
+    if LegacyExtensionsRetired()
+        return
     global MacroItems, MacroList, MacroImport
     static launching := false
     if launching
@@ -2098,6 +2106,8 @@ RemoveSelectedMacro(*)
 
 RemoveInstalledMacroItem(macro, officialId := "")
 {
+    if LegacyExtensionsRetired()
+        return
     global MacroPage, MacroItems, MacroList, MacroScrollOffset, MacroNameEdit, MacroImport
     if IsObject(MacroImport) || !FindInstalledMacroIndex(macro)
         || (officialId != "" && FindOfficialExtension(officialId) != macro)
@@ -2175,6 +2185,8 @@ CleanupMacros()
 ; Single scripts need no archive or manifest. Supporting files belong in a ZIP.
 ImportMacroScript(source)
 {
+    if LegacyExtensionsRetired()
+        return
     global MacroRoot, MacroStatus
     staging := ""
     try
@@ -8918,4 +8930,12 @@ NativeListV2DetachRouteDoubleClick(child)
                 break
             }
     child.RouteHandle := 0
+}
+
+; The old book is retained only as an inert layout-fixture surface while
+; common native editor/overlay helpers are extracted. No check flag can
+; enable extension import, execution, installation or deletion.
+LegacyExtensionsRetired()
+{
+    return true
 }

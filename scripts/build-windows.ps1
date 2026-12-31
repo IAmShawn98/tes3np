@@ -209,15 +209,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Approved console input fixture failed. Previous build artifacts were not removed.' }
     & python (Join-Path $PSScriptRoot 'test-approved-console-package.py')
     if ($LASTEXITCODE -ne 0) { throw 'Approved console package fixture failed. Previous build artifacts were not removed.' }
+    & python (Join-Path $PSScriptRoot 'test-trainer-package.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Native Trainer package and retired extension fixture failed.' }
     Step 'Testing ZIP and extracted-folder Expansion Pack imports using disposable fixture files'
     & (Join-Path $PSScriptRoot 'test-import-expansion-folder.ps1')
     if ($LASTEXITCODE -ne 0) { throw 'Expansion Pack folder/ZIP importer fixture failed. Previous build artifacts were not removed.' }
     Step 'Testing installed-only Expansion Pack toggle in a disposable game directory'
     & (Join-Path $PSScriptRoot 'test-expansion-toggle.ps1')
     if ($LASTEXITCODE -ne 0) { throw 'Installed Expansion Pack toggle fixture failed. Previous build artifacts were not removed.' }
-    Step 'Testing official extension catalog, package integrity and manual import ownership'
-    & (Join-Path $PSScriptRoot 'test-extension-catalog.ps1')
-    if ($LASTEXITCODE -ne 0) { throw 'Extension catalog fixture failed. Previous build artifacts were not removed.' }
     Step 'Checking native Windows Expansion Pack picker COM interfaces (no dialog shown)'
     $powershell51 = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
     & $powershell51 -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'select-expansion-package.ps1') -SmokeTest
@@ -538,12 +537,6 @@ try {
         throw "Resource-free macro validation failed: $detail (exit $macroExit)."
     }
 
-    $sdkTest = Join-Path $projectRoot 'sdk\tests\wire-tests.ahk'
-    $sdkArgs = '/ErrorStdOut "' + $sdkTest + '"'
-    if ((Invoke-BuildProcess $base $sdkArgs 'Extensions SDK wire tests' 30000 -ShowOutput) -ne 0) {
-        throw 'Extensions SDK wire tests failed.'
-    }
-
     $smokeSource = Join-Path $buildRoot 'compiler-smoke.ahk'; $smokeExe = Join-Path $buildRoot 'compiler-smoke.exe'
     Set-Content $smokeSource "#Requires AutoHotkey v2.0`nExitApp(0)`n" -Encoding UTF8
     $smokeArgs = '/in "' + $smokeSource + '" /out "' + $smokeExe + '" /base "' + $base + '" /compress 0 /silent verbose'
@@ -755,13 +748,11 @@ RunLauncherChecks(A_Args)
     }
     Step 'Verified both extracted Expansion Pack helpers and source SHA-256 hashes'
     foreach ($helperName in @('import-macro.ps1', 'extension-catalog.ps1')) {
-        $sourceHelper = Join-Path $projectRoot ('scripts\' + $helperName)
-        $extractedHelper = Join-Path $resourceRoot ('scripts\' + $helperName)
-        if (!(Test-Path -LiteralPath $extractedHelper -PathType Leaf) -or (GetTes3npSha256 $extractedHelper) -ine (GetTes3npSha256 $sourceHelper)) {
-            throw "Bundled extension helper missing or different: $helperName"
+        if (Test-Path -LiteralPath (Join-Path $resourceRoot ('scripts\' + $helperName))) {
+            throw "Retired extension helper was bundled: $helperName"
         }
     }
-    Step 'Verified extracted extension helpers and source SHA-256 hashes'
+    Step 'Verified retired extension helpers are absent'
     # Check the optional race icons that the launcher actually uses.
     $speciesFolder = Join-Path $projectRoot 'assets\icons\species'
     if (Test-Path -LiteralPath $speciesFolder -PathType Container) {

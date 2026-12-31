@@ -92,19 +92,22 @@ CTLauncherStart(record, toggle, restart)
     finally Critical(old)
 }
 
-CTLauncherStartExact(library, game)
+CTLauncherStartExact(library, game, continuation := "")
 {
     owner := CTLauncherOwner()
     if owner.Closing || IsObject(owner.Host) || IsObject(owner.Pending)
         || !CTHostTrackedReady(game) || (IsObject(game.Link) && MacroActiveRunOptedIn(game.Link))
         throw Error("Trainer game session is unavailable.")
+    if continuation != ""
+        CTWorkerParseContinuation(continuation)
     owner.Pending := {Record: library.Profiles[1], Toggle: library.Toggle, Restart: library.Restart}
     owner.LastOutcome := 0
     try
     {
         owner.Host := CTHostCreate(game)
         ; CP385 explicit library Run requests full preparation, not just hotkeys.
-        owner.Host.Resume := true
+        owner.Host.Resume := continuation = ""
+        owner.Host.PreparedContinuation := continuation
         SetTimer(owner.Timer, 50)
         SetTimer(CTLauncherOverlayTick, 250)
     }
@@ -252,6 +255,9 @@ CTLauncherChanged()
                 CTLauncherBeginRecovery(outcome, true)
             else if outcome.LostWhileRunning && outcome.GameExited && outcome.Status.ExitCode = 0
                 CTLauncherBeginRecovery(outcome, false)
+            if !IsObject(NativeTrainerRecovery) && !outcome.Status.CleanStop && !outcome.UserStopped
+                && outcome.Status.ExitCode != 0
+                try CTAppendWorkerLog("worker-exit")
         }
     }
     if !IsObject(owner.Host) && !IsObject(NativeTrainerRecovery)
@@ -270,15 +276,20 @@ CTLauncherBeginRecovery(outcome, maintenance)
         return
     if !maintenance && (record.State = "Ended" || record.State = "Failed")
         return
-    ticket := {Record: record, Birth: birth, Library: outcome.Library, Maintenance: maintenance,
+    ticket := {Record: record, Birth: birth, Identity: outcome.Identity, Library: outcome.Library,
+        Maintenance: maintenance, Continuation: maintenance ? outcome.PreparedContinuation : "",
         Deadline: CTWorkerTick() + 900000}
+    if maintenance
+        CTWorkerParseContinuation(ticket.Continuation)
     NativeTrainerRecovery := ticket
-    if maintenance && !CTLauncherRequestMaintenance(ticket)
-    {
-        NativeTrainerRecovery := 0
-        return
-    }
     SetTimer(CTLauncherRecoveryTick, 250)
+    if maintenance
+    {
+        requested := false
+        try requested := CTLauncherRequestMaintenance(ticket)
+        if !requested
+            try CTAppendWorkerLog("defer")
+    }
 }
 
 CTLauncherRecoveryAuthorized(record)
@@ -307,7 +318,8 @@ CTLauncherRequestMaintenance(ticket)
     try
     {
         record := ticket.Record
-        if !CTLauncherRecoveryAuthorized(record) || !CTLauncherMaintenanceEligible(record, ticket.Birth)
+        if !CTLauncherRecoveryAuthorized(record) || !CTLauncherSameGameLifetime(ticket, record)
+            || !CTLauncherMaintenanceEligible(record, ticket.Birth)
             return false
         if !DllCall("PostMessageW", "Ptr", record.HWND, "UInt", 0x0010, "Ptr", 0, "Ptr", 0, "Int")
             return false
@@ -319,6 +331,14 @@ CTLauncherRequestMaintenance(ticket)
         return true
     }
     finally Critical(old)
+}
+
+CTLauncherSameGameLifetime(ticket, record)
+{
+    fields := StrSplit(ticket.Identity, "|")
+    return fields.Length = 8 && ticket.Record == record && record.Birth = ticket.Birth
+        && record.PID = Integer(fields[6]) && record.Birth = Integer(fields[7])
+        && record.HWND = Integer(fields[8])
 }
 
 CTLauncherRecoveryTick()
@@ -336,39 +356,60 @@ CTLauncherRecoveryTick()
         record := ticket.Record
         if LauncherDataResetting || NativeTrainerOwner.Closing || CTWorkerTick() > ticket.Deadline
             || !record.AllowRecovery || record.State = "Ended" || record.State = "Failed"
-            || (ticket.Maintenance && record.State = "Ready" && record.Birth = ticket.Birth && record.RecoveryCause = "")
         {
-            NativeTrainerRecovery := 0
-            SetTimer(CTLauncherRecoveryTick, 0)
-            SetTimer(CTLauncherOverlayTick, 0)
-            CTLauncherDestroyOverlay()
-            CTLauncherRefreshBook()
+            CTLauncherEndRecovery()
             return
         }
-        if !CTHostTrackedReady(record) || record.Birth = ticket.Birth
+        if !CTHostTrackedReady(record)
             return
-        ; Require a new birth of the exact same record. Never run on a
-        ; different user's chosen character or a reused PID/window.
-        library := ticket.Library, owner := NativeTrainerOwner
-        if IsObject(owner.Host) || IsObject(owner.Pending)
+        continuation := ""
+        if record.Birth = ticket.Birth
+        {
+            ; A declined close or timeout may restore this exact old lifetime.
+            ; Never apply a saved prepared state to a different PID, HWND,
+            ; record, or game birth. No replay of setup on the surviving game.
+            if !ticket.Maintenance
+                return
+            if !CTLauncherSameGameLifetime(ticket, record) || record.RecoveryCause != ""
+            {
+                CTLauncherEndRecovery()
+                return
+            }
+            ; A graceful-close confirmation or hung game cannot receive
+            ; automatic input while dialog/close state is unresolved.
+            if !DllCall("IsWindowEnabled", "Ptr", record.HWND)
+                || DllCall("IsHungAppWindow", "Ptr", record.HWND) || FindTrackedGameError(record) != ""
+                return
+            continuation := ticket.Continuation
+        }
+        if IsObject(NativeTrainerOwner.Host) || IsObject(NativeTrainerOwner.Pending)
             return
-        owner.Pending := {Record: library.Profiles[1], Toggle: library.Toggle, Restart: library.Restart}
         try
         {
-            owner.Host := CTHostCreate(record)
-            owner.Host.Resume := true
-            owner.LastOutcome := 0
-            SetTimer(owner.Timer, 50)
+            CTLauncherStartExact(ticket.Library, record, continuation)
             if record.HasOwnProp("NativeTrainerRecovery")
                 record.DeleteProp("NativeTrainerRecovery")
         }
         catch
-            owner.Pending := 0
-        NativeTrainerRecovery := 0
-        SetTimer(CTLauncherRecoveryTick, 0)
-        CTLauncherRefreshBook()
+        {
+            try CTAppendWorkerLog("worker-exit")
+        }
+        CTLauncherEndRecovery()
     }
     finally Critical(old)
+}
+
+CTLauncherEndRecovery()
+{
+    global NativeTrainerRecovery, NativeTrainerOwner
+    NativeTrainerRecovery := 0
+    SetTimer(CTLauncherRecoveryTick, 0)
+    if !IsObject(NativeTrainerOwner.Host)
+    {
+        SetTimer(CTLauncherOverlayTick, 0)
+        CTLauncherDestroyOverlay()
+    }
+    CTLauncherRefreshBook()
 }
 
 CTLauncherIdleForData()

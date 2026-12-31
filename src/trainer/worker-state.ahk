@@ -132,7 +132,7 @@ CTWorkerFail(state)
 ; A new process lifetime requires a completely new identity and session.
 CTWorkerRequestRecovery(state, exactLive)
 {
-    if !exactLive || state.RunGeneration || state.Phase != "running" || state.ChatPending || state.RecoverRequested
+    if !exactLive || state.RunGeneration || state.Phase != "running" || !state.Prepared || state.ChatPending || state.RecoverRequested
         return false
     CTWorkerAdvance(state)
     state.Phase := "recovering", state.Prepared := false, state.RecoverRequested := true
@@ -149,4 +149,24 @@ CTWorkerDeferRecovery(state, exactLive)
     CTWorkerAdvance(state)
     state.Phase := "running", state.Prepared := true, state.RecoverRequested := false
     return true
+}
+
+; Restore a clean, prepared same-birth run after the original worker exited.
+; The launcher proves the old game PID, birth and HWND, and the runtime
+; reconciles bindings before hotkeys or dispatch can become available.
+CTWorkerContinuePrepared(state, continuation, exactLive)
+{
+    if !exactLive || state.Phase != "armed" || !state.ActiveId || state.RunGeneration
+        || state.Prepared || state.ChatPending || !IsObject(continuation)
+        return false
+    CTWorkerAdvance(state)
+    state.Prepared := true, state.Phase := "running"
+    state.Camera := continuation.Camera, state.Pole := continuation.Pole
+    return true
+}
+
+CTWorkerMayRetryFish(state, identity, generation, events, inputFailure, quiescent, exactLive)
+{
+    return inputFailure && quiescent && !state.ChatPending && events.Length = 1 && events[1].Kind = "fish"
+        && CTWorkerCanDispatch(state, identity, generation, true, exactLive)
 }

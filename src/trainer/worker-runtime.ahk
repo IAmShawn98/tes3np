@@ -11,7 +11,8 @@ CTWorkerHotkeyName(value)
 
 CTWorkerHotkeyScope(runtime, *)
 {
-    try return !runtime.Closing && runtime.State.ActiveId && CTWorkerLive(runtime.Channel, true)
+    try return !runtime.Closing && runtime.State.ActiveId && runtime.State.Phase != "recovering" && runtime.State.Phase != "stopping"
+        && CTWorkerLive(runtime.Channel, true)
     catch
         return false
 }
@@ -83,7 +84,7 @@ CTWorkerRuntimeNew(channel)
 {
     runtime := {Channel: channel, State: CTWorkerNewState(channel.Identity),
         Snapshot: 0, Bindings: 0, BindingTick: 0, Hotkeys: [], MouseHeld: "", KeyHeld: "", BackgroundHeld: 0,
-        Closing: false, PendingNotice: "", NextRun: 0, Started: 0, MaintenanceRetryAt: 0, Scope: 0,
+        Closing: false, PendingNotice: "", Continuation: 0, RunFailure: "", NextRun: 0, Started: 0, MaintenanceRetryAt: 0, Scope: 0,
         Progress: {Mode: "idle", Index: 0, Done: 0, Total: 0}, WaitUntil: 0, ProgressTick: 0, LastProgress: ""}
     runtime.Scope := CTWorkerHotkeyScope.Bind(runtime)
     return runtime
@@ -112,16 +113,34 @@ CTWorkerStartProfile(runtime, frame)
     runtime.Snapshot := CTWorkerSnapshot(frame.Payload)
     if !CTWorkerArm(runtime.State, frame.Id)
         throw Error("Trainer arm rejected.")
-    ; Never reset the binding snapshot within the same game lifetime.
-    if !CTWorkerRefreshInput(runtime) || !CTWorkerPreflight(runtime, runtime.Snapshot.Prep, false)
+    ; Restore the old lifetime baseline before any hotkey becomes active.
+    continuation := runtime.Continuation
+    if IsObject(continuation) && continuation.Id != frame.Id
+        throw Error("Trainer continuation profile mismatch.")
+    valid := CTWorkerRefreshInput(runtime)
+    if valid && IsObject(continuation)
+        runtime.Bindings := CTWorkerRestoreContinuation(runtime.Channel.Identity, continuation.State,
+            runtime.Bindings.AtAttach, CTWorkerLive(runtime.Channel))
+    if !valid || !CTWorkerPreflight(runtime, runtime.Snapshot.Prep, false)
         || !CTWorkerPreflight(runtime, runtime.Snapshot.Repeat, true) || !CTWorkerInstallHotkeys(runtime)
     {
         CTWorkerFail(runtime.State)
         CTWorkerRemoveHotkeys(runtime)
+        runtime.Continuation := 0
         CTWorkerWriteNotice(runtime.Channel, "failed", frame.Id)
         return
     }
     CTWorkerWriteNotice(runtime.Channel, "armed", frame.Id)
+    if IsObject(continuation)
+    {
+        if !CTWorkerContinuePrepared(runtime.State, continuation.State, CTWorkerLive(runtime.Channel))
+            throw Error("Trainer prepared continuation rejected.")
+        runtime.Started := CTWorkerTick(), runtime.NextRun := runtime.Started
+        runtime.MaintenanceRetryAt := runtime.Started + 60000
+        runtime.Progress := {Mode: "skip", Index: 0, Done: runtime.Snapshot.Prep.Length, Total: runtime.Snapshot.Prep.Length}
+        runtime.Continuation := 0
+        CTWorkerWriteNotice(runtime.Channel, "running", frame.Id)
+    }
 }
 
 CTWorkerClose(runtime)
@@ -148,6 +167,12 @@ CTWorkerPoll(runtime)
                     break
                 if frame.Kind = "lease"
                     runtime.Channel.Lease := CTWorkerTick()
+                else if frame.Kind = "restore-prepared"
+                {
+                    if runtime.State.Phase != "idle" || runtime.State.ActiveId || IsObject(runtime.Continuation)
+                        throw Error("Trainer continuation already assigned.")
+                    runtime.Continuation := {Id: frame.Id, State: CTWorkerParseContinuation(frame.Payload)}
+                }
                 else if frame.Kind = "start"
                     CTWorkerStartProfile(runtime, frame)
                 else if frame.Kind = "resume"
@@ -180,7 +205,8 @@ CTWorkerPoll(runtime)
             }
             if runtime.PendingNotice != "" && runtime.State.ActiveId && runtime.State.Phase != "stopping"
             {
-                CTWorkerWriteNotice(runtime.Channel, runtime.PendingNotice, runtime.State.ActiveId)
+                payload := runtime.PendingNotice = "recover" ? CTWorkerContinuationToken(runtime.State, runtime.Bindings) : ""
+                CTWorkerWriteNotice(runtime.Channel, runtime.PendingNotice, runtime.State.ActiveId, payload)
                 if runtime.State.ChatPending && runtime.State.Phase != "running"
                     CTWorkerWriteNotice(runtime.Channel, "chat-pending", runtime.State.ActiveId)
                 runtime.PendingNotice := ""
@@ -220,8 +246,10 @@ CTWorkerPoll(runtime)
 CTWorkerRunList(runtime, generation, loopMode)
 {
     snapshot := runtime.Snapshot, events := loopMode ? snapshot.Repeat : snapshot.Prep
+    runtime.RunFailure := "binding"
     if !CTWorkerRefreshInput(runtime) || !CTWorkerPreflight(runtime, events, loopMode)
         return false
+    runtime.RunFailure := "input"
     resetCamera := !loopMode && runtime.State.Camera && FishingSequenceHas(events, "camera")
     resetPole := !loopMode && runtime.State.Pole && FishingSequenceHas(events, "pole")
     display := !loopMode || events.Length != 1 || events[1].Kind != "fish"
@@ -263,11 +291,12 @@ CTWorkerRunTimer(runtime)
     try
     {
         state := runtime.State, loopMode := state.Phase = "running"
-        if runtime.Closing || state.RunGeneration || !CTWorkerLive(runtime.Channel)
+        if runtime.Closing || state.RunGeneration || runtime.PendingNotice != "" || !CTWorkerLive(runtime.Channel)
             || (state.Phase != "preparing" && !loopMode) || CTWorkerTick() < runtime.NextRun
             return
         reboot := runtime.Snapshot.Timings["MaintenanceMinutes"] * 60000
-        if loopMode && reboot && runtime.Started && CTWorkerTick() >= runtime.MaintenanceRetryAt
+        if loopMode && reboot && runtime.Started && runtime.KeyHeld = "" && runtime.MouseHeld = ""
+            && !IsObject(runtime.BackgroundHeld) && CTWorkerTick() >= runtime.MaintenanceRetryAt
             && CTWorkerTick() - runtime.Started >= reboot
             && CTWorkerRequestRecovery(state, true)
         {
@@ -291,7 +320,10 @@ CTWorkerRunTimer(runtime)
         {
             if state.Generation = generation
             {
-                if !ok
+                if !ok && !CTWorkerMayRetryFish(state, runtime.Channel.Identity, generation,
+                    runtime.Snapshot.Repeat, loopMode && runtime.RunFailure = "input",
+                    runtime.KeyHeld = "" && runtime.MouseHeld = "" && !IsObject(runtime.BackgroundHeld),
+                    CTWorkerLive(runtime.Channel))
                 {
                     CTWorkerFail(state)
                     runtime.PendingNotice := "failed"

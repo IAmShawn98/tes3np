@@ -112,7 +112,8 @@ CTWorkerReadFrame(channel, allowed := 0, maxLength := 1300256)
     return frame
 }
 
-; Only short fixed-vocabulary notices, never the profile, travel back.
+; Only short fixed-vocabulary notices and bounded numeric/state tokens,
+; never the profile, travel back.
 ; Host must drain this pipe continuously and enforce its own worker timeout.
 CTWorkerWriteNotice(channel, kind, id := 0, payload := "")
 {

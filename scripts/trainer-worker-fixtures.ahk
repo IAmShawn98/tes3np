@@ -73,6 +73,9 @@ CheckNativeTrainerWorker()
         || !state.Prepared || state.Phase != "running" || CTWorkerDeferRecovery(state, true)
         || !CTWorkerRequestRecovery(state, true)
         throw Error("Trainer maintenance deferral failed.")
+    if !LegacyExtensionsRetired() || BundledWorkerPath("import-macro.ps1") != ""
+        || BundledWorkerPath("extension-catalog.ps1") != ""
+        throw Error("Retired extension worker available.")
     if PortableBackupImportKind("trainers-v1.txt", false, 6) != "trainer"
         || PortableBackupImportKind("other.txt", true, 0) != ""
         throw Error("Trainer legacy import selection failed.")
@@ -108,6 +111,47 @@ CheckNativeTrainerWorker()
         || bindings.Effective["camera"] != ""
         || CTWorkerReconcileBindings(bindings, other, roles, true)
         throw Error("Trainer binding was restored or accepted across a lifetime.")
+    token := CTWorkerContinuationToken(state, bindings)
+    info := CTWorkerParseContinuation(token)
+    if StrLen(token) != 58 || !info.Blocked.Has("camera") || !info.Camera || !info.Pole
+        throw Error("Trainer continuation state was not preserved.")
+    recover := CTWorkerFrame(identity, 5, "recover", 7, token)
+    replacement := CTWorkerIdentity("FEDCBA9876543210FEDCBA9876543210", 123, 1000, 457, 2001, 789, 3000, 4096)
+    restore := CTWorkerFrame(replacement, 1, "restore-prepared", 7, token)
+    if CTWorkerParseFrame(recover, identity, 5, CTWorkerNotices()).Payload != token
+        || CTWorkerParseFrame(restore, replacement, 1, CTWorkerHostCommands()).Payload != token
+        throw Error("Trainer continuation protocol failed.")
+    CTWorkerFixtureReject(() => CTWorkerParseFrame(recover, identity, 5, CTWorkerHostCommands()))
+    CTWorkerFixtureReject(() => CTWorkerParseFrame(restore, replacement, 1, CTWorkerNotices()))
+    CTWorkerFixtureReject(() => CTWorkerFrame(identity, 5, "recover", 7, token "X"))
+    CTWorkerFixtureReject(() => CTWorkerFrame(identity, 5, "recover", 7))
+    changed := roles.Clone(), changed["pole"] := ""
+    retained := CTWorkerRestoreContinuation(replacement, info, changed, true)
+    if !retained.Blocked.Has("camera") || !retained.Blocked.Has("pole")
+        || retained.Effective["camera"] != "" || retained.Effective["pole"] != ""
+        throw Error("Trainer continuation revived changed bindings.")
+    next := CTWorkerNewState(replacement)
+    if !CTWorkerArm(next, 7) || CTWorkerContinuePrepared(next, info, false)
+        || !CTWorkerContinuePrepared(next, info, true) || !next.Prepared
+        || CTWorkerContinuePrepared(next, info, true)
+        throw Error("Trainer prepared continuation transition failed.")
+    generation := next.Generation, simple := [AFSequenceInstance(1, "fish")]
+    if !CTWorkerBeginRun(next, generation, true)
+        || !CTWorkerMayRetryFish(next, replacement, generation, simple, true, true, true)
+        || CTWorkerMayRetryFish(next, replacement, generation, simple, false, true, true)
+        || CTWorkerMayRetryFish(next, replacement, generation, simple, true, false, true)
+        || CTWorkerMayRetryFish(next, identity, generation, simple, true, true, true)
+        || CTWorkerMayRetryFish(next, replacement, generation, [simple[1], simple[1]], true, true, true)
+        throw Error("Trainer simple retry gate failed.")
+    if !CTWorkerStop(next, 7) || CTWorkerMayRetryFish(next, replacement, generation, simple, true, true, true)
+        throw Error("Trainer retried after explicit cancellation.")
+    game := {PID: 789, Birth: 3000, HWND: 4096}
+    ticket := {Record: game, Birth: 3000, Identity: identity}
+    if !CTLauncherSameGameLifetime(ticket, game) || CTLauncherSameGameLifetime(ticket, game.Clone())
+        throw Error("Trainer continuation record identity gate failed.")
+    game.HWND := 4097
+    if CTLauncherSameGameLifetime(ticket, game)
+        throw Error("Trainer continuation accepted a replacement HWND.")
     CTWorkerFixtureReject(() => CTWorkerLogEntry("personal arbitrary message"))
     if CTWorkerLogEntry("binding").Category != "error"
         throw Error("Trainer diagnostic category changed.")
@@ -118,7 +162,7 @@ CheckNativeTrainerHost()
     identity := CTWorkerIdentity("0123456789ABCDEF0123456789ABCDEF", 123, 1000, 456, 2000, 789, 3000, 4096)
     host := {Identity: identity, Phase: "starting", Ready: false, ActiveId: 0,
         Recovery: false, StoppedAck: false, ChatPending: false, Closing: false,
-        Sent: 0, Queued: [], Deadline: 0, ExitCode: -1}
+        Sent: 0, Queued: [], Deadline: 0, ExitCode: -1, LastActiveId: 7}
     log := (*) => true
     CTHostNotice(host, {Kind: "ready", Id: 0}, log)
     if host.Phase != "ready" || !CTHostStatus(host).Idle
@@ -142,6 +186,10 @@ CheckNativeTrainerHost()
     if !host.StoppedAck || !host.ChatPending || host.Queued.Length != 2 || host.Queued[2].Kind != "shutdown"
         || CTHostStatus(host).Idle || CTHostStatus(host).CleanStop
         throw Error("Trainer host failed to wait for process exit.")
+    owner := {Host: host, Pending: 0}
+    host.Recovery := true, host.LostWhileRunning := true
+    if CTHostStatus(host).ActiveId != 7 || !CTHostControllerStop(owner, 7) || host.Recovery || host.LostWhileRunning
+        throw Error("Trainer explicit stop after worker acknowledgement failed.")
     host.Phase := "exited", host.ExitCode := 0
     if !CTHostStatus(host).CleanStop || !CTHostStatus(host).Idle
         throw Error("Trainer host clean stop transition failed.")

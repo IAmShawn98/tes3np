@@ -308,6 +308,8 @@ InitializeBundledResourceCache(manifest, version, extract, probe := false)
 BundledWorkerPath(name)
 {
     global BundledResourceRoot, BundledResourceManifest
+    if LegacyExtensionsRetired() && (name = "import-macro.ps1" || name = "extension-catalog.ps1")
+        return ""
     relative := "scripts\" name
     if !A_IsCompiled
         return A_ScriptDir "\" relative

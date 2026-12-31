@@ -250,8 +250,13 @@ CTWorkerDispatchOperation(runtime, op, generation, loopMode)
         return false
     if op.Kind = "wait"
         return CTWorkerWait(runtime, op.Ms, generation, loopMode)
-    if CTWorkerTick() - runtime.BindingTick >= 2000 && !CTWorkerRefreshInput(runtime)
-        return false
+    if CTWorkerTick() - runtime.BindingTick >= 2000
+    {
+        runtime.RunFailure := "binding"
+        if !CTWorkerRefreshInput(runtime)
+            return false
+        runtime.RunFailure := "input"
+    }
     if op.Kind = "mouse"
         return CTWorkerMousePair(runtime, op, generation, loopMode)
     if op.Kind = "chat-text"
@@ -301,7 +306,12 @@ CTWorkerDispatchOperation(runtime, op, generation, loopMode)
                 key := "Enter"
             default: return false
         }
-        if key = "" || !CTWorkerKeyPair(runtime, key, op.Hold, generation, loopMode)
+        if key = ""
+        {
+            runtime.RunFailure := "binding"
+            return false
+        }
+        if !CTWorkerKeyPair(runtime, key, op.Hold, generation, loopMode)
             return false
         if role = "camera"
             runtime.State.Camera := !runtime.State.Camera

@@ -4713,13 +4713,11 @@ expect(
     and 'Character frames and Extension tabs do not share the top anchor below the full extension description.' in launcher_smoke_tests,
 )
 expect(
-    "Official extension catalog follows launcher lifetime with deferred safe presentation",
-    'SetTimer(StartOfficialCatalogMonitoring, -1250)' in bootstrap
-    and 'SetTimer(RequestOfficialCatalogRefresh, 60000)' in catalog_monitor_source
-    and 'ApplyOfficialCatalogSnapshot(state, entries, FileRead(path, "UTF-16"))' in catalog_monitor_source
-    and 'SetTimer(RefreshOfficialCatalogWhenSafe, -250)' in catalog_monitor_source
-    and 'Closing the book pauses presentation, not monitoring' in catalog_monitor_source
-    and 'SetOfficialCatalogFailure(live)' in launcher_smoke_tests,
+    "Retired extension catalog cannot monitor or dispatch in the native launcher",
+    'SetTimer(StartOfficialCatalogMonitoring, -1250)' not in bootstrap
+    and 'StartOfficialCatalogMonitoring(*)\n{\n    if LegacyExtensionsRetired()\n        return' in catalog_monitor_source
+    and 'StartOfficialCatalogWorker(mode, entry := 0, item := 0)\n{\n    if LegacyExtensionsRetired()\n        throw Error("Extensions are retired.")' in catalog_monitor_source
+    and 'RecoverOfficialExtensionUpdates()' in bootstrap,
 )
 
 automatic_update = section_between(

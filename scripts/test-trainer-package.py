@@ -35,6 +35,26 @@ class TrainerPackageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             package.check_trainer_worker(fake_pe(), fake_pe(), None)
 
+    def test_retired_extension_workers(self):
+        root = Path(__file__).resolve().parents[1]
+        generator = (root / "scripts/generate-bundled-resources.py").read_text()
+        bootstrap = (root / "src/app/bootstrap.ahk").read_text(encoding="utf-8-sig")
+        cache = (root / "src/app/bundled-resource-cache.ahk").read_text(encoding="utf-8-sig")
+        for name in ("import-macro.ps1", "extension-catalog.ps1"):
+            self.assertNotIn(f'"scripts/{name}"', generator)
+            self.assertIn(f'name = "{name}"', cache)
+        self.assertNotIn("SetTimer(StartOfficialCatalogMonitoring", bootstrap)
+        self.assertIn("RecoverOfficialExtensionUpdates()", bootstrap)
+        macros = (root / "src/ui/macros.ahk").read_text(encoding="utf-8-sig")
+        catalog = (root / "src/ui/extension-catalog.ahk").read_text(encoding="utf-8-sig")
+        self.assertIn("LegacyExtensionsRetired()\n{\n    return true", macros)
+        for signature in ("ImportMacroPackage(*)", "RunSelectedMacro(*)",
+                          "RemoveInstalledMacroItem(macro, officialId := \"\")"):
+            self.assertIn(signature + "\n{\n    if LegacyExtensionsRetired()", macros)
+        for signature in ("StartOfficialCatalogWorker(mode, entry := 0, item := 0)",
+                          "StartOfficialPackageImport(entry, target := 0)"):
+            self.assertIn(signature + "\n{\n    if LegacyExtensionsRetired()", catalog)
+
     def test_invalid_executable(self):
         for data in (b"", b"MZ" + bytes(100), bytes(100)):
             with self.subTest(data=data), self.assertRaises(ValueError):

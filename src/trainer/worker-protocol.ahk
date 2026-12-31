@@ -25,8 +25,9 @@ CTWorkerFrame(identity, serial, kind, id := 0, payload := "")
         throw Error("Invalid Trainer identity.")
     if !RegExMatch(String(serial), "^[1-9][0-9]{0,8}\z") || !RegExMatch(String(id), "^(0|[1-9][0-9]{0,8})\z")
         throw Error("Invalid Trainer message number.")
-    ; Only start carries a canonical, single-profile snapshot. No command
-    ; line, executable, configuration path or free-form recovery request.
+    ; Start carries the canonical single-profile snapshot; other payloads
+    ; are bounded progress or fixed prepared-state tokens. No command line,
+    ; executable, configuration path or free-form recovery request.
     if kind == "start"
     {
         if !id || StrLen(payload) > 1300000
@@ -34,6 +35,12 @@ CTWorkerFrame(identity, serial, kind, id := 0, payload := "")
         library := CTLibraryParse(payload)
         if library.Profiles.Length != 1 || library.Profiles[1].Id != id
             throw Error("Trainer snapshot identity mismatch.")
+    }
+    else if kind == "recover" || kind == "restore-prepared"
+    {
+        if !id
+            throw Error("Missing Trainer continuation ID.")
+        CTWorkerParseContinuation(payload)
     }
     else if kind == "progress"
     {
@@ -50,7 +57,7 @@ CTWorkerFrame(identity, serial, kind, id := 0, payload := "")
             case "ready", "shutdown", "lease":
                 if id
                     throw Error("Unexpected Trainer ID.")
-            case "armed", "stop", "stopped", "preparing", "running", "paused", "failed", "recover", "chat-pending", "resume", "defer":
+            case "armed", "stop", "stopped", "preparing", "running", "paused", "failed", "chat-pending", "resume", "defer":
                 if !id
                     throw Error("Missing Trainer ID.")
             default: throw Error("Unknown Trainer message.")
@@ -86,7 +93,7 @@ CTWorkerParseFrame(value, identity, nextSerial, allowed)
 
 CTWorkerHostCommands()
 {
-    return ["start", "stop", "shutdown", "lease", "resume", "defer"]
+    return ["start", "stop", "shutdown", "lease", "resume", "defer", "restore-prepared"]
 }
 
 CTWorkerNotices()
@@ -108,4 +115,28 @@ CTWorkerParseProgress(payload)
     if !(payload == m[1] "|" index "|" done "|" total "|" wait "|" reboot)
         throw Error("Noncanonical Trainer progress.")
     return {Mode: m[1], Index: index, Done: done, Total: total, WaitMs: wait, RebootMs: reboot}
+}
+
+; Fixed 58-character token: camera/pole bits followed by fourteen
+; (blocked bit, three-digit scan-code or ---) slots. Private memory only.
+; No paths, commands, arbitrary text, credentials or profile data.
+CTWorkerContinuationRoles()
+{
+    return ["chat", "chatmode", "camera", "pole", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+}
+
+CTWorkerParseContinuation(payload)
+{
+    if !RegExMatch(payload, "^[01]{2}(?:[01](?:[0-9A-F]{3}|---)){14}\z")
+        throw Error("Invalid Trainer prepared continuation.")
+    baseline := Map(), blocked := Map()
+    for index, role in CTWorkerContinuationRoles()
+    {
+        pos := 3 + (index - 1) * 4, code := SubStr(payload, pos + 1, 3)
+        baseline[role] := code = "---" ? "" : "sc" code
+        if SubStr(payload, pos, 1) = "1"
+            blocked[role] := true
+    }
+    return {Camera: SubStr(payload, 1, 1) = "1", Pole: SubStr(payload, 2, 1) = "1",
+        Baseline: baseline, Blocked: blocked}
 }
