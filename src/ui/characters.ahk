@@ -347,12 +347,8 @@ OpenCharacterPage(*)
             ; selected native font. Recompute only after a cached text-choice
             ; change; ordinary reopen keeps its previously accepted fast path.
             if cachedTextChanged || scaleChanged
-            {
                 RefreshProfiles()
-                RefreshMacroProcesses()
-            }
-            if CharacterPage.HasOwnProp("NativeTrainerPage")
-                CTLauncherShowBook(CharacterPage)
+            CTLauncherShowBook(CharacterPage)
             CharacterPage.Show("Hide w" Round(960 * bookScale)
                 " h" Round((650 + GetCharacterBookExtra()) * bookScale))
             PositionOwnedMenuAtParent(CharacterPage, LauncherGui)
@@ -363,13 +359,6 @@ OpenCharacterPage(*)
             if staged
                 SetPageCompositorCloak(CharacterPage, false)
             ReleaseNativePresentation(CharacterPage.BookBackdrop, backdropStage)
-        }
-        RefreshMacroProcesses()
-        if !CharacterPage.HasOwnProp("NativeTrainerPage")
-        {
-            OpenOfficialCatalog()
-            if MacroItems.Length
-                SetTimer(RefreshMacroProcesses, 1000)
         }
         return
     }
@@ -442,13 +431,9 @@ OpenCharacterPage(*)
     CharacterPage.OnEvent("Escape", CloseCharacterPage)
     SetInterfaceLoadingText("Loading character editor... ")
     CreateProfileEditor()
-    ; HideProfileEditor restores the macro panel: create that panel first.
-    ; Otherwise MacroList is still its integer zero placeholder.
-    BuildMacroBookPanel()
-    HideProfileEditor()
-    ; Apply the canonical Character Book positions once after controls exist;
-    ; this preserves the compact two-button action stack.
-    ApplyV016CharacterLayout()
+    ; Mount only the built-in Trainer, independently of command-line flags.
+    ; Measure it after applying the owned book's actual scale.
+    CTLauncherBuildBook(CharacterPage)
     CharacterPage.InterfaceFontMode := AccessibilityTextSize
     PrepareWindowDisplay(CharacterPage)
     backdropStage := PrepareCharacterBookBackdrop(CharacterPage, LauncherGui)
@@ -458,9 +443,10 @@ OpenCharacterPage(*)
         bookScale := GetOwnedMenuScale()
         scaleChanged := Abs(GetCharacterBookScale() - bookScale) >= 0.001
         ApplyCharacterBookScale(bookScale)
+        HideProfileEditor()
+        ; Preserve the approved left-side compact two-button action stack.
+        ApplyV016CharacterLayout()
         RefreshProfiles()
-        if scaleChanged
-            RefreshMacroProcesses()
         CharacterPage.Show("Hide w" Round(960 * bookScale)
             " h" Round((650 + GetCharacterBookExtra()) * bookScale))
         ; The initial 100% path does not trigger ApplyCharacterBookScale.
@@ -483,12 +469,6 @@ OpenCharacterPage(*)
         if staged
             SetPageCompositorCloak(CharacterPage, false)
         ReleaseNativePresentation(CharacterPage.BookBackdrop, backdropStage)
-    }
-    if !CharacterPage.HasOwnProp("NativeTrainerPage")
-    {
-        OpenOfficialCatalog()
-        if MacroItems.Length
-            SetTimer(RefreshMacroProcesses, 1000)
     }
 }
 
@@ -1230,14 +1210,15 @@ HideProfileEditor()
     if !IsObject(page) || !page.HasOwnProp("BookBackground")
         || !page.HasOwnProp("BookEditorArtwork") || !page.BookEditorArtwork
     {
-        ShowMacroBookPanel()
+        if IsObject(page) && page.HasOwnProp("NativeTrainerPage")
+            CTLauncherShowBook(page)
         return
     }
-    ; Combine the return to list artwork with the measured Extensions height.
+    ; Combine the return to list artwork with the measured Trainer height.
     ; If no layout call occurs (e.g. uninitialized controls), the final
     ; setter is the existing fallback. Always clear the scoped request.
     page.BookRestoringListArtwork := true
-    try ShowMacroBookPanel()
+    try CTLauncherShowBook(page)
     finally
     {
         try SetCharacterBookEditorArtwork(page, false)
@@ -1265,7 +1246,7 @@ CloseCharacterPage(*)
     ; Reset dormant controls only AFTER hiding, avoiding a visible flash of
     ; the editor/list while navigating back to the launcher.
     HideProfileEditor()
-    CloseMacroPage()
+    CTLauncherHideBook(CharacterPage)
 }
 
 EditProfile(index, *)
@@ -1288,7 +1269,7 @@ EditProfile(index, *)
         LaunchSettingsHeading.Text := CharacterPage.BookEditorHeadingText
         CharacterPage.BookEditorControls.AccountHeading.Text := GetBookEditorAccountHeading(index)
         LaunchSettingsHeading.Visible := true
-        HideMacroBookPanel()
+        CTLauncherHideBook(CharacterPage)
         SetAccessibleTextFont(CharacterPage, "s10 c382314", LauncherThemeFont())
         global EditorFields
         entries := [["Name", "Username", profile.Name], ["Password", ProfileHasUnreadablePassword(profile) ? "Password (re-enter)" : "Password", profile.Password],

@@ -933,9 +933,9 @@ Bethesda Morrowind game data is not bundled and must be supplied by users.
         throw 'Compiled Trainer GUI smoke test did not produce a completion receipt.'
     }
     $trainerGuiLines = @(Get-Content -LiteralPath $trainerGuiReceipt -Encoding UTF8)
-    $trainerGuiCases = @('Themed input isolation', 'Trainer book inline controls', 'Trainer editor and nested dialogs',
+    $trainerGuiCases = @('Themed input isolation', 'Trainer native book navigation', 'Trainer book inline controls', 'Trainer editor and nested dialogs',
         'Trainer settings and logs', 'Trainer overlay presentation')
-    if ($trainerGuiLines.Count -eq 0 -or $trainerGuiLines[-1] -cne 'COMPLETE | Native Trainer GUI smoke test | 5' -or
+    if ($trainerGuiLines.Count -eq 0 -or $trainerGuiLines[-1] -cne 'COMPLETE | Native Trainer GUI smoke test | 6' -or
         @($trainerGuiLines | Where-Object { $_ -match '^(FAIL:|TEST \| .+ \| FAIL \|)' }).Count -ne 0) {
         throw 'Compiled Trainer GUI smoke test exited without successful completion of all checks.'
     }

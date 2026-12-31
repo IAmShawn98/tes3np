@@ -2182,7 +2182,7 @@ expect(
     )
     and 'ShowLauncherWindow(true)\n    preparedMs := A_TickCount - startedAt\n    HideCharacterBookPresentation(CharacterPage)' in characters_close
     and 'LogLauncherEvent("UI | Character Book close " hiddenMs "ms | Parent " preparedMs' in characters_close
-    and 'HideProfileEditor()\n    CloseMacroPage()' in characters_close,
+    and 'HideProfileEditor()\n    CTLauncherHideBook(CharacterPage)' in characters_close,
 )
 expect(
     "Character Book raises the prepared launcher before hiding and restoring dormant book controls",
@@ -2192,7 +2192,7 @@ expect(
         'ShowLauncherWindow(true)',
         'HideCharacterBookPresentation(CharacterPage)',
         'HideProfileEditor()',
-        'CloseMacroPage()',
+        'CTLauncherHideBook(CharacterPage)',
     )
     and 'PrepareWindowDisplay(CharacterPage)' in characters_ui
     and 'RevealWindowDisplay(CharacterPage, true, !staged)' in characters_ui,
@@ -3930,7 +3930,7 @@ expect(
     and in_order(windows_build, 'Compiled Trainer GUI smoke receipt must start absent.',
                  "'Compiled Trainer GUI smoke test' 45000", 'if ($trainerGuiCode -ne 0)',
                  'Compiled Trainer GUI smoke test did not produce a completion receipt.',
-                 "$trainerGuiLines[-1] -cne 'COMPLETE | Native Trainer GUI smoke test | 5'",
+                 "$trainerGuiLines[-1] -cne 'COMPLETE | Native Trainer GUI smoke test | 6'",
                  'foreach ($case in $trainerGuiCases)', 'Compiled Trainer GUI smoke completion receipt verified.',
                  'Compiled menu smoke receipt must start absent.',
                  "'Compiled menu smoke test' 30000", 'Compiled menu smoke completion receipt verified.',
@@ -3939,12 +3939,12 @@ expect(
     and 'CheckExtensionReviewInputDispatch()' not in section_between(launcher_smoke_tests,
         "\nCheckDisplaySettingsAndReleaseNotes()\n{", "\nCheckUpdatePreviewMetadataLayout(")
     and 'foreach ($receipt in @($trainerGuiReceipt, $menuReceipt))' in windows_build
-    and in_order(trainer_ci, '--check-trainer-gui', '$trainerGuiProcess.WaitForExit(45000)', 'COMPLETE | Native Trainer GUI smoke test | 5',
+    and in_order(trainer_ci, '--check-trainer-gui', '$trainerGuiProcess.WaitForExit(45000)', 'COMPLETE | Native Trainer GUI smoke test | 6',
                  'foreach ($case in @(', '--check-owned-menu-scaling')
     and in_order(trainer_gui_smoke, 'RunMenuSmokeCase("Themed input isolation"',
-                 'RunMenuSmokeCase("Trainer book inline controls"', 'RunMenuSmokeCase("Trainer editor and nested dialogs"',
+                 'RunMenuSmokeCase("Trainer native book navigation"', 'RunMenuSmokeCase("Trainer book inline controls"', 'RunMenuSmokeCase("Trainer editor and nested dialogs"',
                  'RunMenuSmokeCase("Trainer settings and logs"', 'RunMenuSmokeCase("Trainer overlay presentation"',
-                 'WriteMenuSmokeProgress("COMPLETE | Native Trainer GUI smoke test | 5")', 'ExitApp(0)')
+                 'WriteMenuSmokeProgress("COMPLETE | Native Trainer GUI smoke test | 6")', 'ExitApp(0)')
     and 'WriteMenuSmokeProgress("TEST | Extension review " action " | START")' in launcher_smoke_tests
     and 'WriteMenuSmokeProgress("TEST | Extension review " action " | PASS | "' in launcher_smoke_tests
     and 'state.Started > 15000' in launcher_smoke_tests

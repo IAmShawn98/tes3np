@@ -1,9 +1,9 @@
 ﻿; Native Trainer book/controller. The fixed worker supplies three typed
 ; callbacks (state, start, stop) and a validated binding-label snapshot.
-; Until that worker is installed and verified, normal startup does not mount
-; this controller. No extension script path or arbitrary dispatch is accepted.
+; Normal navigation mounts this controller without opening a worker.
+; No extension script path or arbitrary dispatch is accepted.
 
-CTCreateBookController(page, worker)
+CTCreateBookController(page, worker, render := true)
 {
     unavailable := false
     try snapshot := CTStorageLoad()
@@ -15,7 +15,8 @@ CTCreateBookController(page, worker)
     controller := {Page: page, Worker: worker, Snapshot: snapshot, PageNumber: 1,
         Selected: 0, Panel: 0, Modal: 0, Busy: false, Unavailable: unavailable}
     controller.Panel := BuildNativeTrainerBookPanel(page, CTBookControllerCommand.Bind(controller))
-    CTBookControllerRefresh(controller)
+    if render
+        CTBookControllerRefresh(controller)
     return controller
 }
 
@@ -40,22 +41,18 @@ CTBookControllerCanEdit(controller)
 CTBookControllerRefresh(controller)
 {
     state := CTBookWorkerState(controller)
+    waiting := state.HasOwnProp("Phase") && state.Phase = "waiting"
     view := RenderNativeTrainerBookPanel(controller.Panel, controller.Snapshot,
-        controller.PageNumber, controller.Selected, state.ActiveId, state.Idle)
+        controller.PageNumber, controller.Selected, state.ActiveId, state.Idle, waiting, controller.Unavailable)
     controller.PageNumber := view.Page
     controller.Selected := view.Selected
-    if state.HasOwnProp("Phase") && state.Phase = "waiting" && controller.Selected = state.ActiveId
-        controller.Panel.Detail.Text := "Waiting for game session"
     if controller.Unavailable
     {
-        controller.Panel.Empty.Text := "Trainer data could not be read. Existing data was not changed."
         controller.Panel.Create.Enabled := false
         controller.Panel.Settings.Enabled := false
         controller.Panel.State.CanCreate := false
         controller.Panel.State.CanSettings := false
     }
-    else
-        controller.Panel.Empty.Text := "No trainers found. Create a trainer to get started."
 }
 
 CTBookControllerChanged(controller, saved, id)

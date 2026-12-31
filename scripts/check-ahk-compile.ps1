@@ -269,11 +269,11 @@ if ($trainerGuiProcess.ExitCode -ne 0 -or $trainerGuiOutput -match '(?i)Warning:
     throw "Native Trainer GUI source smoke test failed with code $($trainerGuiProcess.ExitCode) or missing receipt."
 }
 $trainerGuiLines = @(Get-Content -LiteralPath $trainerGuiReceipt -Encoding UTF8)
-if ($trainerGuiLines.Count -eq 0 -or $trainerGuiLines[-1] -cne 'COMPLETE | Native Trainer GUI smoke test | 5' -or
+if ($trainerGuiLines.Count -eq 0 -or $trainerGuiLines[-1] -cne 'COMPLETE | Native Trainer GUI smoke test | 6' -or
     @($trainerGuiLines | Where-Object { $_ -match '^(FAIL:|TEST \| .+ \| FAIL \|)' }).Count -ne 0) {
     throw 'Native Trainer GUI source smoke test lacked positive completion.'
 }
-foreach ($case in @('Themed input isolation', 'Trainer book inline controls', 'Trainer editor and nested dialogs',
+foreach ($case in @('Themed input isolation', 'Trainer native book navigation', 'Trainer book inline controls', 'Trainer editor and nested dialogs',
     'Trainer settings and logs', 'Trainer overlay presentation')) {
     if (@($trainerGuiLines | Where-Object { $_ -ceq "TEST | $case | START" }).Count -ne 1 -or
         @($trainerGuiLines | Where-Object { $_ -cmatch ('^TEST \| ' + [regex]::Escape($case) + ' \| PASS \| [0-9]+ ms$') }).Count -ne 1) {

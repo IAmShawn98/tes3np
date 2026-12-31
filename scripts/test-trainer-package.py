@@ -185,6 +185,32 @@ class TrainerPackageTests(unittest.TestCase):
         self.assertIn("'Staged launcher source preflight'", build)
         self.assertIn("'Compiled launcher --check'", build)
 
+    def test_native_book_route_and_measured_artwork(self):
+        root = Path(__file__).resolve().parents[1]
+        read = lambda path: (root / path).read_text(encoding="utf-8-sig")
+        characters = read("src/ui/characters.ahk")
+        launcher = read("src/trainer/launcher.ahk")
+        book = read("src/trainer/book.ahk")
+        fixture = read("scripts/trainer-gui-fixtures.ahk")
+        opening = characters.split("OpenCharacterPage(*)", 1)[1].split("RefreshProfiles()\n{", 1)[0]
+        self.assertIn("CTLauncherBuildBook(CharacterPage)", opening)
+        self.assertIn("CTLauncherShowBook(CharacterPage)", opening)
+        for legacy in ("BuildMacroBookPanel()", "OpenOfficialCatalog()", "RefreshMacroProcesses()"):
+            self.assertNotIn(legacy, opening)
+        self.assertIn("CTLauncherBookEnabled()\n{\n    return true", launcher)
+        self.assertIn("CTCreateBookController(page, worker, false)", launcher)
+        for marker in ('CTBookLayoutPlan(m)', 'SetCharacterBookLayoutExtra("Macros", layout.Extra)',
+                       'CTBookRenderEmptyIcon(', 'RenderLauncherMapFrame(path, width, emptyH',
+                       'panel.EmptyFrame', 'panel.EmptyIcon', 'CharacterNameOverflow',
+                       'CTBookDetailCaption(', 'MeasureAccessibleWrappedText('):
+            self.assertIn(marker, book)
+        for marker in ('CTGuiFixtureNativeNavigation()', 'OpenCharacterPage()', 'EditProfile(0)',
+                       'HideProfileEditor()', 'AccessibilityTextSize := "Extra Large"',
+                       'CTBookLayoutPlan(metrics)', 'panel.EmptyIcon.Visible',
+                       'CharacterPage = book && NativeTrainerBook = controller',
+                       '!FileExist(CTStoragePath(AppDataDirectory))'):
+            self.assertIn(marker, fixture)
+
     def test_native_gui_gate_and_disposable_profile(self):
         root = Path(__file__).resolve().parents[1]
         read = lambda path: (root / path).read_text(encoding="utf-8-sig")
@@ -205,11 +231,11 @@ class TrainerPackageTests(unittest.TestCase):
         for source in (build, ci):
             self.assertIn('--check-trainer-gui', source)
             self.assertNotIn('--check-extension-review-input', source)
-            self.assertIn('COMPLETE | Native Trainer GUI smoke test | 5', source)
+            self.assertIn('COMPLETE | Native Trainer GUI smoke test | 6', source)
             self.assertIn('foreach ($case in', source)
             self.assertIn('TEST \\| ', source)
             self.assertIn('--check-owned-menu-scaling', source)
-            for case in ('Themed input isolation', 'Trainer book inline controls',
+            for case in ('Themed input isolation', 'Trainer native book navigation', 'Trainer book inline controls',
                          'Trainer editor and nested dialogs', 'Trainer settings and logs',
                          'Trainer overlay presentation'):
                 self.assertIn(case, source)

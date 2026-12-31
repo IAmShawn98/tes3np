@@ -140,6 +140,7 @@ CTGuiFixtureWorkerStop(state, id)
 
 CTGuiFixtureBook(controller, state)
 {
+    global ButtonFaces
     panel := controller.Panel
     CTGuiFixtureAssert(panel.PageLabel.Text = "Page 1 / 2" && panel.Next.Enabled && !panel.Previous.Enabled
         && panel.Rows.Length = 5 && !panel.Empty.Visible, "Trainer five-row pagination changed.")
@@ -153,7 +154,8 @@ CTGuiFixtureBook(controller, state)
         && !panel.Rows[1].Run.Visible && !panel.Rows[3].Run.Visible, "Selection did not expose only its inline actions.")
     panel.Rows[2].Name.GetPos(&x, , &w)
     panel.Rows[2].Run.GetPos(&runX)
-    CTGuiFixtureAssert(x + w <= runX, "Trainer name overlapped its inline buttons.")
+    CTGuiFixtureAssert(x + w <= runX && ButtonFaces[panel.Rows[2].Name.Hwnd].CharacterNameOverflow > 0,
+        "Long Trainer name overlapped its inline buttons or lacked native overflow handling.")
     CTGuiFixtureActivate(panel.Next, () => controller.PageNumber = 2)
     CTGuiFixtureAssert(controller.Selected = 0 && panel.PageLabel.Text = "Page 2 / 2"
         && panel.Rows[1].Name.Visible && !panel.Rows[2].Name.Visible && !panel.Next.Enabled && panel.Previous.Enabled,
@@ -368,6 +370,82 @@ CTGuiFixtureOverlay()
     }
 }
 
+CTGuiFixtureNativeNavigation()
+{
+    global CharacterPage, NativeTrainerBook, NativeTrainerOwner, LauncherScale, AccessibilityTextSize
+    global MacroList, MacroRoot, LaunchSettingsHeading, AppDataDirectory
+    metrics := {Heading: 30, Copy: 57, ListHeading: 28, Help: 24, Detail: 24,
+        EmptyTitle: 28, EmptyCopy: 48, Row: 26, RunW: 52, EditW: 53, DeleteW: 64,
+        Nav: 30, Create: 31, Settings: 31}
+    plan := CTBookLayoutPlan(metrics)
+    CTGuiFixtureAssert(plan.RowTop = 231 && plan.RowH = 34 && plan.Pitch = 35
+        && plan.NavY = 419 && plan.CreateY = 466 && plan.SettingsY = 511 && plan.Extra = 0
+        && plan.RunX = 697 && plan.NameW = 141, "Normal Trainer layout anchors changed.")
+    metrics.Copy := 100, metrics.Row := 42, metrics.EmptyCopy := 88, metrics.Settings := 46
+    enlarged := CTBookLayoutPlan(metrics)
+    CTGuiFixtureAssert(enlarged.RowTop > plan.RowTop && enlarged.RowH > plan.RowH
+        && enlarged.RowTop + 4 * enlarged.Pitch + enlarged.RowH < enlarged.NavY
+        && enlarged.SettingsY + metrics.Settings + 14 <= 575 + enlarged.Extra,
+        "Measured Trainer plan did not reserve five rows and shared footer clearance.")
+    oldScale := LauncherScale, oldText := AccessibilityTextSize
+    book := 0, handles := []
+    try
+    {
+        LauncherScale := 60, AccessibilityTextSize := "Normal"
+        OpenCharacterPage()
+        book := CharacterPage, controller := NativeTrainerBook, panel := controller.Panel
+        handles := [book.Hwnd, book.BookBackdrop.Hwnd]
+        CTGuiFixtureAssert(book.HasOwnProp("NativeTrainerPage") && controller.Page = book
+            && panel.EmptyFrame.Visible && panel.EmptyIcon.Visible && panel.EmptyTitle.Visible
+            && panel.Empty.Visible && !panel.Rows[1].Name.Visible
+            && panel.PageLabel.Text = "Page 1 / 1" && !panel.Previous.Enabled && !panel.Next.Enabled
+            && panel.Create.Enabled && panel.Settings.Enabled && !IsObject(MacroList),
+            "Actual Character Book did not mount the native empty Trainer.")
+        CTGuiFixtureAssert(!FileExist(CTStoragePath(AppDataDirectory)) && !FileExist(MacroRoot),
+            "Opening the native book created a Trainer library or legacy directory.")
+        CTGuiFixtureAssert(panel.HasOwnProp("FrameKey") && panel.HasOwnProp("Layout"), "Native book art and geometry were not applied.")
+        headingHandle := panel.Heading.Hwnd
+        EditProfile(0)
+        CTGuiFixtureAssert(LaunchSettingsHeading.Visible && !panel.Heading.Visible && !panel.EmptyFrame.Visible,
+            "Opening the existing character editor did not hide the Trainer.")
+        HideProfileEditor()
+        CTGuiFixtureAssert(!LaunchSettingsHeading.Visible && panel.Heading.Visible && panel.EmptyIcon.Visible,
+            "Returning from character editing did not restore the native Trainer.")
+        HideCharacterBookPresentation(book)
+        CTLauncherHideBook(book)
+        LauncherScale := 50, AccessibilityTextSize := "Extra Large"
+        OpenCharacterPage()
+        CTGuiFixtureAssert(CharacterPage = book && NativeTrainerBook = controller && panel.Heading.Hwnd = headingHandle
+            && book.InterfaceFontMode = "Extra Large" && Abs(GetCharacterBookScale() - 0.5) < 0.001
+            && panel.EmptyFrame.Visible && panel.EmptyIcon.Visible,
+            "Cached navigation rebuilt or lost the scaled accessible Trainer.")
+        panel.EmptyFrame.GetPos(&x, &y, &w, &h)
+        panel.Empty.GetPos(&tx, &ty, &tw, &th)
+        panel.Previous.GetPos(, &navY)
+        panel.Settings.GetPos(, &settingsY, , &settingsH)
+        book.BookCloseButton.GetPos(, &closeY)
+        CTGuiFixtureAssert(tx >= x && ty >= y && tx + tw <= x + w && ty + th <= y + h
+            && y + h < navY && settingsY + settingsH < closeY,
+            "Measured Trainer empty, pagination, settings or shared footer geometry overlapped.")
+        CTGuiFixtureAssert(!IsObject(NativeTrainerOwner.Host) && !IsObject(NativeTrainerOwner.Pending)
+            && !FileExist(CTStoragePath(AppDataDirectory)) && !FileExist(MacroRoot),
+            "Native navigation invoked a worker or wrote storage.")
+    }
+    finally
+    {
+        if IsObject(CharacterPage)
+        {
+            CTLauncherHideBook(CharacterPage)
+            DestroyCharacterBookWindow(CharacterPage)
+            CharacterPage := 0
+        }
+        if IsObject(NativeTrainerOwner) && !IsObject(NativeTrainerOwner.Host) && !IsObject(NativeTrainerOwner.Pending)
+            NativeTrainerOwner := 0
+        LauncherScale := oldScale, AccessibilityTextSize := oldText
+        CTGuiFixtureAssertGone(handles)
+    }
+}
+
 CheckNativeTrainerGuiSmoke()
 {
     global LauncherGui, LauncherScale, LauncherHeading, AppDataDirectory, MacroRoot, MacroItems, MacroSessionLinks
@@ -387,10 +465,11 @@ CheckNativeTrainerGuiSmoke()
         OnMessage(0x0100, HandleThemedButtonKey)
         LauncherGui.Show("w930 h590")
         RunMenuSmokeCase("Themed input isolation", () => CheckThemedReleaseIsolation(LauncherGui))
+        RunMenuSmokeCase("Trainer native book navigation", () => CTGuiFixtureNativeNavigation())
         profiles := []
         Loop 6
-            profiles.Push(CTRecord(A_Index, "Native fixture " A_Index, "LCtrl", ParseMacroQuickKeyPlan("1|-,-,-"),
-                AFSequenceParse("camera"), AFSequenceParse("fish"), CTTimingDefaults()))
+            profiles.Push(CTRecord(A_Index, A_Index = 2 ? "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW" : "Native fixture " A_Index,
+                "LCtrl", ParseMacroQuickKeyPlan("1|-,-,-"), AFSequenceParse("camera"), AFSequenceParse("fish"), CTTimingDefaults()))
         CTStorageCommit(CTStorageEmpty(), profiles, "F8", "F9")
         state := {Idle: true, ActiveId: 0, Starts: 0, Stops: 0}
         worker := {State: () => state, Start: CTGuiFixtureWorkerStart.Bind(state), Stop: CTGuiFixtureWorkerStop.Bind(state),
@@ -422,6 +501,6 @@ CheckNativeTrainerGuiSmoke()
     }
     if failed
         ExitApp(217)
-    WriteMenuSmokeProgress("COMPLETE | Native Trainer GUI smoke test | 5")
+    WriteMenuSmokeProgress("COMPLETE | Native Trainer GUI smoke test | 6")
     ExitApp(0)
 }

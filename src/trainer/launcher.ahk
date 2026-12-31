@@ -187,7 +187,8 @@ CTLauncherBuildBook(page)
 {
     global NativeTrainerBook
     worker := {State: CTLauncherState, Start: CTLauncherStart, Stop: CTLauncherStop, Labels: CTLauncherBindingLabels}
-    NativeTrainerBook := CTCreateBookController(page, worker)
+    NativeTrainerBook := CTCreateBookController(page, worker, false)
+    page.NativeTrainerPage := true
     ; The common character-book alignment uses the right-page heading/copy.
     page.BookExtensionHeading := NativeTrainerBook.Panel.Heading
     page.BookExtensionDescription := NativeTrainerBook.Panel.Description
@@ -459,11 +460,11 @@ CTLauncherReopenOwner()
         NativeTrainerOwner.Closing := false
 }
 
-; Existing legacy UI fixtures are kept until retired in the dedicated
-; extension cleanup checkpoint. Normal candidate navigation uses Trainer.
+; No command-line argument can restore the retired normal Extensions book.
+; Historical helpers and recovery code remain available to explicit fixtures.
 CTLauncherBookEnabled()
 {
-    return !A_Args.Length || !RegExMatch(A_Args[1], "^--check(?:-|$)")
+    return true
 }
 
 ; User-selected copy-only migration through the existing Import Data dialog.

@@ -487,11 +487,14 @@ def check(allow_missing_payload: bool = False) -> None:
             errors.append("Build cleanup regression: " + name)
 
     profile_editor = character_ui.find("    CreateProfileEditor()\n")
-    macro_panel = character_ui.find("    BuildMacroBookPanel()\n    HideProfileEditor()")
+    trainer_panel = character_ui.find("    CTLauncherBuildBook(CharacterPage)")
+    editor_restore = character_ui.find("        HideProfileEditor()", trainer_panel)
     macro_checks = {
-        "macros remain embedded in the character book":
+        "native Trainer is the only normal right-book mount; historical macros remain embedded":
             'MacroPage := CharacterPage' in macro
-            and 'BuildMacroBookPanel()' in character_ui
+            and 'CTLauncherBuildBook(CharacterPage)' in character_ui
+            and 'BuildMacroBookPanel()' not in character_ui
+            and 'OpenOfficialCatalog()' not in character_ui
             and 'MacroPage := Gui(' not in macro,
         "up to four reusable viewport rows adapt to available height and preserve unlimited macro capacity":
             'Loop 4\n    {\n        position := A_Index' in macro
@@ -604,11 +607,11 @@ def check(allow_missing_payload: bool = False) -> None:
             and 'if SelectMacroBookRow(position)\n        RunSelectedMacro()' in macro
             and 'if SelectMacroBookRow(position)\n        StopSelectedMacro()' in macro
             and 'if SelectMacroBookRow(position)\n        RemoveSelectedMacro()' in macro,
-        "editing character still hides/restores macros":
-            'HideMacroBookPanel()' in character_ui
-            and 'ShowMacroBookPanel()' in character_ui,
-        "macro controls exist before editor restoration":
-            0 <= profile_editor < macro_panel
+        "editing character still hides/restores the Trainer":
+            'CTLauncherHideBook(CharacterPage)' in character_ui
+            and 'CTLauncherShowBook(page)' in character_ui,
+        "native Trainer controls exist before editor restoration":
+            0 <= profile_editor < trainer_panel < editor_restore
             and 'if !IsObject(MacroList)\n        return' in macro,
         "uninitialized selection cannot call hidden ListView GetNext":
             'if !IsObject(MacroList) || !MacroBookRows.Length' in macro
