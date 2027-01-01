@@ -73,6 +73,15 @@ CTParchmentPrepare(popup, scale)
     ScaleOwnedMenuContent(popup, scale)
     width := Round(popup.NativePromptWidth * scale), height := Round(popup.NativePromptHeight * scale)
     popup.Show("Hide w" width " h" height)
+    ; Read the realized native client dimensions, not independently rounded
+    ; logical sizes. The physical paper and cache must share one rectangle.
+    bounds := Buffer(16, 0)
+    if !DllCall("GetClientRect", "Ptr", popup.Hwnd, "Ptr", bounds)
+        throw OSError()
+    width := NumGet(bounds, 8, "Int"), height := NumGet(bounds, 12, "Int")
+    if width < 1 || height < 1
+        throw Error("Invalid realized Trainer parchment dimensions.")
+    popup.TrainerParchment.Move(0, 0, width, height)
     AttachSettingsParchmentPainter(popup)
     if !SetPageColorKey(popup, 0x010101)
         throw Error("Could not prepare Trainer parchment transparency.")
@@ -91,14 +100,25 @@ CTParchmentPrepare(popup, scale)
 
 CTParchmentCopyPicture(popup, target, frame, width, height)
 {
+    ; A compatible device bitmap can carry undefined alpha when copied
+    ; through the native Picture's HBITMAP loader. Use the established
+    ; Book pattern: encode device-sized opaque pixels losslessly to PNG
+    ; and let the native Picture own its newly loaded bitmap. The key is
+    ; an ordinary RGB pixel, not alpha; only the window makes it transparent.
     dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", target, "Ptr")
-    bitmap := 0, previous := 0
+    bitmap := 0, previous := 0, image := 0, bits := 0
+    temporary := A_Temp "\tes3np-trainer-paper-" NewLauncherFileId() ".png"
     if !dc
         throw OSError()
     try
     {
-        bitmap := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", target, "Int", width, "Int", height, "Ptr")
-        if !bitmap
+        info := Buffer(40, 0)
+        stride := (width * 3 + 3) & ~3
+        NumPut("UInt", 40, "Int", width, "Int", -height,
+            "UShort", 1, "UShort", 24, info)
+        bitmap := DllCall("gdi32\CreateDIBSection", "Ptr", dc, "Ptr", info,
+            "UInt", 0, "Ptr*", &bits, "Ptr", 0, "UInt", 0, "Ptr")
+        if !bitmap || !bits
             throw OSError()
         previous := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
         if !previous || previous = -1
@@ -108,21 +128,35 @@ CTParchmentCopyPicture(popup, target, frame, width, height)
         }
         if !DllCall("gdi32\BitBlt", "Ptr", dc, "Int", 0, "Int", 0, "Int", width, "Int", height,
             "Ptr", frame.DC, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
+            || !DllCall("gdi32\GdiFlush", "Int")
             throw OSError()
         DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
         previous := 0
-        ; Give the STATIC its own copied bitmap, leaving the cache selected
-        ; in its own DC for synchronous child-paint callbacks.
-        popup.TrainerParchment.Value := "*w0 *h0 HBITMAP:*" bitmap
+        ; PixelFormat24bppRGB; positive stride, top-down BGR scan lines.
+        ; Keep the DIB alive until GDI+ has finished encoding its pixels.
+        encoder := Buffer(16, 0)
+        if DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", width, "Int", height,
+            "Int", stride, "Int", 0x21808, "Ptr", bits, "Ptr*", &image)
+            || !image
+            || DllCall("ole32\CLSIDFromString",
+                "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", encoder)
+            || DllCall("gdiplus\GdipSaveImageToFile", "Ptr", image,
+                "WStr", temporary, "Ptr", encoder, "Ptr", 0)
+            throw Error("Could not encode the opaque Trainer parchment.")
+        popup.TrainerParchment.Value := "*w0 *h0 " temporary
         popup.TrainerParchment.Move(0, 0, width, height)
     }
     finally
     {
+        if image
+            DllCall("gdiplus\GdipDisposeImage", "Ptr", image)
         if previous
             DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
         DllCall("gdi32\DeleteDC", "Ptr", dc)
         if bitmap
             DllCall("gdi32\DeleteObject", "Ptr", bitmap)
+        if FileExist(temporary)
+            try FileDelete(temporary)
     }
 }
 

@@ -208,8 +208,29 @@ CTGuiFixturePromptAction(owner, control, title, copy, button, predicate, step)
 
 CTGuiFixtureParchmentPicture(panel, frame, width, height)
 {
-    ; Borrow the visible STATIC-owned bitmap exactly as the Book painter
-    ; does. Verify it matches the prepared, keyed raster at two locations.
+    ; Check the actual visible child and the STATIC-owned bitmap separately,
+    ; then borrow its pixels exactly as the Book painter does. Diagnostics
+    ; disclose only native dimensions and artwork colors, never owner data.
+    picture := panel.TrainerParchment.Hwnd
+    rect := Buffer(16, 0), origin := Buffer(8, 0)
+    CTGuiFixtureAssert(DllCall("GetClientRect", "Ptr", picture, "Ptr", rect),
+        "Could not read Trainer parchment picture client dimensions.")
+    DllCall("MapWindowPoints", "Ptr", picture, "Ptr", panel.Hwnd, "Ptr", origin, "UInt", 1)
+    pw := NumGet(rect, 8, "Int"), ph := NumGet(rect, 12, "Int")
+    px := NumGet(origin, 0, "Int"), py := NumGet(origin, 4, "Int")
+    dimensions := "client=" width "x" height " picture=" pw "x" ph " at " px "," py
+    CTGuiFixtureAssert(px = 0 && py = 0 && pw = width && ph = height,
+        "Trainer parchment picture geometry mismatch: " dimensions)
+    nativeBitmap := DllCall("SendMessageW", "Ptr", picture, "UInt", 0x0173,
+        "Ptr", 0, "Ptr", 0, "Ptr")
+    info := Buffer(A_PtrSize = 8 ? 32 : 24, 0)
+    CTGuiFixtureAssert(nativeBitmap && DllCall("gdi32\GetObjectW", "Ptr", nativeBitmap,
+        "Int", info.Size, "Ptr", info, "Int"),
+        "Visible Trainer parchment STATIC has no readable bitmap: " dimensions)
+    bw := NumGet(info, 4, "Int"), bh := Abs(NumGet(info, 8, "Int"))
+    dimensions .= " bitmap=" bw "x" bh " bpp=" NumGet(info, 18, "UShort") " frame=" frame.Key
+    CTGuiFixtureAssert(bw = pw && bh = ph,
+        "Visible Trainer parchment bitmap geometry mismatch: " dimensions)
     windowDC := DllCall("GetDC", "Ptr", panel.Hwnd, "Ptr"), dc := 0
     bitmap := 0, previous := 0
     CTGuiFixtureAssert(windowDC, "Could not inspect Trainer parchment picture.")
@@ -222,11 +243,15 @@ CTGuiFixtureParchmentPicture(panel, frame, width, height)
         CTGuiFixtureAssert(previous && previous != -1, "Could not select the Trainer parchment pixel probe.")
         for point in [[0,0], [width//2,height//2]]
         {
-            bounds := {Picture: panel.TrainerParchment.Hwnd, X: point[1], Y: point[2], Width: width, Height: height}
-            CTGuiFixtureAssert(CopyNativeBookPictureSlice(bounds, dc, 1, 1)
-                && DllCall("gdi32\GetPixel", "Ptr", dc, "Int", 0, "Int", 0, "UInt")
-                    = DllCall("gdi32\GetPixel", "Ptr", frame.DC, "Int", point[1], "Int", point[2], "UInt"),
-                "Visible Trainer parchment picture does not match its shared raster.")
+            bounds := {Picture: picture, X: point[1], Y: point[2], Width: pw, Height: ph}
+            detail := dimensions " sample=" point[1] "," point[2]
+            CTGuiFixtureAssert(CopyNativeBookPictureSlice(bounds, dc, 1, 1),
+                "Could not copy visible Trainer parchment bitmap sample: " detail)
+            actual := DllCall("gdi32\GetPixel", "Ptr", dc, "Int", 0, "Int", 0, "UInt")
+            expected := DllCall("gdi32\GetPixel", "Ptr", frame.DC, "Int", point[1], "Int", point[2], "UInt")
+            CTGuiFixtureAssert(actual != 0xFFFFFFFF && expected != 0xFFFFFFFF && actual = expected,
+                "Visible Trainer parchment picture does not match its shared raster: " detail
+                    " actual=" Format("0x{:08X}", actual) " expected=" Format("0x{:08X}", expected))
         }
     }
     finally

@@ -3935,6 +3935,12 @@ expect(
                  'AttachSettingsParchmentPainter(popup)', 'SetPageColorKey(popup, 0x010101)',
                  'PaintSettingsParchmentBackground(popup, popup.Hwnd, dc)')
     and 'PaintTrainerParchmentSlices(' in native_renderer
+    and in_order(trainer_dialog_ui, 'CTParchmentCopyPicture(popup, target, frame, width, height)',
+                 'CreateDIBSection', 'GdiFlush', 'GdipCreateBitmapFromScan0',
+                 'GdipSaveImageToFile', 'popup.TrainerParchment.Value := "*w0 *h0 " temporary')
+    and 'Visible Trainer parchment bitmap geometry mismatch' in trainer_gui_smoke
+    and 'CopyNativeBookPictureSlice(bounds, dc, 1, 1)' in trainer_gui_smoke
+    and 'actual != 0xFFFFFFFF && expected != 0xFFFFFFFF && actual = expected' in trainer_gui_smoke
     and 'CTParchmentPrepare(popup, scale)' in trainer_list_ui
     and 'CTDecorativeRuleMove(panel.ListRules' in trainer_book_ui
     and 'Trainer parchment outside contour is not keyed' in trainer_gui_smoke
