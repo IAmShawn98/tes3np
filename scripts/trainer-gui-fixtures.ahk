@@ -266,28 +266,28 @@ CTGuiFixtureParchmentPicture(panel, frame, width, height)
     }
 }
 
-CTGuiFixturePaperCaption(panel, label, kind)
+CTGuiFixtureCaption(panel, label, kind, parchment := false)
 {
     global NativeGoldCaptionCallback, SettingsParchmentFrames
     hwnd := label.Hwnd, reference := 0
     style := DllCall("user32\GetWindowLongW", "Ptr", hwnd, "Int", -20, "UInt")
     detail := kind " style=" Format("0x{:08X}", style)
-    CTGuiFixtureAssert((style & 0x20) && DllCall("IsWindowVisible", "Ptr", hwnd),
+    CTGuiFixtureAssert((!parchment || (style & 0x20)) && DllCall("IsWindowVisible", "Ptr", hwnd),
         "Trainer Action List inherited an opaque focus or feedback caption: " detail)
     CTGuiFixtureAssert(IsSet(NativeGoldCaptionCallback)
         && DllCall("comctl32\GetWindowSubclass", "Ptr", hwnd,
             "Ptr", NativeGoldCaptionCallback, "UPtr", 1, "UPtr*", &reference, "Int")
-        && reference = panel.Hwnd,
-        "Trainer Action List caption is not bound to its parchment: " detail)
+        && reference = (parchment ? panel.Hwnd : 0),
+        "Trainer caption is not bound to its expected native surface: " detail)
     rect := Buffer(16, 0), origin := Buffer(8, 0)
     CTGuiFixtureAssert(DllCall("GetClientRect", "Ptr", hwnd, "Ptr", rect),
         "Could not read native Trainer caption rectangle: " detail)
     DllCall("MapWindowPoints", "Ptr", hwnd, "Ptr", panel.Hwnd, "Ptr", origin, "UInt", 1)
     x := NumGet(origin, 0, "Int"), y := NumGet(origin, 4, "Int")
     w := NumGet(rect, 8, "Int"), h := NumGet(rect, 12, "Int")
-    CTGuiFixtureAssert(w >= 3 && h >= 3 && x >= 0 && y >= 0 && SettingsParchmentFrames.Has(panel.Hwnd),
-        "Missing Trainer caption paper geometry: " detail)
-    frame := SettingsParchmentFrames[panel.Hwnd]
+    CTGuiFixtureAssert(w >= 3 && h >= 3 && x >= 0 && y >= 0 && (!parchment || SettingsParchmentFrames.Has(panel.Hwnd)),
+        "Missing Trainer caption geometry: " detail)
+    frame := parchment ? SettingsParchmentFrames[panel.Hwnd] : 0
     screen := DllCall("GetDC", "Ptr", panel.Hwnd, "Ptr"), dc := 0
     bitmap := 0, previous := 0, brush := 0
     CTGuiFixtureAssert(screen, "Could not inspect native Trainer parchment caption: " detail)
@@ -308,10 +308,10 @@ CTGuiFixturePaperCaption(panel, label, kind)
         for point in [[0,0], [w-1,0], [0,h-1], [w-1,h-1]]
         {
             actual := DllCall("gdi32\GetPixel", "Ptr", dc, "Int", point[1], "Int", point[2], "UInt")
-            expected := DllCall("gdi32\GetPixel", "Ptr", frame.DC,
-                "Int", x + point[1], "Int", y + point[2], "UInt")
+            expected := parchment ? DllCall("gdi32\GetPixel", "Ptr", frame.DC,
+                "Int", x + point[1], "Int", y + point[2], "UInt") : 0x081017
             CTGuiFixtureAssert(actual != 0xFFFFFFFF && expected != 0xFFFFFFFF && actual = expected,
-                "Trainer Action List caption background differs from paper: " detail
+                "Trainer caption background differs from its expected native surface: " detail
                     " corner=" point[1] "," point[2] " actual=" Format("0x{:08X}", actual)
                     " expected=" Format("0x{:08X}", expected))
         }
@@ -326,12 +326,12 @@ CTGuiFixturePaperCaption(panel, label, kind)
             {
                 xx := (A_Index - 1) * 2
                 actual := DllCall("gdi32\GetPixel", "Ptr", dc, "Int", xx, "Int", yy, "UInt")
-                expected := DllCall("gdi32\GetPixel", "Ptr", frame.DC, "Int", x + xx, "Int", y + yy, "UInt")
+                expected := parchment ? DllCall("gdi32\GetPixel", "Ptr", frame.DC, "Int", x + xx, "Int", y + yy, "UInt") : 0x081017
                 CTGuiFixtureAssert(actual != 0xFFFFFFFF && expected != 0xFFFFFFFF,
                     "Could not read Trainer caption sample: " detail)
                 if actual != expected
                 {
-                    CTGuiFixtureAssert(hasText, "Cleared Trainer Action List caption left pixels: " detail
+                    CTGuiFixtureAssert(hasText, "Cleared Trainer caption left pixels: " detail
                         " sample=" xx "," yy " actual=" Format("0x{:08X}", actual)
                         " expected=" Format("0x{:08X}", expected))
                     foundGlyph := true
@@ -341,7 +341,7 @@ CTGuiFixturePaperCaption(panel, label, kind)
             if foundGlyph
                 break
         }
-        CTGuiFixtureAssert(!hasText || foundGlyph, "Trainer Action List caption text did not paint: " detail)
+        CTGuiFixtureAssert(!hasText || foundGlyph, "Trainer caption text did not paint: " detail)
     }
     finally
     {
@@ -372,15 +372,15 @@ CTGuiFixtureActionListCaptions(editor)
             {
                 CTGuiFixtureAssert(label.Text = (number = index ? focused : ""),
                     "Trainer Action List focus caption did not follow the selected list.")
-                CTGuiFixturePaperCaption(panel, label, "focus " number " selected " index)
+                CTGuiFixtureCaption(panel, label, "focus " number " selected " index)
             }
         }
         SetNativeGoldCaption(editor.Feedback, "Fixture feedback")
         CTGuiFixtureAssert(editor.Feedback.Text = "Fixture feedback", "Trainer feedback caption did not update.")
-        CTGuiFixturePaperCaption(panel, editor.Feedback, "feedback populated")
+        CTGuiFixtureCaption(panel, editor.Feedback, "feedback populated")
         SetNativeGoldCaption(editor.Feedback, "")
         CTGuiFixtureAssert(editor.Feedback.Text = "", "Trainer feedback caption did not clear.")
-        CTGuiFixturePaperCaption(panel, editor.Feedback, "feedback cleared")
+        CTGuiFixtureCaption(panel, editor.Feedback, "feedback cleared")
     }
     finally
     {
@@ -421,6 +421,9 @@ CTGuiFixturePrompt(panel, owner, parchment)
         top := Round(panel.TrainerPaper.BodyTop * scale)
         bottom := height - Round(panel.TrainerPaper.Bottom * scale)
     }
+    if !parchment
+        CTGuiFixtureAssert(panel.NativePromptBackground.Visible && !SettingsParchmentFrames.Has(panel.Hwnd),
+            "Dark Trainer modal retained a parchment surface or lost its gold frame.")
     for control in panel
     {
         if !control.Visible
@@ -501,6 +504,62 @@ CTGuiFixtureBook(controller, state)
         "Trainer Stop did not restore idle controls.")
 }
 
+CTGuiFixtureOpenName(context)
+{
+    state := context.NameEditor, handle := state.Label.Hwnd
+    id := DllCall("GetDlgCtrlID", "Ptr", handle, "Int")
+    ; STN_CLICKED on the exact native static control, not a desktop-wide click.
+    CTGuiFixtureAssert(id && DllCall("PostMessageW", "Ptr", context.Gui.Hwnd, "UInt", 0x0111,
+        "Ptr", id, "Ptr", handle, "Int"), "Trainer name click could not be posted.")
+    CTGuiFixtureWait(() => state.Editing && state.Edit.Visible, "Trainer name did not enter inline editing.")
+    CTGuiFixtureAssert(!state.Label.Visible && !state.Save.Visible, "Unchanged name showed a contextual Save.")
+}
+
+CTGuiFixtureTypeName(context, value)
+{
+    edit := context.NameEditor.Edit
+    ; EM_REPLACESEL operates only on the selected text of the disposable edit.
+    DllCall("SendMessageW", "Ptr", edit.Hwnd, "UInt", 0x00B1, "Ptr", 0, "Ptr", -1)
+    DllCall("SendMessageW", "Ptr", edit.Hwnd, "UInt", 0x00C2, "Ptr", 1, "Str", value)
+    CTGuiFixtureWait(() => context.NameEditor.Save.Visible, "Changed name did not reveal contextual Save.")
+    CTGuiFixtureAssert(context.Draft.Name != value, "Typing adopted the name before confirmation.")
+}
+
+CTGuiFixtureEditorGeometry(context)
+{
+    grid := context.Grid
+    grid.Slots[1].GetPos(&x, &y, &w, &h)
+    grid.Slots[5].GetPos(&rightX, , &rightW)
+    grid.Slots[6].GetPos(, &bottomY)
+    grid.Left.GetPos(&lx, &ly, &lw, &lh)
+    grid.Right.GetPos(&rx, &ry, &rw, &rh)
+    CTGuiFixtureAssert(Abs(w - h) <= 1 && lx + lw < x && rx > rightX + rightW
+        && Abs((ly + lh / 2) - (y + bottomY + h) / 2) <= 2
+        && Abs((ry + rh / 2) - (y + bottomY + h) / 2) <= 2,
+        "Trainer Quick Keys lost its square cells or arrow clearance.")
+    for _, slot in grid.Slots
+    {
+        slot.GetPos(, , &sw, &sh)
+        CTGuiFixtureAssert(Abs(sw - w) <= 1 && Abs(sh - h) <= 1, "Trainer Quick Key cell dimensions differ.")
+    }
+    first := 0
+    for key in ["interval", "first", "gap", "reboot"]
+    {
+        edit := context.Edits[key], suffix := edit.NativeMacroSuffixControl
+        edit.GetPos(&ex, &ey, &ew, &eh)
+        suffix.GetPos(&sx, &sy, &sw, &sh)
+        CTGuiFixtureAssert(suffix.Visible && ((Abs(ex + ew - sx) <= 1 && Abs(ey - sy) <= 1 && Abs(eh - sh) <= 1)
+            || (Abs(ex - sx) <= 1 && Abs(ey + eh - sy) <= 1 && Abs(ew - sw) <= 1)),
+            "Trainer timing suffix is not attached to its input.")
+        if IsObject(first)
+            CTGuiFixtureAssert(Abs(sw - first.W) <= 1 && Abs(sh - first.H) <= 1 && Abs(sx - first.X) <= 1
+                && Abs(ew - first.EditW) <= 1 && Abs(eh - first.EditH) <= 1 && Abs(ex - first.EditX) <= 1,
+                "Trainer timing suffix dimensions differ.")
+        else
+            first := {X: sx, W: sw, H: sh, EditX: ex, EditW: ew, EditH: eh}
+    }
+}
+
 CTGuiFixtureEditor(controller)
 {
     global AppDataDirectory
@@ -508,8 +567,20 @@ CTGuiFixtureEditor(controller)
     CTGuiFixtureActivate(panel.Create, () => IsObject(controller.Modal) && !controller.Busy, false, "Create draft")
     context := controller.Modal
     contextHandles := CTGuiFixturePrompt(context.Gui, controller.Page, true)
-    CTGuiFixtureAssert(context.Draft.Creating && context.Edits["name"].Value = ""
-        && context.Grid.Slots.Length = 10, "Create Trainer did not open a blank ten-slot draft.")
+    CTGuiFixtureAssert(context.Draft.Creating && context.Draft.Name = "My Awesome Macro"
+        && context.NameEditor.Label.Text = context.Draft.Name && context.NameEditor.Label.Visible
+        && !context.NameEditor.Edit.Visible && !context.NameEditor.Save.Visible
+        && context.Grid.Slots.Length = 10, "Create Trainer did not open a named, empty ten-slot draft.")
+    CTGuiFixtureEditorGeometry(context)
+    CTGuiFixtureCaption(context.Gui, context.NameEditor.Label, "default name", true)
+    CTGuiFixtureOpenName(context)
+    CTGuiFixtureTypeName(context, "Cancelled draft name")
+    CTGuiFixtureAssert(DllCall("GetFocus", "Ptr") = context.NameEditor.Edit.Hwnd
+        && DllCall("PostMessageW", "Ptr", context.NameEditor.Edit.Hwnd, "UInt", 0x0100, "Ptr", 0x0D, "Ptr", 0, "Int"),
+        "Trainer name Enter could not be posted to the focused edit.")
+    CTGuiFixtureWait(() => !context.NameEditor.Editing, "Trainer name Enter did not confirm the draft.")
+    CTGuiFixtureAssert(context.Draft.Name = "Cancelled draft name" && SHA256File(CTStoragePath(AppDataDirectory)) = hash,
+        "Confirming an inline name wrote the library early.")
     CTGuiFixtureActivate(context.Grid.Slots[2], () => InStr(context.Grid.Slots[2].Text, "#1"), false, "Assign first quick key")
     CTGuiFixtureActivate(context.Grid.Slots[1], () => InStr(context.Grid.Slots[1].Text, "#2"), true, "Assign second quick key")
     CTGuiFixtureActivate(context.Grid.Next, () => context.Draft.Direction = 1, false, "Start page-key assignment")
@@ -527,11 +598,16 @@ CTGuiFixtureEditor(controller)
     contextHandles := CTGuiFixturePrompt(context.Gui, controller.Page, true)
     CTGuiFixtureAssert(!context.Draft.Creating && context.Draft.Id = 6 && context.Edits["name"].Value = before.Profiles[6].Name,
         "Edit opened the wrong saved Trainer.")
-    context.Edits["name"].Value := "Edited native fixture"
+    CTGuiFixtureOpenName(context)
+    CTGuiFixtureTypeName(context, "Edited native fixture")
+    CTGuiFixtureActivate(context.NameEditor.Save, () => !context.NameEditor.Editing, false, "Confirm edited name")
+    CTGuiFixtureAssert(context.NameEditor.Label.Visible && !context.NameEditor.Edit.Visible
+        && !context.NameEditor.Save.Visible && context.NameEditor.Label.Text = "Edited native fixture"
+        && SHA256File(CTStoragePath(AppDataDirectory)) = hash, "Inline name did not return to display-only draft.")
     launchList := CTGuiFixtureButton(context.Gui, "Action List")
     CTGuiFixtureActivate(launchList, () => IsObject(context.ListEditor), false, "Open Action List")
     editor := context.ListEditor
-    editorHandles := CTGuiFixturePrompt(editor.Gui, context.Gui, true)
+    editorHandles := CTGuiFixturePrompt(editor.Gui, context.Gui, false)
     CTGuiFixtureAssert(editor.Lists.Length = 2 && editor.Spec.Names[1] = "Run Once At Start"
         && editor.Spec.Names[2] = "Repeat Until Stopped" && editor.BoundEdit.Value = before.Profiles[6].Interval,
         "Trainer Action List lost its two lists or interval.")
@@ -567,7 +643,7 @@ CTGuiFixtureEditor(controller)
 
     CTGuiFixtureActivate(launchList, () => IsObject(context.ListEditor), false, "Open Action List")
     editor := context.ListEditor
-    editorHandles := CTGuiFixturePrompt(editor.Gui, context.Gui, true)
+    editorHandles := CTGuiFixturePrompt(editor.Gui, context.Gui, false)
     CTGuiFixtureAssert(editor.Lists[1].Length = 1 && editor.BoundEdit.Value = before.Profiles[6].Interval,
         "Cancelled Action List changed its reopened draft.")
     editor.BoundEdit.Value := 9
@@ -590,6 +666,44 @@ CTGuiFixtureEditor(controller)
             = CTLibraryFormat([before.Profiles[A_Index]], before.Toggle, before.Restart), "Save changed another Trainer.")
 }
 
+CTGuiFixtureSettingsGeometry(context)
+{
+    global ButtonFaces
+    CTGuiFixtureAssert(context.Gui.NativePromptWidth = CTParchmentWidth(context.Owner, 540, 560)
+        && context.Gui.NativePromptWidth <= CTParchmentWidth(context.Owner, 680, 680),
+        "Trainer Settings retained its former stretched width.")
+    buttons := []
+    for _, face in ButtonFaces
+        if face.Gui = context.Gui && !face.HasOwnProp("IsLabel") && face.Control.Text = "Set Key" && face.Control.Visible
+            buttons.Push(face.Control)
+    CTGuiFixtureAssert(buttons.Length = 2 && CTGuiFixtureButton(context.Gui, "Open Logs").Visible,
+        "Trainer Settings lost a Set Key or Open Logs button.")
+    first := 0
+    for key in ["toggle", "restart"]
+    {
+        edit := context.Edits[key]
+        edit.GetPos(&x, &y, &w, &h)
+        matched := false
+        for button in buttons
+        {
+            button.GetPos(&bx, &by, &bw, &bh)
+            if Abs(by - y) <= 1 && bx > x + w
+            {
+                CTGuiFixtureAssert(Abs(h - bh) <= 1, "Set Key and its field differ in height.")
+                if IsObject(first)
+                    CTGuiFixtureAssert(Abs(bw - first.ButtonW) <= 1 && Abs(bh - first.ButtonH) <= 1
+                        && Abs(w - first.EditW) <= 1 && Abs(x - first.EditX) <= 1,
+                        "Trainer Settings hotkey rows do not align.")
+                else
+                    first := {ButtonW: bw, ButtonH: bh, EditW: w, EditX: x}
+                matched := true
+                break
+            }
+        }
+        CTGuiFixtureAssert(matched, "Trainer Settings Set Key did not align with its field.")
+    }
+}
+
 CTGuiFixtureSettings(controller)
 {
     global AppDataDirectory, ButtonFaces
@@ -606,12 +720,7 @@ CTGuiFixtureSettings(controller)
     for _, edit in context.Edits
         CTGuiFixtureAssert(DllCall("GetWindowLongW", "Ptr", edit.Hwnd, "Int", -16, "UInt") & 0x800,
             "Trainer hotkey field bypassed the Set prompt.")
-    setButtons := 0
-    for _, face in ButtonFaces
-        if face.Gui = context.Gui && !face.HasOwnProp("IsLabel") && face.Control.Text = "Set..." && face.Control.Visible
-            setButtons += 1
-    CTGuiFixtureAssert(setButtons = 2 && CTGuiFixtureButton(context.Gui, "Open Logs").Visible,
-        "Trainer Settings lost a Set or Open Logs button.")
+    CTGuiFixtureSettingsGeometry(context)
     clear := CTGuiFixtureButton(context.Gui, "Clear Logs")
     CTGuiFixturePromptAction(context.Gui, clear, "Clear Trainer Logs", "Delete the Character Trainer's own activity and error logs?", 7,
         () => DllCall("IsWindowEnabled", "Ptr", context.Gui.Hwnd), "Decline Clear Logs confirmation")
@@ -710,7 +819,9 @@ CTGuiFixtureBookRules(panel, expectVisible := true)
     center := x + w / 2
     scale := CTBookScale(panel)
     lane := CTDecorativeRuleLayout(355, Ceil(textW / scale))
-    for laneControls in [panel.ListRules.Left, panel.ListRules.Right]
+    for side, laneControls in [panel.ListRules.Left, panel.ListRules.Right]
+    {
+        previous := 0
         for control in laneControls
         {
             CTGuiFixtureAssert(control.Visible = (expectVisible && lane >= 26),
@@ -719,11 +830,16 @@ CTGuiFixtureBookRules(panel, expectVisible := true)
             {
                 control.GetPos(&rx, &ry, &rw, &rh)
                 CTGuiFixtureAssert(rx >= x - 2 && rx + rw <= x + w + 2
-                    && ry >= y && ry + rh <= y + h
+                    && ry >= y && ry + rh <= y + h && rh >= Max(1, Round(3 * scale))
                     && (rx + rw <= center - textW / 2 + 2 || rx >= center + textW / 2 - 2),
                     "Trainer decorative rule overlapped the measured heading.")
+                if IsObject(previous)
+                    CTGuiFixtureAssert(Abs(side = 1 ? rx - previous.End : rx + rw - previous.Start) <= 1,
+                        "Trainer decorative rule has a gap between segments.")
+                previous := {Start: rx, End: rx + rw}
             }
         }
+    }
 }
 
 CTGuiFixtureNativeNavigation()
@@ -780,6 +896,7 @@ CTGuiFixtureNativeNavigation()
         CTGuiFixtureActivate(panel.Settings, () => IsObject(controller.Modal) && !controller.Modal.Closed && !controller.Busy)
         responsive := controller.Modal
         responsiveHandles := CTGuiFixturePrompt(responsive.Gui, book, true)
+        CTGuiFixtureSettingsGeometry(responsive)
         CTGuiFixtureActivate(CTGuiFixtureButton(responsive.Gui, "Cancel"), () => responsive.Closed)
         CTGuiFixtureAssertGone(responsiveHandles)
         HideCharacterBookPresentation(book)
@@ -796,9 +913,10 @@ CTGuiFixtureNativeNavigation()
         CTGuiFixtureActivate(panel.Create, () => IsObject(controller.Modal) && !controller.Modal.Closed && !controller.Busy)
         responsive := controller.Modal
         responsiveHandles := CTGuiFixturePrompt(responsive.Gui, book, true)
+        CTGuiFixtureEditorGeometry(responsive)
         CTGuiFixtureActivate(CTGuiFixtureButton(responsive.Gui, "Action List"), () => IsObject(responsive.ListEditor))
         responsiveList := responsive.ListEditor
-        responsiveListHandles := CTGuiFixturePrompt(responsiveList.Gui, responsive.Gui, true)
+        responsiveListHandles := CTGuiFixturePrompt(responsiveList.Gui, responsive.Gui, false)
         CTGuiFixtureActionListCaptions(responsiveList)
         CTGuiFixtureActivate(CTGuiFixtureButton(responsiveList.Gui, "Cancel"), () => !IsObject(responsive.ListEditor))
         CTGuiFixtureAssertGone(responsiveListHandles)
@@ -807,6 +925,7 @@ CTGuiFixtureNativeNavigation()
         CTGuiFixtureActivate(panel.Settings, () => IsObject(controller.Modal) && !controller.Modal.Closed && !controller.Busy)
         responsive := controller.Modal
         responsiveHandles := CTGuiFixturePrompt(responsive.Gui, book, true)
+        CTGuiFixtureSettingsGeometry(responsive)
         CTGuiFixtureActivate(CTGuiFixtureButton(responsive.Gui, "Cancel"), () => responsive.Closed)
         CTGuiFixtureAssertGone(responsiveHandles)
         panel.EmptyFrame.GetPos(&x, &y, &w, &h)

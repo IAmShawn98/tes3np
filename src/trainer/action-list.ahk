@@ -1,5 +1,4 @@
-﻿; Local adapter to the launcher's existing ordered-list controls. The outer
-; dialog uses parchment; all nested edits use the unchanged gold property UI.
+﻿; Local adapter to the launcher's existing dark gold ordered-list and property UI.
 
 CTNativeListSpec(snapshot)
 {
@@ -12,7 +11,7 @@ CTNativeListSpec(snapshot)
         ShortcutDescription: snapshot.Toggle " toggles repeating actions.",
         ShortcutDescription2: snapshot.Restart " restarts the entire trainer.",
         NumericProperties: true, RouteTiming: true, RouteSubset: true, ChoiceDefaults: true,
-        TrainerParchment: true, Composition: composition,
+        Composition: composition,
         BoundField: {Id: "interval", Label: "Repeat until stopped intervals", Suffix: "seconds",
             Description: "Controls how often the repeating list runs."},
         Content: {Actions: [["add", "Add Selected Action"], ["duplicate", "Duplicate Action"]],
@@ -46,25 +45,27 @@ CTOpenTrainerActionList(context, *)
             throw Error("Finish or cancel the page-key assignment first.")
         CTDialogReadFields(context)
         spec := CTNativeListSpec(context.Draft.Snapshot), view := CTNativeListView(context.Draft, context.Labels)
-        width := CTParchmentWidth(context.Gui, spec.Content.NarrowWidth, spec.Content.WideWidth)
-        popup := CTParchmentPrompt(context.Gui, spec.Title, width, 800)
-        inset := popup.TrainerPaper.Inset
-        editor := NativeListV2Content(popup, context, spec, view, width - 2 * inset,
+        width := spec.Content.WideWidth
+        popup := CreateGoldNativePrompt(context.Gui, "tes3np - " spec.Title, width, 620)
+        if GetOwnedMenuFitScale(popup.NativePromptBackdrop, width, 620) < GetOwnedMenuScale() - 0.001
+        {
+            CloseGoldNativePrompt(popup)
+            width := spec.Content.NarrowWidth
+            popup := CreateGoldNativePrompt(context.Gui, "tes3np - " spec.Title, width, 620)
+        }
+        editor := NativeListV2Content(popup, context, spec, view, width - 56,
             CTApplyTrainerActionList.Bind(context), CTCloseTrainerActionList.Bind(context))
-        ; Shared list layout uses a 28px origin. Move the fully measured
-        ; contents into the wider safe paper margins, keeping ownership and
-        ; relative control geometry exactly as constructed.
-        CTInsetTrainerActionList(popup, inset - 28)
         context.ListEditor := editor
         if !AttachNativeListV2Drag(editor) || !NativeListV2AttachControls(editor)
             throw Error("Could not initialize native Action List controls.")
-        CTParchmentResize(popup, editor.Height)
+        popup.NativePromptHeight := editor.Height
+        popup.NativePromptBackground.Move(, , , editor.Height - 4)
         popup.OnEvent("Escape", CTCloseTrainerActionList.Bind(context, editor))
         popup.OnEvent("Close", CTCloseTrainerActionList.Bind(context, editor))
         editor.ParentWasEnabled := !!DllCall("IsWindowEnabled", "Ptr", context.Gui.Hwnd)
         DllCall("EnableWindow", "Ptr", context.Gui.Hwnd, "Int", 0)
         scale := Min(GetOwnedMenuScale(), GetOwnedMenuFitScale(popup.NativePromptBackdrop, width, editor.Height))
-        CTParchmentPrepare(popup, scale)
+        ScaleOwnedMenuContent(popup, scale)
         NativeListV2SetItemHeights(editor)
         NativeListV2RefreshAll(editor)
         ShowGoldNativePrompt(popup, scale)
@@ -76,21 +77,6 @@ CTOpenTrainerActionList(context, *)
         else if IsObject(popup)
             try CloseGoldNativePrompt(popup)
         CTDialogError(context, err.Message)
-    }
-}
-
-CTInsetTrainerActionList(popup, offset)
-{
-    global ButtonFaces
-    for control in popup
-    {
-        if control = popup.TrainerParchment || control = popup.NativePromptBackground
-            continue
-        control.GetPos(&x, &y, &w, &h)
-        if ButtonFaces.Has(control.Hwnd)
-            MoveStyledButton(control, x + offset, y, w, h)
-        else
-            control.Move(x + offset, y)
     }
 }
 

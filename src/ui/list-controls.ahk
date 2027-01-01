@@ -118,18 +118,34 @@ AddNativeMacroPanelEdit(panel, y, minHeight, readOnly := false, contentWidth := 
 
 ; Optional fixed suffix: native static text shares the input's parchment
 ; palette, but is not editable, serialized, or included in panel requests.
-AddNativeMacroFieldSuffix(panel, edit, caption)
+NativeMacroFieldSuffixMetrics(panel, captions)
+{
+    ; Measure with the same font and native static control used by the
+    ; shared attached suffix. No hard-coded text width for translations or DPI.
+    SetAccessibleTextFont(panel, "s10 Norm c382314", LauncherThemeFont())
+    probe := AddGoldPromptText(panel, "x0 y0 w1 h1 Hidden BackgroundE2CEA2 +0x200 +Border", "", true)
+    width := 0, height := 0
+    for caption in captions
+    {
+        extent := MeasureAccessibleSingleLineText(probe, caption)
+        width := Max(width, extent.Width + 16)
+        height := Max(height, extent.Height + 10)
+    }
+    return {Width: width, Height: height}
+}
+
+AddNativeMacroFieldSuffix(panel, edit, caption, metrics := 0)
 {
     edit.GetPos(&x, &y, &width, &height)
     SetAccessibleTextFont(panel, "s10 Norm c382314", LauncherThemeFont())
     suffix := AddGoldPromptText(panel, "x" x " y" y " w" width " h" height " BackgroundE2CEA2 +0x200 +Border", caption, true)
     extent := MeasureAccessibleSingleLineText(suffix, caption)
-    suffixWidth := extent.Width + 16
+    suffixWidth := IsObject(metrics) ? metrics.Width : extent.Width + 16
     minEditWidth := Max(MeasureAccessibleSingleLineText(edit, "0000").Width,
         MeasureAccessibleSingleLineText(edit, "1440").Width) + 20
     if width >= suffixWidth + minEditWidth
     {
-        height := Max(height, extent.Height + 10)
+        height := Max(height, IsObject(metrics) ? metrics.Height : extent.Height + 10)
         edit.Move(x, y, width - suffixWidth, height)
         suffix.Move(x + width - suffixWidth, y, suffixWidth, height)
     }
@@ -137,7 +153,7 @@ AddNativeMacroFieldSuffix(panel, edit, caption)
     {
         ; Very large accessibility fonts may need a second, attached row.
         ; Keep the edit's full width rather than clipping either caption.
-        suffixHeight := Max(extent.Height + 10, MeasureAccessibleWrappedText(suffix, caption, Max(1, width - 12)) + 10)
+        suffixHeight := Max(IsObject(metrics) ? metrics.Height : extent.Height + 10, MeasureAccessibleWrappedText(suffix, caption, Max(1, width - 12)) + 10)
         ; SS_CENTERIMAGE would force a single line; allow wrapping here.
         style := DllCall("GetWindowLongW", "Ptr", suffix.Hwnd, "Int", -16, "Int")
         DllCall("SetWindowLongW", "Ptr", suffix.Hwnd, "Int", -16, "Int", style & ~0x200)

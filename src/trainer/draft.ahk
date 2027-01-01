@@ -15,7 +15,7 @@ CTDraftOpen(snapshot, id := 0)
     }
     if snapshot.Profiles.Length >= 20
         throw Error("Trainer limit reached.")
-    return {Snapshot: snapshot, Id: CTStorageNextId(snapshot), Creating: true, Name: "",
+    return {Snapshot: snapshot, Id: CTStorageNextId(snapshot), Creating: true, Name: "My Awesome Macro",
         Key: "LCtrl", Plan: ParseMacroQuickKeyPlan("1|-,-,-"), Page: 1, Direction: 0,
         Prep: [], LoopEvents: [], Timings: CTTimingDefaults()}
 }

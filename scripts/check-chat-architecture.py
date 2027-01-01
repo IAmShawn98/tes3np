@@ -3941,8 +3941,14 @@ expect(
     and 'Visible Trainer parchment bitmap geometry mismatch' in trainer_gui_smoke
     and 'CopyNativeBookPictureSlice(bounds, dc, 1, 1)' in trainer_gui_smoke
     and 'actual != 0xFFFFFFFF && expected != 0xFFFFFFFF && actual = expected' in trainer_gui_smoke
-    and 'CTParchmentPrepare(popup, scale)' in trainer_list_ui
+    and 'CTParchmentPrepare(gui, scale)' in trainer_dialog_ui
+    and 'CreateGoldNativePrompt(context.Gui,' in trainer_list_ui
+    and 'ScaleOwnedMenuContent(popup, scale)' in trainer_list_ui
+    and 'CTParchmentPrompt(' not in trainer_list_ui
     and 'CTDecorativeRuleMove(panel.ListRules' in trainer_book_ui
+    and trainer_dialog_ui.count('Background67441E') == 2
+    and 'thick := 3' in trainer_dialog_ui
+    and 'Trainer decorative rule has a gap between segments.' in trainer_gui_smoke
     and 'Trainer parchment outside contour is not keyed' in trainer_gui_smoke
     and 'Trainer content overlaps the paper roll' in trainer_gui_smoke
     and 'Trainer decorative rule overlapped the measured heading' in trainer_gui_smoke
@@ -3953,9 +3959,15 @@ expect(
     and 'PaintNativeGoldCaption(hwnd, dc, reference)' in native_renderer
     and 'PaintSettingsParchmentBackground(owner, hwnd, memoryDC)' in native_renderer
     and 'CTGuiFixtureActionListCaptions(responsiveList)' in trainer_gui_smoke
-    and 'Trainer Action List caption background differs from paper' in trainer_gui_smoke
-    and 'Cleared Trainer Action List caption left pixels' in trainer_gui_smoke
-    and 'Trainer Action List caption text did not paint' in trainer_gui_smoke,
+    and 'CTGuiFixturePrompt(responsiveList.Gui, responsive.Gui, false)' in trainer_gui_smoke
+    and 'CTGuiFixtureOpenName(context)' in trainer_gui_smoke
+    and 'CTGuiFixtureEditorGeometry(context)' in trainer_gui_smoke
+    and 'CTGuiFixtureSettingsGeometry(context)' in trainer_gui_smoke
+    and 'CTDialogNameKeyProc(' in trainer_dialog_ui
+    and 'CTDialogDetachName(context)' in trainer_dialog_ui
+    and 'Trainer caption background differs from its expected native surface' in trainer_gui_smoke
+    and 'Cleared Trainer caption left pixels' in trainer_gui_smoke
+    and 'Trainer caption text did not paint' in trainer_gui_smoke,
 )
 trainer_ci = (ROOT / "scripts/check-ahk-compile.ps1").read_text(encoding="utf-8-sig")
 expect(

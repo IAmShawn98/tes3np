@@ -5,8 +5,8 @@ CheckNativeTrainerDraft()
 {
     snapshot := CTStorageEmpty()
     draft := CTDraftOpen(snapshot)
-    if !draft.Creating || draft.Name != "" || draft.Prep.Length || draft.LoopEvents.Length
-        throw Error("New Trainer draft was seeded.")
+    if !draft.Creating || draft.Name != "My Awesome Macro" || draft.Prep.Length || draft.LoopEvents.Length
+        throw Error("New Trainer draft lost its default name or gained seeded actions.")
     baseline := FormatMacroQuickKeyPlan(draft.Plan)
     CTDraftGridAction(draft, "left")
     if FormatMacroQuickKeyPlan(draft.Plan) != baseline || draft.Page != 0
@@ -55,7 +55,7 @@ CheckNativeTrainerDraft()
     view := CTNativeListView(draft)
     spec := CTNativeListSpec(snapshot)
     if !IsObject(view) || view.Lists.Length != 2 || spec.Names[1] != "Run Once At Start"
-        || spec.ShortcutDescription != "F8 toggles repeating actions."
+        || spec.HasOwnProp("TrainerParchment") || spec.ShortcutDescription != "F8 toggles repeating actions."
         throw Error("Native Action List did not reuse the approved model.")
     CheckNativeTrainerListOwner()
     CheckNativeTrainerSharedControls()
