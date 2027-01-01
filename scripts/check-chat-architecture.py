@@ -3946,7 +3946,16 @@ expect(
     and 'Trainer parchment outside contour is not keyed' in trainer_gui_smoke
     and 'Trainer content overlaps the paper roll' in trainer_gui_smoke
     and 'Trainer decorative rule overlapped the measured heading' in trainer_gui_smoke
-    and 'responsiveListHandles := CTGuiFixturePrompt' in trainer_gui_smoke,
+    and 'responsiveListHandles := CTGuiFixturePrompt' in trainer_gui_smoke
+    and 'PrepareTrainerParchmentCaption(focus, popup)' in macro_menu_ui
+    and 'PrepareTrainerParchmentCaption(editor.Feedback, popup)' in macro_menu_ui
+    and 'PrepareNativeGoldCaption(label, owner.Hwnd)' in native_renderer
+    and 'PaintNativeGoldCaption(hwnd, dc, reference)' in native_renderer
+    and 'PaintSettingsParchmentBackground(owner, hwnd, memoryDC)' in native_renderer
+    and 'CTGuiFixtureActionListCaptions(responsiveList)' in trainer_gui_smoke
+    and 'Trainer Action List caption background differs from paper' in trainer_gui_smoke
+    and 'Cleared Trainer Action List caption left pixels' in trainer_gui_smoke
+    and 'Trainer Action List caption text did not paint' in trainer_gui_smoke,
 )
 trainer_ci = (ROOT / "scripts/check-ahk-compile.ps1").read_text(encoding="utf-8-sig")
 expect(

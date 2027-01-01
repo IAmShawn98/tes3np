@@ -1472,17 +1472,41 @@ ReleaseSettingsParchmentFrame(hwnd)
     DllCall("gdi32\DeleteDC", "Ptr", frame.DC)
 }
 
-; Keep dynamic native captions on the same dark interior as their gold
-; prompt. Their actual native font, text, alignment and accessibility remain.
-PrepareNativeGoldCaption(label)
+; Keep dynamic native captions on the same surface as their prompt.
+; The ordinary gold path retains its dark interior. Trainer paper captions
+; pass their explicit parchment owner, not an inferred background color.
+; Native font, text, alignment and accessibility remain.
+PrepareNativeGoldCaption(label, parchmentOwner := 0)
 {
     global NativeGoldCaptionCallback
     if !IsSet(NativeGoldCaptionCallback)
         NativeGoldCaptionCallback := CallbackCreate(NativeGoldCaptionWindowProc, "Fast", 6)
     if !DllCall("comctl32\SetWindowSubclass", "Ptr", label.Hwnd,
-        "Ptr", NativeGoldCaptionCallback, "UPtr", 1, "UPtr", 0, "Int")
+        "Ptr", NativeGoldCaptionCallback, "UPtr", 1, "UPtr", parchmentOwner, "Int")
         throw OSError()
     return label
+}
+
+PrepareTrainerParchmentCaption(label, owner)
+{
+    ; BackgroundTrans may be interpreted by the GUI runtime without setting
+    ; WS_EX_TRANSPARENT. Explicit native sibling-paint ordering is required
+    ; here, independent of runtime/compiled option parsing.
+    if !owner.HasOwnProp("TrainerPaper") || label.Gui.Hwnd != owner.Hwnd
+        throw Error("Trainer parchment caption lost its native owner.")
+    hwnd := label.Hwnd
+    style := DllCall("user32\GetWindowLongW", "Ptr", hwnd, "Int", -20, "UInt")
+    if !(style & 0x20)
+    {
+        DllCall("user32\SetWindowLongW", "Ptr", hwnd, "Int", -20,
+            "UInt", style | 0x20, "Int")
+        if !DllCall("user32\SetWindowPos", "Ptr", hwnd, "Ptr", 0,
+            "Int", 0, "Int", 0, "Int", 0, "Int", 0, "UInt", 0x237, "Int")
+            throw OSError()
+    }
+    if !(DllCall("user32\GetWindowLongW", "Ptr", hwnd, "Int", -20, "UInt") & 0x20)
+        throw Error("Could not prepare native Trainer parchment caption transparency.")
+    return PrepareNativeGoldCaption(label, owner.Hwnd)
 }
 
 NativeGoldCaptionWindowProc(hwnd, message, wParam, lParam, subclassId, reference)
@@ -1499,7 +1523,7 @@ NativeGoldCaptionWindowProc(hwnd, message, wParam, lParam, subclassId, reference
         try
         {
             if dc
-                PaintNativeGoldCaption(hwnd, dc)
+                PaintNativeGoldCaption(hwnd, dc, reference)
         }
         finally DllCall("EndPaint", "Ptr", hwnd, "Ptr", paint)
         return 0
@@ -1507,14 +1531,14 @@ NativeGoldCaptionWindowProc(hwnd, message, wParam, lParam, subclassId, reference
     if message = 0x0318
     {
         if wParam
-            PaintNativeGoldCaption(hwnd, wParam)
+            PaintNativeGoldCaption(hwnd, wParam, reference)
         return 0
     }
     return DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", message,
         "Ptr", wParam, "Ptr", lParam, "Ptr")
 }
 
-PaintNativeGoldCaption(hwnd, targetDC)
+PaintNativeGoldCaption(hwnd, targetDC, parchmentOwner := 0)
 {
     rect := Buffer(16, 0)
     if !targetDC || !DllCall("GetClientRect", "Ptr", hwnd, "Ptr", rect)
@@ -1534,14 +1558,28 @@ PaintNativeGoldCaption(hwnd, targetDC)
         previous := DllCall("gdi32\SelectObject", "Ptr", memoryDC, "Ptr", bitmap, "Ptr")
         if !previous || previous = -1
             return
-        brush := DllCall("gdi32\CreateSolidBrush", "UInt", 0x081017, "Ptr")
-        if !brush || !DllCall("FillRect", "Ptr", memoryDC, "Ptr", rect, "Ptr", brush)
-            return
+        if parchmentOwner
+        {
+            owner := 0
+            try owner := GuiFromHwnd(parchmentOwner)
+            ; Never substitute the dark-prompt fill for a Trainer caption.
+            ; On each paint, restore the exact paper slice before drawing
+            ; the current text (even when that text is now empty).
+            if !IsObject(owner) || !owner.HasOwnProp("TrainerPaper")
+                || !PaintSettingsParchmentBackground(owner, hwnd, memoryDC)
+                return
+        }
+        else
+        {
+            brush := DllCall("gdi32\CreateSolidBrush", "UInt", 0x081017, "Ptr")
+            if !brush || !DllCall("FillRect", "Ptr", memoryDC, "Ptr", rect, "Ptr", brush)
+                return
+        }
         font := DllCall("SendMessageW", "Ptr", hwnd, "UInt", 0x31, "Ptr", 0, "Ptr", 0, "Ptr")
         if font
             oldFont := DllCall("gdi32\SelectObject", "Ptr", memoryDC, "Ptr", font, "Ptr")
         ; Let the existing native control supply its configured text color.
-        DllCall("gdi32\SetTextColor", "Ptr", memoryDC, "UInt", 0xC9E1ED)
+        DllCall("gdi32\SetTextColor", "Ptr", memoryDC, "UInt", parchmentOwner ? 0x193451 : 0xC9E1ED)
         DllCall("SendMessageW", "Ptr", DllCall("GetParent", "Ptr", hwnd, "Ptr"),
             "UInt", 0x0138, "Ptr", memoryDC, "Ptr", hwnd, "Ptr")
         DllCall("gdi32\SetBkMode", "Ptr", memoryDC, "Int", 1)

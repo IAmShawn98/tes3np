@@ -1110,7 +1110,9 @@ NativeListV2BuildLists(editor, y, width)
     {
         focus := AddGoldPromptText(popup, "x28 y" y " w" plan.Width
             (framed && !parchment ? " Background171008 +Wrap" : " BackgroundTrans +Wrap"), focusCaption, true)
-        if framed && !parchment
+        if parchment
+            PrepareTrainerParchmentCaption(focus, popup)
+        else if framed
             PrepareNativeGoldCaption(focus)
         focusH := Max(focusH, MeasureAccessibleWrappedText(focus, focusCaption, plan.Width) + 6)
         editor.ListFocus.Push(focus)
@@ -1582,7 +1584,9 @@ NativeListV2Content(popup, parent, spec, view, width, applyAction := 0, closeAct
                     lowerWidth := width
                 editor.Feedback := AddGoldPromptText(popup, "x28 y" y " w" lowerWidth
                     (parchment ? " BackgroundTrans +Wrap" : " Background171008 +Wrap"), "", parchment || !modern)
-                if !parchment
+                if parchment
+                    PrepareTrainerParchmentCaption(editor.Feedback, popup)
+                else
                     PrepareNativeGoldCaption(editor.Feedback)
                 height := MeasureAccessibleSingleLineText(editor.Feedback, "Ag").Height * (editor.FramedControls ? 1 : 2)
                 feedbackKeys := spec.HasOwnProp("Composition") ? ["ListHint", "ListDataLimit", "BoundInvalid", "Applying", "SendFailed", "Waiting", "Pending"] : ["ListHint"]

@@ -266,6 +266,129 @@ CTGuiFixtureParchmentPicture(panel, frame, width, height)
     }
 }
 
+CTGuiFixturePaperCaption(panel, label, kind)
+{
+    global NativeGoldCaptionCallback, SettingsParchmentFrames
+    hwnd := label.Hwnd, reference := 0
+    style := DllCall("user32\GetWindowLongW", "Ptr", hwnd, "Int", -20, "UInt")
+    detail := kind " style=" Format("0x{:08X}", style)
+    CTGuiFixtureAssert((style & 0x20) && DllCall("IsWindowVisible", "Ptr", hwnd),
+        "Trainer Action List inherited an opaque focus or feedback caption: " detail)
+    CTGuiFixtureAssert(IsSet(NativeGoldCaptionCallback)
+        && DllCall("comctl32\GetWindowSubclass", "Ptr", hwnd,
+            "Ptr", NativeGoldCaptionCallback, "UPtr", 1, "UPtr*", &reference, "Int")
+        && reference = panel.Hwnd,
+        "Trainer Action List caption is not bound to its parchment: " detail)
+    rect := Buffer(16, 0), origin := Buffer(8, 0)
+    CTGuiFixtureAssert(DllCall("GetClientRect", "Ptr", hwnd, "Ptr", rect),
+        "Could not read native Trainer caption rectangle: " detail)
+    DllCall("MapWindowPoints", "Ptr", hwnd, "Ptr", panel.Hwnd, "Ptr", origin, "UInt", 1)
+    x := NumGet(origin, 0, "Int"), y := NumGet(origin, 4, "Int")
+    w := NumGet(rect, 8, "Int"), h := NumGet(rect, 12, "Int")
+    CTGuiFixtureAssert(w >= 3 && h >= 3 && x >= 0 && y >= 0 && SettingsParchmentFrames.Has(panel.Hwnd),
+        "Missing Trainer caption paper geometry: " detail)
+    frame := SettingsParchmentFrames[panel.Hwnd]
+    screen := DllCall("GetDC", "Ptr", panel.Hwnd, "Ptr"), dc := 0
+    bitmap := 0, previous := 0, brush := 0
+    CTGuiFixtureAssert(screen, "Could not inspect native Trainer parchment caption: " detail)
+    try
+    {
+        dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", screen, "Ptr")
+        bitmap := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", screen, "Int", w, "Int", h, "Ptr")
+        CTGuiFixtureAssert(dc && bitmap, "Could not allocate caption pixel probe: " detail)
+        previous := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", bitmap, "Ptr")
+        brush := DllCall("gdi32\CreateSolidBrush", "UInt", 0xFF00FF, "Ptr")
+        CTGuiFixtureAssert(previous && previous != -1 && brush
+            && DllCall("FillRect", "Ptr", dc, "Ptr", rect, "Ptr", brush),
+            "Could not initialize caption pixel probe: " detail)
+        ; Use the installed native callback (not a direct call to the painter).
+        ; Its print path shares the same buffer/renderer as normal WM_PAINT.
+        DllCall("user32\SendMessageW", "Ptr", hwnd, "UInt", 0x0318,
+            "Ptr", dc, "Ptr", 4, "Ptr")
+        for point in [[0,0], [w-1,0], [0,h-1], [w-1,h-1]]
+        {
+            actual := DllCall("gdi32\GetPixel", "Ptr", dc, "Int", point[1], "Int", point[2], "UInt")
+            expected := DllCall("gdi32\GetPixel", "Ptr", frame.DC,
+                "Int", x + point[1], "Int", y + point[2], "UInt")
+            CTGuiFixtureAssert(actual != 0xFFFFFFFF && expected != 0xFFFFFFFF && actual = expected,
+                "Trainer Action List caption background differs from paper: " detail
+                    " corner=" point[1] "," point[2] " actual=" Format("0x{:08X}", actual)
+                    " expected=" Format("0x{:08X}", expected))
+        }
+        ; Sample through the body too. Empty captions must restore the paper
+        ; (including the previously occupied text area). Nonempty captions
+        ; must actually draw glyphs rather than merely hiding every label.
+        hasText := label.Text != "", foundGlyph := false
+        Loop Ceil(h / 2)
+        {
+            yy := (A_Index - 1) * 2
+            Loop Ceil(w / 2)
+            {
+                xx := (A_Index - 1) * 2
+                actual := DllCall("gdi32\GetPixel", "Ptr", dc, "Int", xx, "Int", yy, "UInt")
+                expected := DllCall("gdi32\GetPixel", "Ptr", frame.DC, "Int", x + xx, "Int", y + yy, "UInt")
+                CTGuiFixtureAssert(actual != 0xFFFFFFFF && expected != 0xFFFFFFFF,
+                    "Could not read Trainer caption sample: " detail)
+                if actual != expected
+                {
+                    CTGuiFixtureAssert(hasText, "Cleared Trainer Action List caption left pixels: " detail
+                        " sample=" xx "," yy " actual=" Format("0x{:08X}", actual)
+                        " expected=" Format("0x{:08X}", expected))
+                    foundGlyph := true
+                    break
+                }
+            }
+            if foundGlyph
+                break
+        }
+        CTGuiFixtureAssert(!hasText || foundGlyph, "Trainer Action List caption text did not paint: " detail)
+    }
+    finally
+    {
+        if brush
+            DllCall("gdi32\DeleteObject", "Ptr", brush)
+        if previous && previous != -1
+            DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", previous)
+        if dc
+            DllCall("gdi32\DeleteDC", "Ptr", dc)
+        if bitmap
+            DllCall("gdi32\DeleteObject", "Ptr", bitmap)
+        DllCall("ReleaseDC", "Ptr", panel.Hwnd, "Ptr", screen)
+    }
+}
+
+CTGuiFixtureActionListCaptions(editor)
+{
+    panel := editor.Gui, focused := editor.Spec.Content.FocusCaption
+    original := editor.Index, oldFeedback := editor.Feedback.Text
+    CTGuiFixtureAssert(editor.ListFocus.Length = 2, "Trainer Action List lost its two focus labels.")
+    try
+    {
+        for index in [1,2]
+        {
+            CTGuiFixtureAssert(NativeListV2SelectList(editor, index),
+                "Trainer Action List fixture could not switch focus.")
+            for number, label in editor.ListFocus
+            {
+                CTGuiFixtureAssert(label.Text = (number = index ? focused : ""),
+                    "Trainer Action List focus caption did not follow the selected list.")
+                CTGuiFixturePaperCaption(panel, label, "focus " number " selected " index)
+            }
+        }
+        SetNativeGoldCaption(editor.Feedback, "Fixture feedback")
+        CTGuiFixtureAssert(editor.Feedback.Text = "Fixture feedback", "Trainer feedback caption did not update.")
+        CTGuiFixturePaperCaption(panel, editor.Feedback, "feedback populated")
+        SetNativeGoldCaption(editor.Feedback, "")
+        CTGuiFixtureAssert(editor.Feedback.Text = "", "Trainer feedback caption did not clear.")
+        CTGuiFixturePaperCaption(panel, editor.Feedback, "feedback cleared")
+    }
+    finally
+    {
+        NativeListV2SelectList(editor, original)
+        SetNativeGoldCaption(editor.Feedback, oldFeedback)
+    }
+}
+
 CTGuiFixturePrompt(panel, owner, parchment)
 {
     global ButtonFaces, SettingsParchmentFrames
@@ -676,9 +799,7 @@ CTGuiFixtureNativeNavigation()
         CTGuiFixtureActivate(CTGuiFixtureButton(responsive.Gui, "Action List"), () => IsObject(responsive.ListEditor))
         responsiveList := responsive.ListEditor
         responsiveListHandles := CTGuiFixturePrompt(responsiveList.Gui, responsive.Gui, true)
-        for label in [responsiveList.ListFocus[1], responsiveList.ListFocus[2], responsiveList.Feedback]
-            CTGuiFixtureAssert(DllCall("GetWindowLongW", "Ptr", label.Hwnd, "Int", -20, "UInt") & 0x20,
-                "Trainer Action List inherited an opaque focus or feedback caption.")
+        CTGuiFixtureActionListCaptions(responsiveList)
         CTGuiFixtureActivate(CTGuiFixtureButton(responsiveList.Gui, "Cancel"), () => !IsObject(responsive.ListEditor))
         CTGuiFixtureAssertGone(responsiveListHandles)
         CTGuiFixtureActivate(CTGuiFixtureButton(responsive.Gui, "Cancel"), () => responsive.Closed)
