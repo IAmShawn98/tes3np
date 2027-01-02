@@ -327,8 +327,8 @@ CTDialogClose(context, *)
     context.Closed := true
     if context.HasOwnProp("IconPicker") && IsObject(context.IconPicker)
         CTDialogCloseIconPicker(context.IconPicker)
-    if context.HasOwnProp("SlotMenu")
-        context.SlotMenu := 0
+    if context.HasOwnProp("SlotContext")
+        CTDialogDetachSlotContext(context)
     if context.HasOwnProp("NameEditor")
         CTDialogDetachName(context)
     if context.HasOwnProp("ListEditor") && IsObject(context.ListEditor)
@@ -336,6 +336,8 @@ CTDialogClose(context, *)
     if context.ParentWasEnabled && DllCall("IsWindow", "Ptr", context.Owner.Hwnd)
         DllCall("EnableWindow", "Ptr", context.Owner.Hwnd, "Int", 1)
     CloseGoldNativePrompt(context.Gui)
+    if context.HasOwnProp("SlotContext")
+        CTDialogReleaseSlotContext(context)
     if context.HasOwnProp("Images")
         CTReleaseSlotImages(context.Images)
 }
@@ -446,7 +448,7 @@ CTDialogBuildQuickGrid(context, y, width)
     ButtonFaces[previous.Hwnd].AccessibleWrappedButton := true
     ButtonFaces[next.Hwnd].AccessibleWrappedButton := true
     context.Grid := {Heading: heading, Help: help, Slots: slots, Frame: frame, Hover: hover, Left: left, Right: right, Previous: previous, Next: next}
-    popup.OnEvent("ContextMenu", CTDialogSlotMenu.Bind(context))
+    CTDialogAttachSlotContext(context)
     CTDialogRefreshGrid(context)
     CTPaperOutline(popup, frameX, frameY, width - 2 * frameX, y + h + 12 - frameY)
     return y + h + 26
@@ -491,53 +493,219 @@ CTDialogGridAction(context, action, *)
         CTDialogError(context, err.Message)
 }
 
-; Native context menu is scoped to these ten HWNDs and the current draft page.
-CTDialogSlotMenu(context, gui, control, item, isRightClick, x, y)
+; Only the ten Quick Key HWNDs and their immediate owner are subclassed.
+; Defer menu presentation until the native input procedure has returned.
+CTDialogAttachSlotContext(context)
 {
-    if context.Closed || IsObject(context.IconPicker) || !context.CanEdit.Call() || context.Draft.Direction || !IsObject(control)
+    state := context.SlotContext
+    state.Callback := CallbackCreate(CTDialogSlotContextProc.Bind(context), "Fast", 6)
+    handles := [context.Gui.Hwnd]
+    for control in context.Grid.Slots
+        handles.Push(control.Hwnd)
+    for handle in handles
+    {
+        if !DllCall("comctl32\SetWindowSubclass", "Ptr", handle, "Ptr", state.Callback,
+            "UPtr", 0x43514B, "UPtr", 0, "Int")
+            throw OSError()
+        state.Handles.Push(handle)
+    }
+}
+
+CTDialogDetachSlotContext(context)
+{
+    state := context.SlotContext
+    if IsObject(state.Request)
+    {
+        if IsObject(state.Request.Timer)
+            SetTimer(state.Request.Timer, 0)
+        state.Request.Timer := 0
+        state.Request := 0
+    }
+    ; TrackPopupMenuEx owns the active HMENU until it returns. Do not
+    ; destroy it from a nested close event.
+    if IsObject(context.SlotMenu)
+        DllCall("user32\EndMenu")
+    retained := []
+    for handle in state.Handles
+    {
+        if DllCall("IsWindow", "Ptr", handle)
+            && !DllCall("comctl32\RemoveWindowSubclass", "Ptr", handle, "Ptr", state.Callback,
+                "UPtr", 0x43514B, "Int")
+            retained.Push(handle)
+    }
+    state.Handles := retained
+}
+
+CTDialogReleaseSlotContext(context)
+{
+    state := context.SlotContext
+    ; A live subclass always retains its callback. After owner destruction
+    ; the OS has removed every remaining subclass.
+    for handle in state.Handles
+        if DllCall("IsWindow", "Ptr", handle)
+            return
+    state.Handles := []
+    if state.Callback
+        CallbackFree(state.Callback), state.Callback := 0
+}
+
+CTDialogSignedWord(value, shift := 0)
+{
+    word := (value >> shift) & 0xFFFF
+    return word >= 0x8000 ? word - 0x10000 : word
+}
+
+CTDialogSlotContextProc(context, hwnd, message, wParam, lParam, subclassId, reference)
+{
+    if !context.Closed && (message = 0x0204 || message = 0x0205 || message = 0x007B) ; right-button / WM_CONTEXTMENU
+    {
+        ; Native right-button release is handled on the exact square, and
+        ; keyboard/forwarded WM_CONTEXTMENU can arrive at the slot or owner.
+        target := message = 0x007B ? wParam : hwnd
+        for index, control in context.Grid.Slots
+        {
+            if target != control.Hwnd || (hwnd != target && hwnd != context.Gui.Hwnd)
+                continue
+            if message = 0x0204
+                return 0 ; do not let native button state capture the right press
+            x := CTDialogSignedWord(lParam), y := CTDialogSignedWord(lParam, 16)
+            point := Buffer(8, 0)
+            if message = 0x0205
+            {
+                NumPut("Int", x, "Int", y, point)
+                if !DllCall("ClientToScreen", "Ptr", target, "Ptr", point)
+                    return 0
+                x := NumGet(point, 0, "Int"), y := NumGet(point, 4, "Int")
+            }
+            else if (lParam & 0xFFFFFFFF) = 0xFFFFFFFF
+            {
+                rect := Buffer(16, 0)
+                if !DllCall("GetWindowRect", "Ptr", target, "Ptr", rect)
+                    return 0
+                x := (NumGet(rect, 0, "Int") + NumGet(rect, 8, "Int")) // 2
+                y := (NumGet(rect, 4, "Int") + NumGet(rect, 12, "Int")) // 2
+            }
+            CTDialogQueueSlotMenu(context, index, target, x, y)
+            ; Do not forward a second WM_CONTEXTMENU for the same release.
+            return 0
+        }
+    }
+    return DllCall("comctl32\DefSubclassProc", "Ptr", hwnd, "UInt", message,
+        "Ptr", wParam, "Ptr", lParam, "Ptr")
+}
+
+CTDialogQueueSlotMenu(context, slot, handle, x, y)
+{
+    state := context.SlotContext
+    if context.Closed || IsObject(state.Request) || IsObject(context.SlotMenu)
+        || IsObject(context.IconPicker) || IsObject(context.ListEditor) || context.Draft.Direction
         return
-    slot := 0
-    for index, button in context.Grid.Slots
-        if button.Hwnd = control.Hwnd
-            slot := index
-    if !slot
+    request := {Slot: slot, Page: context.Draft.Page, Handle: handle, X: x, Y: y, Timer: 0}
+    context.MenuSerial += 1
+    context.MenuTrace := {Serial: context.MenuSerial, Stage: "queued", ReturnedId: 0, Command: ""}
+    state.Request := request
+    request.Timer := CTDialogShowSlotMenu.Bind(context, request)
+    SetTimer(request.Timer, -1)
+}
+
+CTDialogShowSlotMenu(context, request, *)
+{
+    if context.Closed || context.SlotContext.Request != request
         return
-    ; AHK dispatches the command after native menu dismissal. Keep the
-    ; Menu and its bound callbacks alive for the full draft lifetime.
-    context.SlotMenu := CTDialogBuildSlotMenu(context, slot)
-    context.SlotMenu.Show()
+    context.SlotContext.Request := 0, request.Timer := 0
+    trace := context.MenuTrace, owner := context.Gui.Hwnd
+    if context.Draft.Page != request.Page || context.Draft.Direction || !context.CanEdit.Call()
+        || IsObject(context.IconPicker) || IsObject(context.ListEditor)
+        || !DllCall("IsWindowEnabled", "Ptr", owner) || !DllCall("IsWindowVisible", "Ptr", request.Handle)
+        || !context.Grid.Slots[request.Slot].Enabled || DllCall("GetForegroundWindow", "Ptr") != owner
+    {
+        trace.Stage := "owner-or-draft-unavailable"
+        return
+    }
+    try
+    {
+        menu := CTDialogBuildSlotMenu(context, request.Slot)
+        context.SlotMenu := menu, trace.Stage := "tracking"
+        try
+        {
+            ; Windows returns the actual selected native command ID; no
+            ; asynchronous AHK Menu object's WM_COMMAND callback is involved.
+            ; TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_NOANIMATION
+            selected := DllCall("user32\TrackPopupMenuEx", "Ptr", menu.Handle, "UInt", 0x4182,
+                "Int", request.X, "Int", request.Y, "Ptr", owner, "Ptr", 0, "UInt")
+            trace.ReturnedId := selected, trace.Stage := "returned"
+        }
+        finally
+        {
+            context.SlotMenu := 0
+            CTDialogDestroySlotMenu(menu)
+            if DllCall("IsWindow", "Ptr", owner)
+                DllCall("PostMessageW", "Ptr", owner, "UInt", 0, "Ptr", 0, "Ptr", 0)
+        }
+        if !selected
+        {
+            trace.Stage := "cancelled"
+            return
+        }
+        if context.Closed || !menu.Commands.Has(selected) || !menu.Commands[selected].Enabled
+            || context.Draft.Page != request.Page || context.Draft.Direction
+        {
+            trace.Stage := "rejected"
+            return
+        }
+        item := menu.Commands[selected]
+        trace.Command := item.Command, trace.Stage := "dispatch"
+        trace.Stage := CTDialogSlotCommand(context, request.Page, request.Slot, item.Command, item.Value)
+            ? "dispatched" : "command-rejected"
+    }
+    catch as err
+    {
+        trace.Stage := "failed"
+        CTDialogError(context, err.Message)
+    }
+}
+
+CTDialogAddSlotMenuItem(menu, id, caption, command, enabled := true, value := "")
+{
+    if !DllCall("user32\AppendMenuW", "Ptr", menu.Handle, "UInt", enabled ? 0 : 3,
+        "UPtr", id, "WStr", caption, "Int")
+        throw OSError()
+    menu.Commands[id] := {Command: command, Enabled: enabled, Value: value, Caption: caption}
+}
+
+CTDialogDestroySlotMenu(menu)
+{
+    if menu.Handle
+        DllCall("user32\DestroyMenu", "Ptr", menu.Handle), menu.Handle := 0
 }
 
 CTDialogBuildSlotMenu(context, slot)
 {
     state := CTDraftGridState(context.Draft), info := state.Slots[slot], page := context.Draft.Page
-    slotMenu := Menu()
-    slotMenu.Add(info.Selected && !info.Link ? "Remove Quick Key action" : "Toggle Quick Key action",
-        CTDialogSlotCommand.Bind(context, page, slot, "toggle"))
-    if info.Link
-        slotMenu.Disable("Toggle Quick Key action")
-    slotMenu.Add("Assign Previous", CTDialogSlotCommand.Bind(context, page, slot, "previous"))
-    slotMenu.Add("Assign Next", CTDialogSlotCommand.Bind(context, page, slot, "next"))
-    if !state.AssignPrevious || info.Link = 1
-        slotMenu.Disable("Assign Previous")
-    if !state.AssignNext || info.Link = -1
-        slotMenu.Disable("Assign Next")
-    if info.Link
+    handle := DllCall("user32\CreatePopupMenu", "Ptr")
+    if !handle
+        throw OSError()
+    menu := {Handle: handle, Commands: Map()}
+    try
     {
-        slotMenu.Add("Remove page key", CTDialogSlotCommand.Bind(context, page, slot, "remove"))
-        if page <= context.Draft.Plan.Start && info.Link < 0
-            slotMenu.Disable("Remove page key")
+        CTDialogAddSlotMenuItem(menu, 101, info.Selected && !info.Link ? "Remove Quick Key action" : "Toggle Quick Key action",
+            "toggle", !info.Link)
+        CTDialogAddSlotMenuItem(menu, 102, "Assign Previous", "previous", state.AssignPrevious && info.Link != 1)
+        CTDialogAddSlotMenuItem(menu, 103, "Assign Next", "next", state.AssignNext && info.Link != -1)
+        if info.Link
+            CTDialogAddSlotMenuItem(menu, 104, "Remove page key", "remove", !(page <= context.Draft.Plan.Start && info.Link < 0))
+        if !DllCall("user32\AppendMenuW", "Ptr", handle, "UInt", 0x800, "UPtr", 0, "Ptr", 0, "Int")
+            throw OSError()
+        CTDialogAddSlotMenuItem(menu, 105, "Choose Icon", "choose")
+        CTDialogAddSlotMenuItem(menu, 106, "Clear icon", "icon", info.Icon != "")
+        CTDialogAddSlotMenuItem(menu, 107, "Clear label", "clear-label", info.Label != "")
+        return menu
     }
-    slotMenu.Add()
-    slotMenu.Add("Choose Icon", CTDialogSlotCommand.Bind(context, page, slot, "choose"))
-    slotMenu.Add("Clear icon", CTDialogSlotCommand.Bind(context, page, slot, "icon", ""))
-    slotMenu.Add("Clear label", CTDialogSlotCommand.Bind(context, page, slot, "clear-label"))
-    if info.Icon = ""
-        slotMenu.Disable("Clear icon")
-    if info.Label = ""
-        slotMenu.Disable("Clear label")
-    ; The slotMenu is native, not a synthetic click or global hotkey.
-    return slotMenu
+    catch
+    {
+        CTDialogDestroySlotMenu(menu)
+        throw
+    }
 }
 
 CTDialogSlotCommand(context, page, slot, command, value := "", *)
@@ -546,7 +714,7 @@ CTDialogSlotCommand(context, page, slot, command, value := "", *)
     {
         CTDialogRequireIdle(context)
         if context.Draft.Page != page || context.Draft.Direction || IsObject(context.IconPicker)
-            return
+            return false
         switch command
         {
             case "toggle": CTDraftGridAction(context.Draft, "slot" slot)
@@ -557,12 +725,17 @@ CTDialogSlotCommand(context, page, slot, command, value := "", *)
             case "clear-label": CTDraftSetSlotDecor(context.Draft, slot, "Label", "")
             case "choose":
                 CTDialogOpenIconPicker(context, page, slot)
-                return
+                return IsObject(context.IconPicker)
+            default: return false
         }
         CTDialogRefreshGrid(context)
+        return true
     }
     catch as err
+    {
         CTDialogError(context, err.Message)
+        return false
+    }
 }
 
 ; Local artwork is optional, fixed-name, bounded, read-only and never fetched.
@@ -913,7 +1086,10 @@ CTOpenTrainerEditor(owner, snapshot, id, canEdit, changed, labels := 0)
     width := CTParchmentWidth(owner, 780, 780)
     popup := CTParchmentPrompt(owner, id ? "Edit Trainer" : "Create Trainer", width, 820)
     context := {Gui: popup, Owner: owner, Draft: draft, CanEdit: canEdit, Changed: changed,
-        Labels: labels, Edits: Map(), ListEditor: 0, IconPicker: 0, SlotMenu: 0, Images: Map(), Closed: false, ParentWasEnabled: false}
+        Labels: labels, Edits: Map(), ListEditor: 0, IconPicker: 0, SlotMenu: 0, Images: Map(),
+        SlotContext: {Callback: 0, Handles: [], Request: 0}, MenuSerial: 0,
+        MenuTrace: {Serial: 0, Stage: "idle", ReturnedId: 0, Command: ""},
+        Closed: false, ParentWasEnabled: false}
     try
     {
         context.Images := CTLoadSlotImages()

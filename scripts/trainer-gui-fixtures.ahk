@@ -558,34 +558,105 @@ CTGuiFixtureEditorGeometry(context)
     }
 }
 
-; Actual native popup selection. A Win32 thread timer can run inside
-; TrackPopupMenu's modal message loop. Never click screen coordinates or
-; send global keys; require the exact live HMENU and same-process thread.
+; Observe the native menu loop's owner, not an arbitrary popup window.
+; GUITHREADINFO reports the current menu owner on the exact fixture thread.
+CTGuiFixtureMenuOwned(state)
+{
+    info := Buffer(8 + 6 * A_PtrSize + 16, 0)
+    NumPut("UInt", info.Size, info)
+    return DllCall("GetGUIThreadInfo", "UInt", state.Thread, "Ptr", info, "Int")
+        && (NumGet(info, 4, "UInt") & 0x14)
+        && NumGet(info, 8 + 3 * A_PtrSize, "Ptr") = state.Owner
+}
+
+CTGuiFixtureMenuFail(state, reason)
+{
+    state.Failure := reason
+    ; End only this exact fixture's tracked popup, never a different menu.
+    if IsObject(state.Context.SlotMenu) && CTGuiFixtureMenuOwned(state)
+        DllCall("EndMenu")
+}
+
+; Actual MSAA native menu item default action. The selected item rectangle
+; comes from the live HMENU; verify the native menu window at that point,
+; its thread/process, the owner and the accessible role/name/state.
+CTGuiFixtureInvokeNativeMenuItem(state, menu, position)
+{
+    rect := Buffer(16, 0), point := Buffer(8, 0)
+    if !DllCall("GetMenuItemRect", "Ptr", 0, "Ptr", menu, "UInt", position, "Ptr", rect, "Int")
+        return false
+    NumPut("Int", (NumGet(rect, 0, "Int") + NumGet(rect, 8, "Int")) // 2,
+        "Int", (NumGet(rect, 4, "Int") + NumGet(rect, 12, "Int")) // 2, point)
+    physicalPoint := NumGet(point, 0, "Int64")
+    window := DllCall("WindowFromPoint", "Int64", physicalPoint, "Ptr"), pid := 0
+    if !window || DllCall("GetWindowThreadProcessId", "Ptr", window, "UInt*", &pid, "UInt") != state.Thread
+        || pid != state.Pid || !DllCall("IsWindowVisible", "Ptr", window)
+        || CTGuiFixtureWindowText(window, true) != "#32768" || !CTGuiFixtureMenuOwned(state)
+        return false
+    state.Popup := true
+    variant := Buffer(A_PtrSize = 8 ? 24 : 16, 0), accPtr := 0, accessible := 0
+    try
+    {
+        if DllCall("oleacc\AccessibleObjectFromPoint", "Int64", physicalPoint, "Ptr*", &accPtr, "Ptr", variant, "Int") != 0
+            || !accPtr || NumGet(variant, 0, "UShort") != 3
+            return false
+        accessible := ComValue(9, accPtr, 1), accPtr := 0
+        child := NumGet(variant, 8, "Int")
+        if accessible.accRole(child) != 0xC || accessible.accName(child) != state.Caption
+            || (accessible.accState(child) & 0x8001)
+            return false
+        state.Accessible := true
+        if !CTGuiFixtureMenuOwned(state)
+            return false
+        state.ExpectedId := DllCall("GetMenuItemID", "Ptr", menu, "Int", position, "UInt")
+        if !state.Context.SlotMenu.Commands.Has(state.ExpectedId)
+            || state.Context.SlotMenu.Commands[state.ExpectedId].Caption != state.Caption
+            || !state.Context.SlotMenu.Commands[state.ExpectedId].Enabled
+            throw Error("Native menu item identity mismatch.")
+        if state.Cancel
+        {
+            ; Exercise native popup cancellation only after proving the exact
+            ; same owner/menu/item. No selected command must be returned.
+            state.ExpectedId := 0, state.Cancelled := true
+            DllCall("EndMenu")
+            WriteMenuSmokeProgress("STEP | Trainer | native menu cancellation | PASS")
+            return true
+        }
+        WriteMenuSmokeProgress("STEP | Trainer | native menu item verified | id=" state.ExpectedId)
+        ; Microsoft Active Accessibility executes the selected native menu
+        ; item; no WM_COMMAND fabrication, app callback, global Send or cursor movement.
+        accessible.accDoDefaultAction(child)
+        state.Invoked := true
+        WriteMenuSmokeProgress("STEP | Trainer | native menu item activation | PASS")
+        return true
+    }
+    finally
+    {
+        accessible := 0
+        if accPtr
+            ObjRelease(accPtr)
+        DllCall("oleaut32\VariantClear", "Ptr", variant, "Int")
+    }
+}
+
 CTGuiFixtureMenuTick(state, hwnd, message, id, elapsed)
 {
-    if state.Failed || !IsObject(state.Context.SlotMenu)
+    if state.Failure != "" || state.Busy || !IsObject(state.Context.SlotMenu)
         return
-    menu := state.Context.SlotMenu.Handle
-    window := 0
-    Loop 128
+    state.Busy := true
+    try
     {
-        window := DllCall("FindWindowExW", "Ptr", 0, "Ptr", window, "WStr", "#32768", "Ptr", 0, "Ptr")
-        if !window
+        state.Tracking := true
+        if !CTGuiFixtureMenuOwned(state)
             return
-        pid := 0
-        thread := DllCall("GetWindowThreadProcessId", "Ptr", window, "UInt*", &pid, "UInt")
-        if thread != state.Thread || pid != state.Pid || !DllCall("IsWindowVisible", "Ptr", window)
-            continue
-        if DllCall("SendMessageW", "Ptr", window, "UInt", 0x01E1, "Ptr", 0, "Ptr", 0, "Ptr") != menu
-            continue
         if A_TickCount - state.Start > 2200
         {
-            state.Failed := true
-            DllCall("EndMenu")
+            CTGuiFixtureMenuFail(state, "native popup selection timed out")
             return
         }
-        if state.Posted
+        if state.Invoked || state.Cancelled
             return
+        menu := state.Context.SlotMenu.Handle
         count := DllCall("GetMenuItemCount", "Ptr", menu, "Int")
         Loop count
         {
@@ -595,30 +666,32 @@ CTGuiFixtureMenuTick(state, hwnd, message, id, elapsed)
                 continue
             if DllCall("GetMenuState", "Ptr", menu, "UInt", position, "UInt", 0x400, "UInt") & 3
             {
-                state.Failed := true
-                DllCall("EndMenu")
+                CTGuiFixtureMenuFail(state, "expected menu item disabled")
                 return
             }
-            rect := Buffer(16, 0), point := Buffer(8, 0)
-            if !DllCall("GetMenuItemRect", "Ptr", 0, "Ptr", menu, "UInt", position, "Ptr", rect)
-                return
-            NumPut("Int", (NumGet(rect, 0, "Int") + NumGet(rect, 8, "Int")) // 2,
-                "Int", (NumGet(rect, 4, "Int") + NumGet(rect, 12, "Int")) // 2, point)
-            if !DllCall("ScreenToClient", "Ptr", window, "Ptr", point)
-                return
-            xy := (NumGet(point, 0, "Int") & 0xFFFF) | ((NumGet(point, 4, "Int") & 0xFFFF) << 16)
-            state.Posted := !!(DllCall("PostMessageW", "Ptr", window, "UInt", 0x0200, "Ptr", 0, "Ptr", xy)
-                && DllCall("PostMessageW", "Ptr", window, "UInt", 0x0201, "Ptr", 1, "Ptr", xy)
-                && DllCall("PostMessageW", "Ptr", window, "UInt", 0x0202, "Ptr", 0, "Ptr", xy))
+            CTGuiFixtureInvokeNativeMenuItem(state, menu, position)
             return
         }
-        state.Failed := true
-        DllCall("EndMenu")
-        return
+        CTGuiFixtureMenuFail(state, "expected menu item absent")
     }
+    catch
+    {
+        CTGuiFixtureMenuFail(state, "native accessibility activation failed")
+    }
+    finally
+        state.Busy := false
 }
 
-CTGuiFixtureSelectSlotMenu(context, slot, caption, predicate)
+CTGuiFixtureMenuEvidence(state)
+{
+    trace := state.Context.MenuTrace
+    return "request=" (trace.Serial > state.BeforeSerial) " tracking=" state.Tracking
+        " popup=" state.Popup " accessible=" state.Accessible " invoked=" state.Invoked
+        " expected=" state.ExpectedId " returned=" trace.ReturnedId " stage=" trace.Stage
+        . (state.Failure != "" ? " reason=" state.Failure : "")
+}
+
+CTGuiFixtureSelectSlotMenu(context, slot, caption, predicate, keyboard := false, cancel := false)
 {
     global AppDataDirectory
     CTGuiFixtureAssert(A_Args.Length && A_Args[1] = "--check-trainer-gui"
@@ -626,21 +699,46 @@ CTGuiFixtureSelectSlotMenu(context, slot, caption, predicate)
         "Native menu automation requires the disposable Trainer GUI fixture.")
     handle := context.Grid.Slots[slot].Hwnd
     CTGuiFixtureAssert(DllCall("IsWindowEnabled", "Ptr", context.Gui.Hwnd)
-        && DllCall("IsWindowVisible", "Ptr", handle), "Quick Key native menu owner not ready.")
-    rect := Buffer(16, 0)
-    DllCall("GetWindowRect", "Ptr", handle, "Ptr", rect)
-    xy := ((NumGet(rect, 0, "Int") + 5) & 0xFFFF) | (((NumGet(rect, 4, "Int") + 5) & 0xFFFF) << 16)
-    state := {Context: context, Caption: caption, Thread: DllCall("GetCurrentThreadId", "UInt"),
-        Pid: DllCall("GetCurrentProcessId", "UInt"), Posted: false, Failed: false, Start: A_TickCount}
+        && DllCall("IsWindowVisible", "Ptr", handle) && !IsObject(context.SlotMenu)
+        && !IsObject(context.SlotContext.Request), "Quick Key native menu owner not ready.")
+    state := {Context: context, Caption: caption, Owner: context.Gui.Hwnd,
+        BeforeSerial: context.MenuTrace.Serial, Thread: DllCall("GetCurrentThreadId", "UInt"),
+        Pid: DllCall("GetCurrentProcessId", "UInt"), Tracking: false, Popup: false, Accessible: false,
+        Invoked: false, Cancel: cancel, Cancelled: false, Busy: false, ExpectedId: 0, Failure: "", Start: A_TickCount}
     callback := CallbackCreate(CTGuiFixtureMenuTick.Bind(state), "Fast", 4), timer := 0
-    WriteMenuSmokeProgress("STEP | Trainer | native slot menu: " caption " | START")
+    step := caption (cancel ? " (cancel)" : "")
+    WriteMenuSmokeProgress("STEP | Trainer | native slot menu: " step " | START")
     try
     {
         timer := DllCall("SetTimer", "Ptr", 0, "UPtr", 0, "UInt", 30, "Ptr", callback, "UPtr")
-        CTGuiFixtureAssert(timer && DllCall("PostMessageW", "Ptr", handle, "UInt", 0x007B, "Ptr", handle, "Ptr", xy),
-            "Could not post native context-menu request.")
-        CTGuiFixtureWait(() => state.Failed || (state.Posted && predicate.Call()), "Native slot menu did not execute: " caption)
-        CTGuiFixtureAssert(!state.Failed && state.Posted && predicate.Call(), "Native slot menu failed: " caption)
+        CTGuiFixtureAssert(timer, "Could not install scoped native popup observer.")
+        if keyboard
+            posted := DllCall("PostMessageW", "Ptr", context.Gui.Hwnd, "UInt", 0x007B, "Ptr", handle, "Ptr", -1, "Int")
+        else
+        {
+            ; Actual slot right-button route, not a direct command or
+            ; constructed app callback. Client coordinates are within this square.
+            xy := 5 | (5 << 16)
+            posted := DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0204, "Ptr", 2, "Ptr", xy, "Int")
+                && DllCall("PostMessageW", "Ptr", handle, "UInt", 0x0205, "Ptr", 0, "Ptr", xy, "Int")
+        }
+        CTGuiFixtureAssert(posted, "Could not post native slot context input.")
+        began := A_TickCount
+        Loop
+        {
+            trace := context.MenuTrace
+            if state.Failure != ""
+                throw Error("Native slot menu failed: " caption " | " CTGuiFixtureMenuEvidence(state))
+            if (cancel ? state.Cancelled : state.Invoked) && trace.Serial > state.BeforeSerial
+                && trace.ReturnedId = state.ExpectedId && trace.Stage = (cancel ? "cancelled" : "dispatched") && predicate.Call()
+                break
+            if A_TickCount - began >= 3000
+                throw Error("Native slot menu did not execute: " caption " | " CTGuiFixtureMenuEvidence(state))
+            Sleep(15)
+        }
+        CTGuiFixtureAssert(!IsObject(context.SlotMenu) && !IsObject(context.SlotContext.Request),
+            "Native menu retained its lifecycle after selection.")
+        WriteMenuSmokeProgress("STEP | Trainer | native slot menu: " step " | " CTGuiFixtureMenuEvidence(state))
     }
     finally
     {
@@ -648,7 +746,7 @@ CTGuiFixtureSelectSlotMenu(context, slot, caption, predicate)
             DllCall("KillTimer", "Ptr", 0, "UPtr", timer)
         CallbackFree(callback)
     }
-    WriteMenuSmokeProgress("STEP | Trainer | native slot menu: " caption " | PASS")
+    WriteMenuSmokeProgress("STEP | Trainer | native slot menu: " step " | PASS")
 }
 
 CTGuiFixtureChooseIconRow(picker, index)
@@ -686,9 +784,10 @@ CTGuiFixtureEditor(controller)
     CTGuiFixtureAssert(!context.Grid.Left.Enabled && !context.Grid.Previous.Enabled,
         "Page 1 allowed previous controls.")
     slotMenu := CTDialogBuildSlotMenu(context, 1)
-    CTGuiFixtureAssert((DllCall("GetMenuState", "Ptr", slotMenu.Handle, "UInt", 1, "UInt", 0x400, "UInt") & 3)
-        && !(DllCall("GetMenuState", "Ptr", slotMenu.Handle, "UInt", 2, "UInt", 0x400, "UInt") & 3),
+    try CTGuiFixtureAssert((DllCall("GetMenuState", "Ptr", slotMenu.Handle, "UInt", 102, "UInt", 0, "UInt") & 3)
+        && !(DllCall("GetMenuState", "Ptr", slotMenu.Handle, "UInt", 103, "UInt", 0, "UInt") & 3),
         "Native slot menu did not disable only Previous on Page 1.")
+    finally CTDialogDestroySlotMenu(slotMenu)
     CTGuiFixtureSelectSlotMenu(context, 3, "Choose Icon", () => IsObject(context.IconPicker))
     picker := context.IconPicker
     pickerHandles := CTGuiFixturePrompt(picker.Gui, context.Gui, false)
@@ -701,7 +800,7 @@ CTGuiFixtureEditor(controller)
         && ButtonFaces[context.Grid.Slots[3].Hwnd].TrainerSlotIcon = "potion"
         && SHA256File(CTStoragePath(AppDataDirectory)) = hash,
         "Icon chooser failed to stage both fields without writing the library.")
-    CTGuiFixtureSelectSlotMenu(context, 3, "Choose Icon", () => IsObject(context.IconPicker))
+    CTGuiFixtureSelectSlotMenu(context, 3, "Choose Icon", () => IsObject(context.IconPicker), true)
     picker := context.IconPicker
     CTGuiFixtureChooseIconRow(picker, 2)
     picker.Edit.Value := "Cancelled custom label"
@@ -717,6 +816,10 @@ CTGuiFixtureEditor(controller)
     CTGuiFixtureSelectSlotMenu(context, 3, "Clear icon", () => CTDraftGridState(context.Draft).Slots[3].Icon = "")
     CTGuiFixtureAssert(CTDraftGridState(context.Draft).Slots[3].Label = "Fish Pot XP", "Clear icon removed label.")
     CTGuiFixtureSelectSlotMenu(context, 3, "Clear label", () => CTDraftGridState(context.Draft).Slots[3].Label = "")
+    planBeforeMenuCancel := FormatMacroQuickKeyPlan(context.Draft.Plan)
+    CTGuiFixtureSelectSlotMenu(context, 3, "Choose Icon", () => !IsObject(context.IconPicker)
+        && CTDraftGridState(context.Draft).Slots[3].Icon = "" && CTDraftGridState(context.Draft).Slots[3].Label = ""
+        && FormatMacroQuickKeyPlan(context.Draft.Plan) = planBeforeMenuCancel, false, true)
     CTGuiFixtureSelectSlotMenu(context, 9, "Assign Next", () => CTDraftGridState(context.Draft).Slots[9].Link = 1)
     CTGuiFixtureAssert(context.Draft.Page = 1 && InStr(context.Grid.Slots[9].Text, ">"),
         "Direct next assignment did not show its marker on the originating page.")
