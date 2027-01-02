@@ -39,12 +39,19 @@ CheckNativeTrainerStorage()
             throw Error("Rejected Trainer edit changed data.")
 
         edited := one.Clone(), edited.Name := "Edited trainer"
+        appearance := Map("1:1", {Icon: "potion-blue", Label: "Potion café"})
+        edited.Decor := CTSlotDecorFormat(appearance, plan)
+        invalid := edited.Clone(), invalid.Decor := "1:1:invalid:"
+        CTFixtureRequireFailure(() => CTStorageSaveRecord(saved, invalid, false, root))
+        if SHA256File(CTStoragePath(root)) != initialBytes
+            throw Error("Rejected appearance modified stored bytes.")
         saved := CTStorageSaveRecord(saved, edited, false, root)
-        if saved.Profiles[1].Name != edited.Name
-            throw Error("Trainer edit was not committed.")
+        if saved.Profiles[1].Name != edited.Name || saved.Profiles[1].Decor != edited.Decor
+            || CTStorageLoad(root).Profiles[1].Decor != edited.Decor
+            throw Error("Trainer edit and appearance were not committed.")
         saved := CTStorageSaveHotkeys(saved, "F10", "F11", root)
-        if saved.Toggle != "F10" || saved.Restart != "F11"
-            throw Error("Trainer global hotkeys did not persist.")
+        if saved.Toggle != "F10" || saved.Restart != "F11" || saved.Profiles[1].Decor != edited.Decor
+            throw Error("Trainer global hotkeys or appearance did not persist.")
         sourceRoot := root "\legacy", targetRoot := root "\native"
         ResourceEnsureDirectory(sourceRoot, true)
         ResourceEnsureDirectory(targetRoot, true)

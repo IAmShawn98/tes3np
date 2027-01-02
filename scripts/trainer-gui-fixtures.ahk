@@ -506,13 +506,11 @@ CTGuiFixtureBook(controller, state)
 
 CTGuiFixtureOpenName(context)
 {
-    state := context.NameEditor, handle := state.Label.Hwnd
-    id := DllCall("GetDlgCtrlID", "Ptr", handle, "Int")
-    ; STN_CLICKED on the exact native static control, not a desktop-wide click.
-    CTGuiFixtureAssert(id && DllCall("PostMessageW", "Ptr", context.Gui.Hwnd, "UInt", 0x0111,
-        "Ptr", id, "Ptr", handle, "Int"), "Trainer name click could not be posted.")
-    CTGuiFixtureWait(() => state.Editing && state.Edit.Visible, "Trainer name did not enter inline editing.")
-    CTGuiFixtureAssert(!state.Label.Visible && !state.Save.Visible, "Unchanged name showed a contextual Save.")
+    state := context.NameEditor
+    CTGuiFixtureAssert(state.Save.Visible && state.Save.Text = "Edit", "Trainer name has no visible Edit affordance.")
+    CTGuiFixtureActivate(state.Save, () => state.Editing && state.Edit.Visible, false, "Edit Trainer name")
+    CTGuiFixtureAssert(!state.Label.Visible && state.Save.Visible && state.Save.Text = "Save",
+        "Trainer name did not retain its adjacent Save control.")
 }
 
 CTGuiFixtureTypeName(context, value)
@@ -562,14 +560,14 @@ CTGuiFixtureEditorGeometry(context)
 
 CTGuiFixtureEditor(controller)
 {
-    global AppDataDirectory
+    global AppDataDirectory, ButtonFaces
     panel := controller.Panel, before := CTStorageLoad(), hash := SHA256File(CTStoragePath(AppDataDirectory))
     CTGuiFixtureActivate(panel.Create, () => IsObject(controller.Modal) && !controller.Busy, false, "Create draft")
     context := controller.Modal
     contextHandles := CTGuiFixturePrompt(context.Gui, controller.Page, true)
     CTGuiFixtureAssert(context.Draft.Creating && context.Draft.Name = "My Awesome Macro"
         && context.NameEditor.Label.Text = context.Draft.Name && context.NameEditor.Label.Visible
-        && !context.NameEditor.Edit.Visible && !context.NameEditor.Save.Visible
+        && !context.NameEditor.Edit.Visible && context.NameEditor.Save.Visible && context.NameEditor.Save.Text = "Edit"
         && context.Grid.Slots.Length = 10, "Create Trainer did not open a named, empty ten-slot draft.")
     CTGuiFixtureEditorGeometry(context)
     CTGuiFixtureCaption(context.Gui, context.NameEditor.Label, "default name", true)
@@ -581,6 +579,18 @@ CTGuiFixtureEditor(controller)
     CTGuiFixtureWait(() => !context.NameEditor.Editing, "Trainer name Enter did not confirm the draft.")
     CTGuiFixtureAssert(context.Draft.Name = "Cancelled draft name" && SHA256File(CTStoragePath(AppDataDirectory)) = hash,
         "Confirming an inline name wrote the library early.")
+    CTGuiFixtureAssert(!context.Grid.Left.Enabled && !context.Grid.Previous.Enabled,
+        "Page 1 allowed previous controls.")
+    slotMenu := CTDialogBuildSlotMenu(context, 1)
+    CTGuiFixtureAssert((DllCall("GetMenuState", "Ptr", slotMenu.Handle, "UInt", 1, "UInt", 0x400, "UInt") & 3)
+        && !(DllCall("GetMenuState", "Ptr", slotMenu.Handle, "UInt", 2, "UInt", 0x400, "UInt") & 3),
+        "Native slot menu did not disable only Previous on Page 1.")
+    CTDialogSlotCommand(context, 1, 3, "icon", "potion-green")
+    CTGuiFixtureAssert(ButtonFaces[context.Grid.Slots[3].Hwnd].TrainerSlotIcon = "potion-green",
+        "Potion presentation did not reach the shared painter.")
+    CTDialogSlotCommand(context, 1, 9, "next")
+    CTGuiFixtureAssert(context.Draft.Page = 1 && InStr(context.Grid.Slots[9].Text, ">"),
+        "Direct next assignment did not show its marker on the originating page.")
     CTGuiFixtureActivate(context.Grid.Slots[2], () => InStr(context.Grid.Slots[2].Text, "#1"), false, "Assign first quick key")
     CTGuiFixtureActivate(context.Grid.Slots[1], () => InStr(context.Grid.Slots[1].Text, "#2"), true, "Assign second quick key")
     CTGuiFixtureActivate(context.Grid.Next, () => context.Draft.Direction = 1, false, "Start page-key assignment")
@@ -602,7 +612,7 @@ CTGuiFixtureEditor(controller)
     CTGuiFixtureTypeName(context, "Edited native fixture")
     CTGuiFixtureActivate(context.NameEditor.Save, () => !context.NameEditor.Editing, false, "Confirm edited name")
     CTGuiFixtureAssert(context.NameEditor.Label.Visible && !context.NameEditor.Edit.Visible
-        && !context.NameEditor.Save.Visible && context.NameEditor.Label.Text = "Edited native fixture"
+        && context.NameEditor.Save.Visible && context.NameEditor.Save.Text = "Edit" && context.NameEditor.Label.Text = "Edited native fixture"
         && SHA256File(CTStoragePath(AppDataDirectory)) = hash, "Inline name did not return to display-only draft.")
     launchList := CTGuiFixtureButton(context.Gui, "Action List")
     CTGuiFixtureActivate(launchList, () => IsObject(context.ListEditor), false, "Open Action List")
@@ -869,7 +879,7 @@ CTGuiFixtureNativeNavigation()
         handles := [book.Hwnd, book.BookBackdrop.Hwnd]
         CTGuiFixtureAssert(book.HasOwnProp("NativeTrainerPage") && controller.Page = book
             && panel.EmptyFrame.Visible && panel.EmptyIcon.Visible && panel.EmptyTitle.Visible
-            && panel.Empty.Visible && !panel.Rows[1].Name.Visible
+            && panel.Empty.Visible && !panel.Help.Visible && !panel.Detail.Visible && !panel.Rows[1].Name.Visible
             && panel.PageLabel.Text = "Page 1 / 1" && !panel.Previous.Enabled && !panel.Next.Enabled
             && panel.Create.Enabled && panel.Settings.Enabled && !IsObject(MacroList),
             "Actual Character Book did not mount the native empty Trainer.")

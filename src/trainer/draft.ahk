@@ -11,33 +11,28 @@ CTDraftOpen(snapshot, id := 0)
         return {Snapshot: snapshot, Id: id, Creating: false, Name: record.Name,
             Key: record.Key, Plan: plan, Page: plan.Start, Direction: 0,
             Prep: AFSequenceParse(record.Prep), LoopEvents: AFSequenceParse(record.LoopText),
-            Timings: CTProfileTimings(record)}
+            Timings: CTProfileTimings(record), Decor: CTSlotDecorParse(record.HasOwnProp("Decor") ? record.Decor : "", plan)}
     }
     if snapshot.Profiles.Length >= 20
         throw Error("Trainer limit reached.")
     return {Snapshot: snapshot, Id: CTStorageNextId(snapshot), Creating: true, Name: "My Awesome Macro",
         Key: "LCtrl", Plan: ParseMacroQuickKeyPlan("1|-,-,-"), Page: 1, Direction: 0,
-        Prep: [], LoopEvents: [], Timings: CTTimingDefaults()}
+        Prep: [], LoopEvents: [], Timings: CTTimingDefaults(), Decor: Map()}
 }
 
 CTDraftCanBrowse(plan, index)
 {
-    if index >= 1 && index <= plan.Pages.Length
+    if index < plan.Start
+        return false
+    if index <= plan.Pages.Length
         return true
-    before := Max(0, 1 - index), after := Max(0, index - plan.Pages.Length)
-    return StrLen(FormatMacroQuickKeyPlan(plan)) + 6 * (before + after)
-        + StrLen(String(plan.Start + before)) - StrLen(String(plan.Start)) <= 2000
+    return StrLen(FormatMacroQuickKeyPlan(plan)) + 6 * (index - plan.Pages.Length) <= 2000
 }
 
 CTDraftMaterialize(plan, index)
 {
     if !CTDraftCanBrowse(plan, index)
         return 0
-    while index < 1
-    {
-        plan.Pages.InsertAt(1, MacroQuickKeyEmptyPage())
-        plan.Start += 1, index += 1
-    }
     while index > plan.Pages.Length
         plan.Pages.Push(MacroQuickKeyEmptyPage())
     return index
@@ -49,7 +44,9 @@ CTDraftGridState(draft)
     page := cursor >= 1 && cursor <= plan.Pages.Length ? plan.Pages[cursor] : MacroQuickKeyEmptyPage()
     number := cursor - plan.Start + 1
     heading := "Quick Keys - Page " number
-    help := "Select the in-game Quick Keys you want the trainer to activate, in the order you want them used. Use the arrows to browse pages, or assign a Quick Key to switch between pages."
+    help := "Select the in-game Quick Keys you want the trainer to activate, in the order you want them used. Use arrows to browse pages, or right-click a key for more options."
+    if plan.Start > 1
+        help .= " Existing legacy pages before Page 1 are preserved."
     if direction
     {
         heading := direction < 0 ? "Previous Page Key" : "Next Page Key"
@@ -61,8 +58,10 @@ CTDraftGridState(draft)
         order := page.Keys = "-" ? 0 : InStr(page.Keys, digit, true)
         link := digit == page.Prev ? -1 : digit == page.Next ? 1 : 0
         marker := link ? (link < 0 ? "<" : ">") : (!direction && order ? "#" order : "")
+        decoration := draft.Decor.Has(cursor ":" digit) ? draft.Decor[cursor ":" digit] : {Icon: "", Label: ""}
         slots.Push({Digit: digit, Marker: marker, Selected: direction ? link = direction : !!(order || link),
-            Enabled: direction ? link != -direction : !link})
+            Enabled: direction ? link != -direction : true, Link: link,
+            Icon: decoration.Icon, Label: decoration.Label})
     }
     remove := direction && (direction < 0 ? page.Prev : page.Next) != "-"
     return {Heading: heading, Help: help, Slots: slots,
@@ -117,10 +116,60 @@ CTDraftGridAction(draft, action)
     index := CTDraftMaterialize(candidate, draft.Page)
     if !index
         throw Error("Quick Keys configuration is too large.")
+    if !draft.Direction && state.Slots[Integer(m[1])].Link
+        return ; ordinary click cannot toggle a navigation key
     target := EditMacroQuickKeyPlan(candidate, index, digit, draft.Direction)
     if !target || !IsObject(ParseMacroQuickKeyPlan(FormatMacroQuickKeyPlan(candidate)))
         throw Error("Quick Keys configuration is too large or invalid.")
-    draft.Plan := candidate, draft.Page := target, draft.Direction := 0
+    draft.Plan := candidate, draft.Page := index, draft.Direction := 0
+}
+
+; Right-click uses the very same draft assignment path, without entering a
+; separate selection mode. Roll back transient direction on failure.
+CTDraftAssignSlot(draft, slot, direction)
+{
+    state := CTDraftGridState(draft)
+    if draft.Direction || slot < 1 || slot > 10 || (direction != -1 && direction != 1)
+        || !(direction < 0 ? state.AssignPrevious : state.AssignNext)
+        || state.Slots[slot].Link = -direction
+        throw Error("Page assignment is unavailable.")
+    draft.Direction := direction
+    try CTDraftGridAction(draft, "slot" slot)
+    finally draft.Direction := 0
+}
+
+CTDraftRemoveSlotLink(draft, slot)
+{
+    state := CTDraftGridState(draft)
+    if draft.Direction || slot < 1 || slot > 10 || !state.Slots[slot].Link
+        throw Error("Page assignment is unavailable.")
+    if state.Slots[slot].Link < 0 && draft.Page <= draft.Plan.Start
+        throw Error("Legacy previous page assignments are preserved.")
+    page := draft.Plan.Pages[draft.Page]
+    if state.Slots[slot].Link < 0
+        page.Prev := "-"
+    else
+        page.Next := "-"
+}
+
+CTDraftSetSlotDecor(draft, slot, field, value)
+{
+    if draft.Direction || slot < 1 || slot > 10 || (field != "Icon" && field != "Label")
+        throw Error("Quick Key appearance is unavailable.")
+    digit := CTDraftGridState(draft).Slots[slot].Digit, key := draft.Page ":" digit
+    candidate := ParseMacroQuickKeyPlan(FormatMacroQuickKeyPlan(draft.Plan))
+    decor := draft.Decor.Clone()
+    item := decor.Has(key) ? decor[key].Clone() : {Icon: "", Label: ""}
+    item.%field% := value
+    if item.Icon = "" && item.Label = ""
+    {
+        if decor.Has(key)
+            decor.Delete(key)
+    }
+    else
+        decor[key] := item
+    CTSlotDecorFormat(decor, candidate)
+    draft.Decor := decor
 }
 
 CTDraftTiming(value, low, high)
@@ -169,7 +218,7 @@ CTDraftRecord(draft)
     problem := AFSequenceListsProblem(draft.Prep, draft.LoopEvents, draft.Plan, IsObject(MacroQuickKeyRoute(draft.Plan)))
     if problem != ""
         throw Error(problem)
-    record := CTRecord(draft.Id, draft.Name, draft.Key, draft.Plan, draft.Prep, draft.LoopEvents, draft.Timings)
+    record := CTRecord(draft.Id, draft.Name, draft.Key, draft.Plan, draft.Prep, draft.LoopEvents, draft.Timings, CTSlotDecorFormat(draft.Decor, draft.Plan))
     if !CTRecordValid(record, draft.Snapshot.Toggle, draft.Snapshot.Restart)
         throw Error("Review the Trainer's name, keys and timings.")
     return record

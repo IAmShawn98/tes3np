@@ -168,7 +168,7 @@ FormatMacroQuickKeyPlan(plan)
 MacroQuickKeyPageLabel(plan, pageIndex)
 {
     number := pageIndex - plan.Start + 1
-    return "Page " number (pageIndex = plan.Start ? " (start)" : "")
+    return number < 1 ? "Legacy prior page " (1 - number) : "Page " number (pageIndex = plan.Start ? " (start)" : "")
 }
 
 ; Toggle action digits or assign a direction, creating an adjacent page only
@@ -187,7 +187,7 @@ EditMacroQuickKeyPlan(plan, index, digit, direction := 0)
         page.Keys := keys == "" ? "-" : keys
         return index
     }
-    if direction != -1 && direction != 1
+    if (direction != -1 && direction != 1) || (direction < 0 && index <= plan.Start)
         return 0
     if digit == (direction < 0 ? page.Next : page.Prev)
         return 0
@@ -199,12 +199,6 @@ EditMacroQuickKeyPlan(plan, index, digit, direction := 0)
     if direction < 0
     {
         page.Prev := digit
-        if index = 1
-        {
-            plan.Pages.InsertAt(1, MacroQuickKeyEmptyPage())
-            plan.Start += 1
-            return 1
-        }
         return index - 1
     }
     page.Next := digit
@@ -723,12 +717,71 @@ CTNameValid(name)
     return AFSequenceTextValid(name, 48) && name != "" && name == Trim(name) && !InStr(name, Chr(34))
 }
 
-CTRecord(id, name, key, plan, prep, loopEvents, timings)
+; Optional presentation metadata, separate from the executable plan.
+; Physical page indexes are stable: new drafts never prepend pages.
+CTSlotIcons()
+{
+    return Map("potion-red", "Red potion", "potion-blue", "Blue potion", "potion-green", "Green potion")
+}
+
+CTSlotDecorFormat(decor, plan)
+{
+    if !(decor is Map)
+        throw Error("Invalid Quick Key appearance.")
+    result := "", count := 0, icons := CTSlotIcons()
+    if !decor.Count
+        return ""
+    ; Appearance on a browsed empty future page does not create a gameplay page.
+    Loop 333
+    {
+        pageIndex := A_Index
+        for digit in StrSplit("1234567890")
+        {
+            key := pageIndex ":" digit
+            if !decor.Has(key)
+                continue
+            item := decor[key]
+            if pageIndex < plan.Start || (item.Icon != "" && !icons.Has(item.Icon))
+                || !AFSequenceTextValid(item.Label, 32) || Trim(item.Label) != item.Label
+                || (item.Icon = "" && item.Label = "")
+                throw Error("Invalid Quick Key appearance.")
+            result .= (count ? "," : "") key ":" item.Icon ":" AFSequenceHex(item.Label)
+            count += 1
+        }
+    }
+    if count != decor.Count || StrLen(result) > 60000
+        throw Error("Quick Key appearance exceeds its storage limit.")
+    return result
+}
+
+CTSlotDecorParse(value, plan)
+{
+    decor := Map()
+    if StrLen(value) > 60000
+        throw Error("Quick Key appearance exceeds its storage limit.")
+    if value != ""
+    {
+        for entry in StrSplit(value, ",")
+        {
+            if !RegExMatch(entry, "^([1-9][0-9]{0,3}):([0-9]):([a-z-]*):([0-9A-F]*)$", &m)
+                throw Error("Malformed Quick Key appearance.")
+            key := m[1] ":" m[2]
+            if decor.Has(key)
+                throw Error("Duplicate Quick Key appearance.")
+            decor[key] := {Icon: m[3], Label: AFSequenceUnhex(m[4])}
+        }
+    }
+    if !(CTSlotDecorFormat(decor, plan) == value)
+        throw Error("Noncanonical Quick Key appearance.")
+    return decor
+}
+
+CTRecord(id, name, key, plan, prep, loopEvents, timings, decor := "")
 {
     return {Id: id, Name: name, Key: key, Plan: FormatMacroQuickKeyPlan(plan),
         Prep: AFSequenceFormat(prep), LoopText: AFSequenceFormat(loopEvents),
         Interval: timings["FishingSeconds"], First: timings["FirstPotionMs"],
-        Gap: timings["PotionGapMs"], Reboot: timings["MaintenanceMinutes"]}
+        Gap: timings["PotionGapMs"], Reboot: timings["MaintenanceMinutes"], Decor: decor}
 }
 
 CTRecordValid(record, toggle, restart)
@@ -741,13 +794,16 @@ CTRecordValid(record, toggle, restart)
         || AFSequenceFormat(prep) != record.Prep || AFSequenceFormat(loopEvents) != record.LoopText
         || FishingSequenceProblem(prep, loopEvents, plan, IsObject(MacroQuickKeyRoute(plan))) != ""
         return false
+    try CTSlotDecorParse(record.HasOwnProp("Decor") ? record.Decor : "", plan)
+    catch
+        return false
     for item in [[record.Interval, 1, 120], [record.First, 0, 30000], [record.Gap, 0, 10000], [record.Reboot, 0, 1440]]
         if !RegExMatch(String(item[1]), "^(0|[1-9][0-9]{0,5})$") || item[1] < item[2] || item[1] > item[3]
             return false
     return true
 }
 
-CTLibraryFormat(profiles, toggle, restart)
+CTLibraryFormat(profiles, toggle, restart, includeDecor := true)
 {
     if !(profiles is Array) || profiles.Length > 20 || !ValidFishingBindings(toggle, restart, "LCtrl")
         throw Error("Invalid trainer library or shared hotkeys.")
@@ -762,6 +818,8 @@ CTLibraryFormat(profiles, toggle, restart)
         result .= "`n" record.Id "`t" AFSequenceHex(record.Name) "`t" AFSequenceHex(record.Key)
             . "`t" record.Plan "`t" record.Prep "`t" record.LoopText "`t" record.Interval
             . "`t" record.First "`t" record.Gap "`t" record.Reboot
+        if includeDecor && record.HasOwnProp("Decor") && record.Decor != ""
+            result .= "`t" record.Decor
     }
     if StrLen(result) > 1300000
         throw Error("Trainer library exceeds the storage limit.")
@@ -782,14 +840,15 @@ CTLibraryParse(value)
     for line in lines
     {
         fields := StrSplit(line, "`t")
-        if fields.Length != 10 || !RegExMatch(fields[1], "^[1-9][0-9]{0,8}$")
+        if (fields.Length != 10 && fields.Length != 11) || !RegExMatch(fields[1], "^[1-9][0-9]{0,8}$")
             throw Error("Malformed trainer record.")
         for index in [7, 8, 9, 10]
             if !RegExMatch(fields[index], "^(0|[1-9][0-9]{0,5})$")
                 throw Error("Invalid trainer timing.")
         profiles.Push({Id: Integer(fields[1]), Name: AFSequenceUnhex(fields[2]), Key: AFSequenceUnhex(fields[3]),
             Plan: fields[4], Prep: fields[5], LoopText: fields[6], Interval: Integer(fields[7]),
-            First: Integer(fields[8]), Gap: Integer(fields[9]), Reboot: Integer(fields[10])})
+            First: Integer(fields[8]), Gap: Integer(fields[9]), Reboot: Integer(fields[10]),
+            Decor: fields.Length = 11 ? fields[11] : ""})
     }
     if !(CTLibraryFormat(profiles, toggle, restart) == value)
         throw Error("Trainer library did not round-trip.")

@@ -8,10 +8,16 @@ CheckNativeTrainerDraft()
     if !draft.Creating || draft.Name != "My Awesome Macro" || draft.Prep.Length || draft.LoopEvents.Length
         throw Error("New Trainer draft lost its default name or gained seeded actions.")
     baseline := FormatMacroQuickKeyPlan(draft.Plan)
-    CTDraftGridAction(draft, "left")
-    if FormatMacroQuickKeyPlan(draft.Plan) != baseline || draft.Page != 0
-        throw Error("Browsing modified the Quick Keys plan.")
-    CTDraftGridAction(draft, "right")
+    initial := CTDraftGridState(draft)
+    if initial.Previous || initial.AssignPrevious
+        throw Error("Page 1 allowed Page 0 controls.")
+    CTFixtureRequireFailure(() => CTDraftGridAction(draft, "left"))
+    CTFixtureRequireFailure(() => CTDraftGridAction(draft, "previous"))
+    CTFixtureRequireFailure(() => CTDraftAssignSlot(draft, 1, -1))
+    if EditMacroQuickKeyPlan(draft.Plan, 1, "1", -1)
+        throw Error("Model allowed Page 0.")
+    if FormatMacroQuickKeyPlan(draft.Plan) != baseline || draft.Page != 1
+        throw Error("Rejected Page 0 changed the plan.")
     CTDraftGridAction(draft, "slot2")
     CTDraftGridAction(draft, "slot1")
     view := CTDraftGridState(draft)
@@ -21,21 +27,40 @@ CheckNativeTrainerDraft()
     if CTDraftGridState(draft).Previous || CTDraftGridState(draft).Next
         throw Error("Assignment mode allowed browsing.")
     CTDraftGridAction(draft, "slot9")
-    if draft.Page != 2 || draft.Plan.Pages[1].Next != "9" || draft.Direction
-        throw Error("Page-key assignment did not browse the target.")
-    CTDraftGridAction(draft, "previous")
-    CTDraftGridAction(draft, "slot8")
-    if draft.Page != 1 || draft.Plan.Pages[2].Prev != "8"
-        throw Error("Previous page assignment did not return.")
+    if draft.Page != 1 || draft.Plan.Pages[1].Next != "9" || draft.Direction
+        || CTDraftGridState(draft).Slots[9].Marker != ">"
+        throw Error("Next assignment failed to remain at origin.")
+    CTDraftGridAction(draft, "right")
+    CTDraftAssignSlot(draft, 8, -1)
+    if draft.Page != 2 || draft.Plan.Pages[2].Prev != "8"
+        || CTDraftGridState(draft).Slots[8].Marker != "<"
+        throw Error("Direct previous assignment failed to remain at origin.")
+    CTDraftGridAction(draft, "left")
     CTDraftGridAction(draft, "slot2")
     if CTDraftGridState(draft).Slots[1].Marker != "#1" || CTDraftGridState(draft).Slots[2].Marker != ""
         || CTDraftGridState(draft).Slots[9].Marker != ">"
         throw Error("Quick Key removal did not update marker order.")
     savedPlan := FormatMacroQuickKeyPlan(draft.Plan)
+    CTDraftGridAction(draft, "next")
     CTDraftGridAction(draft, "previous")
-    CTDraftGridAction(draft, "previous")
+    if FormatMacroQuickKeyPlan(draft.Plan) != savedPlan || draft.Page != 1
+        throw Error("Cancel assignment changed the plan or page.")
+    CTDraftSetSlotDecor(draft, 1, "Icon", "potion-green")
+    CTDraftSetSlotDecor(draft, 1, "Label", "Fishing potion")
+    CTDraftSetSlotDecor(draft, 1, "Icon", "")
+    if CTDraftGridState(draft).Slots[1].Label != "Fishing potion"
+        throw Error("Clear icon changed the label.")
+    CTDraftSetSlotDecor(draft, 1, "Icon", "potion-blue")
+    CTDraftSetSlotDecor(draft, 2, "Label", "Other")
+    CTDraftSetSlotDecor(draft, 2, "Label", "")
+    CTFixtureRequireFailure(() => CTDraftSetSlotDecor(draft, 1, "Icon", "unknown"))
+    CTDraftGridAction(draft, "right")
+    CTDraftGridAction(draft, "right")
+    CTDraftSetSlotDecor(draft, 1, "Icon", "potion-red")
     if FormatMacroQuickKeyPlan(draft.Plan) != savedPlan
-        throw Error("Cancel assignment changed the plan.")
+        throw Error("Appearance on an unused page changed execution.")
+    CTDraftGridAction(draft, "left")
+    CTDraftGridAction(draft, "left")
     CTDraftSetFields(draft, "Fixture", "LCtrl", "6", "3000", "500", "30", true)
     CTFixtureRequireFailure(() => CTDraftRecord(draft))
     rows := [[{Id: 1, Kind: "quick", Value: "", Name: "", Numeric: ""}],
@@ -50,8 +75,20 @@ CheckNativeTrainerDraft()
     copied := CTLibraryParse(CTLibraryFormat([record], "F8", "F9"))
     edited := CTDraftOpen(copied, record.Id)
     CTDraftGridAction(edited, "slot1")
-    if copied.Profiles[1].Plan != record.Plan
-        throw Error("Edit draft modified saved Trainer data.")
+    if CTDraftGridState(edited).Slots[1].Icon != "potion-blue"
+        || CTDraftGridState(edited).Slots[1].Label != "Fishing potion"
+        throw Error("Saved Quick Key appearance did not round-trip.")
+    CTDraftSetSlotDecor(edited, 1, "Label", "")
+    if copied.Profiles[1].Plan != record.Plan || copied.Profiles[1].Decor != record.Decor
+        || CTDraftGridState(edited).Slots[1].Icon != "potion-blue"
+        throw Error("Edit cancellation isolation or clear label changed saved data.")
+    oldText := CTLibraryFormat([record], "F8", "F9", false)
+    if CTLibraryParse(oldText).Profiles[1].Decor != "" || StrSplit(StrSplit(oldText, "`n")[2], "`t").Length != 10
+        throw Error("Worker or legacy record changed wire shape.")
+    legacy := ParseMacroQuickKeyPlan("2|-,9,2|8,-,1"), legacyText := FormatMacroQuickKeyPlan(legacy)
+    if !IsObject(legacy) || EditMacroQuickKeyPlan(legacy, legacy.Start, "7", -1)
+        || FormatMacroQuickKeyPlan(legacy) != legacyText
+        throw Error("Legacy plan was changed or rejected.")
     view := CTNativeListView(draft)
     spec := CTNativeListSpec(snapshot)
     if !IsObject(view) || view.Lists.Length != 2 || spec.Names[1] != "Run Once At Start"

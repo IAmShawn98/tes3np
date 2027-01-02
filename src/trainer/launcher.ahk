@@ -76,7 +76,7 @@ CTLauncherStart(record, toggle, restart)
     {
         if !CTLauncherState().Idle
             throw Error("Stop the active Trainer first.")
-        library := CTLibraryParse(CTLibraryFormat([record], toggle, restart))
+        library := CTLibraryParse(CTLibraryFormat([record], toggle, restart, false))
         game := CTLauncherSelectRecord(true)
         if IsObject(game)
         {

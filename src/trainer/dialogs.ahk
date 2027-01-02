@@ -205,11 +205,11 @@ CTDecorativeRuleMove(pair, x, y, width, height, headingWidth, scale := 1)
     }
 }
 
-CTPaperOutline(popup, x, y, width, height)
+CTPaperOutline(popup, x, y, width, height, color := "79532A")
 {
     for bounds in [[x,y,width,1], [x,y+height-1,width,1], [x,y,1,height], [x+width-1,y,1,height]]
         popup.Add("Text", "x" bounds[1] " y" bounds[2] " w" bounds[3] " h" bounds[4]
-            " Background79532A", "")
+            " Background" color, "")
 }
 
 CTDialogTitle(popup, title, width)
@@ -277,7 +277,7 @@ CTDialogField(popup, label, value, y, width, limit := 48, suffix := "", readOnly
     return {Edit: input, Height: height, Next: y + height + 7}
 }
 
-CTDialogFooter(popup, y, width, definitions)
+CTDialogFooter(popup, y, width, definitions, compact := false)
 {
     global ButtonFaces
     inset := popup.TrainerPaper.Inset
@@ -291,11 +291,19 @@ CTDialogFooter(popup, y, width, definitions)
         height := Max(height, MeasureAccessibleWrappedText(button, definition[1], w - 20) + 14)
         buttons.Push(button)
     }
-    for button in buttons
+    if compact
     {
-        button.GetPos(&bx, &by, &bw)
-        MoveStyledButton(button, bx, by, bw, height)
+        measured := 0
+        for index, button in buttons
+            measured := Max(measured, MeasureAccessibleSingleLineText(button, definitions[index][1]).Width + 24)
+        w := Min(w, Max(88, measured))
+        height := 36
+        for index, button in buttons
+            height := Max(height, MeasureAccessibleWrappedText(button, definitions[index][1], w - 20) + 14)
     }
+    start := (width - count * w - (count - 1) * gap) // 2
+    for index, button in buttons
+        MoveStyledButton(button, start + (index - 1) * (w + gap), y, w, height)
     return y + height
 }
 
@@ -365,17 +373,18 @@ CTDialogBuildQuickGrid(context, y, width)
     }
     help.Move(, , , helpHeight)
     y += helpHeight + 10
-    slots := [], size := 54
+    slots := [], size := 40
     Loop 10
     {
         button := AddStyledButton(popup, inset, y, size, size, "", CTDialogGridAction.Bind(context, "slot" A_Index))
         face := ButtonFaces[button.Hwnd]
         face.SquareSlot := true, face.SquareSelected := false, face.AccessibleWrappedButton := true
-        size := Max(size, MeasureAccessibleSingleLineText(button, "#10").Width + 14,
-            MeasureAccessibleSingleLineText(button, "Ag").Height * 2 + 12)
+        face.TrainerSlot := true, face.NoAccessibleDownfit := true
+        size := Max(size, MeasureAccessibleSingleLineText(button, "0 #10").Width + 10,
+            MeasureAccessibleSingleLineText(button, "Ag").Height * 2 + 8)
         slots.Push(button)
     }
-    gap := 10, arrowGap := 14
+    gap := 6, arrowGap := 10
     left := AddStyledButton(popup, inset, y, 38, 38, "<", CTDialogGridAction.Bind(context, "left"))
     right := AddStyledButton(popup, inset, y, 38, 38, ">", CTDialogGridAction.Bind(context, "right"))
     arrow := Max(38, MeasureAccessibleSingleLineText(left, "<").Width + 20,
@@ -385,7 +394,8 @@ CTDialogBuildQuickGrid(context, y, width)
     fitted := Floor((available - 4 * gap) / 5)
     if fitted < size
         throw Error("Trainer Quick Keys cannot fit the selected text size.")
-    size := fitted
+    ; Compact target, bounded by measured legibility and the available lane.
+    size := Min(fitted, Max(size, Floor((inner * 0.42 - 4 * gap) / 5)))
     gridWidth := size * 5 + gap * 4
     start := (width - gridWidth) // 2
     for index, button in slots
@@ -398,15 +408,21 @@ CTDialogBuildQuickGrid(context, y, width)
     w := (inner - 12) // 2
     previous := AddStyledButton(popup, inset, y, w, 35, "(<) Assign Previous", CTDialogGridAction.Bind(context, "previous"))
     next := AddStyledButton(popup, inset + 12 + w, y, w, 35, "Assign Next (>)", CTDialogGridAction.Bind(context, "next"))
+    measured := 0
+    for caption in ["(<) Assign Previous", "Cancel assignment", "Assign Next (>)", "Remove previous key", "Remove next key"]
+        measured := Max(measured, MeasureAccessibleSingleLineText(previous, caption).Width + 24)
+    w := Min(w, Max(110, measured))
+    groupX := (width - 2 * w - 12) // 2
     h := 35
     for caption in ["(<) Assign Previous", "Cancel assignment"]
         h := Max(h, MeasureAccessibleWrappedText(previous, caption, w - 20) + 14)
     for caption in ["Assign Next (>)", "Remove previous key", "Remove next key"]
         h := Max(h, MeasureAccessibleWrappedText(next, caption, w - 20) + 14)
-    MoveStyledButton(previous, inset, y, w, h), MoveStyledButton(next, inset + 12 + w, y, w, h)
+    MoveStyledButton(previous, groupX, y, w, h), MoveStyledButton(next, groupX + 12 + w, y, w, h)
     ButtonFaces[previous.Hwnd].AccessibleWrappedButton := true
     ButtonFaces[next.Hwnd].AccessibleWrappedButton := true
     context.Grid := {Heading: heading, Help: help, Slots: slots, Left: left, Right: right, Previous: previous, Next: next}
+    popup.OnEvent("ContextMenu", CTDialogSlotMenu.Bind(context))
     CTDialogRefreshGrid(context)
     CTPaperOutline(popup, frameX, frameY, width - 2 * frameX, y + h + 12 - frameY)
     return y + h + 26
@@ -420,8 +436,14 @@ CTDialogRefreshGrid(context)
     for index, slot in state.Slots
     {
         button := grid.Slots[index]
-        button.Text := slot.Digit (slot.Marker != "" ? Chr(10) slot.Marker : "")
-        ButtonFaces[button.Hwnd].SquareSelected := slot.Selected
+        ; Native text contains the full label; the shared painter clips it
+        ; visually to a single line without shrinking the requested font.
+        button.Text := slot.Digit (slot.Marker != "" ? " " slot.Marker : "")
+            . (slot.Label != "" ? Chr(10) slot.Label : "")
+        face := ButtonFaces[button.Hwnd]
+        face.SquareSelected := slot.Selected
+        face.TrainerSlotDigit := slot.Digit, face.TrainerSlotMarker := slot.Marker
+        face.TrainerSlotIcon := slot.Icon, face.TrainerSlotLabel := slot.Label
         button.Enabled := slot.Enabled
         DllCall("InvalidateRect", "Ptr", button.Hwnd, "Ptr", 0, "Int", 0)
     }
@@ -443,6 +465,88 @@ CTDialogGridAction(context, action, *)
         CTDialogError(context, err.Message)
 }
 
+; Native context menu is scoped to these ten HWNDs and the current draft page.
+CTDialogSlotMenu(context, gui, control, item, isRightClick, x, y)
+{
+    if context.Closed || !context.CanEdit.Call() || context.Draft.Direction || !IsObject(control)
+        return
+    slot := 0
+    for index, button in context.Grid.Slots
+        if button.Hwnd = control.Hwnd
+            slot := index
+    if !slot
+        return
+    slotMenu := CTDialogBuildSlotMenu(context, slot)
+    slotMenu.Show()
+}
+
+CTDialogBuildSlotMenu(context, slot)
+{
+    state := CTDraftGridState(context.Draft), info := state.Slots[slot], page := context.Draft.Page
+    slotMenu := Menu(), icons := Menu()
+    slotMenu.Add(info.Selected && !info.Link ? "Remove Quick Key action" : "Toggle Quick Key action",
+        CTDialogSlotCommand.Bind(context, page, slot, "toggle"))
+    if info.Link
+        slotMenu.Disable("Toggle Quick Key action")
+    slotMenu.Add("Assign Previous", CTDialogSlotCommand.Bind(context, page, slot, "previous"))
+    slotMenu.Add("Assign Next", CTDialogSlotCommand.Bind(context, page, slot, "next"))
+    if !state.AssignPrevious || info.Link = 1
+        slotMenu.Disable("Assign Previous")
+    if !state.AssignNext || info.Link = -1
+        slotMenu.Disable("Assign Next")
+    if info.Link
+    {
+        slotMenu.Add("Remove page key", CTDialogSlotCommand.Bind(context, page, slot, "remove"))
+        if page <= context.Draft.Plan.Start && info.Link < 0
+            slotMenu.Disable("Remove page key")
+    }
+    slotMenu.Add()
+    for id, label in CTSlotIcons()
+        icons.Add(label, CTDialogSlotCommand.Bind(context, page, slot, "icon", id))
+    slotMenu.Add("Potion icon", icons)
+    slotMenu.Add("Set label...", CTDialogSlotCommand.Bind(context, page, slot, "label"))
+    slotMenu.Add("Clear icon", CTDialogSlotCommand.Bind(context, page, slot, "icon", ""))
+    slotMenu.Add("Clear label", CTDialogSlotCommand.Bind(context, page, slot, "clear-label"))
+    if info.Icon = ""
+        slotMenu.Disable("Clear icon")
+    if info.Label = ""
+        slotMenu.Disable("Clear label")
+    ; The slotMenu is native, not a synthetic click or global hotkey.
+    return slotMenu
+}
+
+CTDialogSlotCommand(context, page, slot, command, value := "", *)
+{
+    try
+    {
+        CTDialogRequireIdle(context)
+        if context.Draft.Page != page || context.Draft.Direction
+            return
+        switch command
+        {
+            case "toggle": CTDraftGridAction(context.Draft, "slot" slot)
+            case "previous": CTDraftAssignSlot(context.Draft, slot, -1)
+            case "next": CTDraftAssignSlot(context.Draft, slot, 1)
+            case "remove": CTDraftRemoveSlotLink(context.Draft, slot)
+            case "icon": CTDraftSetSlotDecor(context.Draft, slot, "Icon", value)
+            case "clear-label": CTDraftSetSlotDecor(context.Draft, slot, "Label", "")
+            case "label":
+                info := CTDraftGridState(context.Draft).Slots[slot]
+                context.Gui.Opt("+OwnDialogs")
+                answer := InputBox("Enter a label (up to 32 characters).", "Quick Key " info.Digit, "w360 h135", info.Label)
+                if answer.Result != "OK"
+                    return
+                CTDialogRequireIdle(context)
+                if context.Draft.Page != page || context.Draft.Direction
+                    return
+                CTDraftSetSlotDecor(context.Draft, slot, "Label", Trim(answer.Value))
+        }
+        CTDialogRefreshGrid(context)
+    }
+    catch as err
+        CTDialogError(context, err.Message)
+}
+
 ; The name belongs to the disposable draft until the main Trainer save.
 CTDialogBuildName(context, y, width)
 {
@@ -453,31 +557,32 @@ CTDialogBuildName(context, y, width)
     label := AddGoldPromptText(popup, "x" inset " y" y " w" lane " h36 BackgroundTrans +Wrap +0x100", context.Draft.Name, true)
     PrepareTrainerParchmentCaption(label, popup)
     label.OnEvent("Click", CTDialogBeginName.Bind(context))
-    ; Leave room for the longest permitted name without changing the grid
-    ; geometry when the draft switches between display and edit.
-    sample := ""
+    SetAccessibleTextFont(popup, "s13 Norm c382314", LauncherThemeFont())
+    input := AddThemedEdit(popup, "x" inset " y" y " w" lane " h32 Hidden Limit48 -Multi +Center")
+    input.Value := context.Draft.Name
+    button := AddStyledButton(popup, inset, y, 76, 34, "Edit", CTDialogToggleName.Bind(context))
+    ButtonFaces[button.Hwnd].AccessibleWrappedButton := true
+    buttonW := Max(64, MeasureAccessibleSingleLineText(button, "Save").Width + 22,
+        MeasureAccessibleSingleLineText(button, "Edit").Width + 22)
+    gap := 8, sample := ""
     Loop 48
         sample .= "W"
-    h := Max(36, MeasureAccessibleWrappedText(label, sample, lane) + 8)
-    SetAccessibleTextFont(popup, "s13 Norm c382314", LauncherThemeFont())
-    input := AddThemedEdit(popup, "x" inset " y" y " w" lane " h32 Hidden Limit48 -Multi")
-    input.Value := context.Draft.Name
-    button := AddStyledButton(popup, inset, y, 90, 34, "Save", CTDialogConfirmName.Bind(context))
-    ButtonFaces[button.Hwnd].AccessibleWrappedButton := true
-    buttonW := Max(90, MeasureAccessibleSingleLineText(button, "Save").Width + 24)
-    h := Max(h, MeasureAccessibleSingleLineText(input, "Ag").Height + 10,
-        MeasureAccessibleWrappedText(button, "Save", buttonW - 20) + 14)
-    label.Move(, , , h)
-    input.Move(, , , h)
-    MoveStyledButton(button, width - inset - buttonW, y, buttonW, h)
-    button.Visible := false
+    nameW := Min(lane - buttonW - gap, Max(Round(lane * 0.55),
+        MeasureAccessibleSingleLineText(label, "My Awesome Macro").Width + 24))
+    buttonH := Max(34, MeasureAccessibleWrappedText(button, "Save", buttonW - 20) + 14)
+    h := Max(36, MeasureAccessibleWrappedText(label, sample, nameW - 8) + 8,
+        MeasureAccessibleSingleLineText(input, "Ag").Height + 10, buttonH)
+    x := (width - nameW - buttonW - gap) // 2
+    label.Move(x + 4, y + 2, nameW - 8, h - 4)
+    input.Move(x + 1, y + 1, nameW - 2, h - 2)
+    CTPaperOutline(popup, x, y, nameW, h, "21160C")
+    MoveStyledButton(button, x + nameW + gap, y + (h - buttonH) // 2, buttonW, buttonH)
     context.NameEditor := {Label: label, Edit: input, Save: button, Editing: false, KeyCallback: 0}
     context.Edits["name"] := input
     context.NameEditor.KeyCallback := CallbackCreate(CTDialogNameKeyProc.Bind(context), "Fast", 6)
     if !DllCall("comctl32\SetWindowSubclass", "Ptr", input.Hwnd, "Ptr", context.NameEditor.KeyCallback,
         "UPtr", 0x4354, "UPtr", 0, "Int")
         throw OSError()
-    input.OnEvent("Change", CTDialogNameChanged.Bind(context))
     return y + h + 12
 }
 
@@ -489,21 +594,8 @@ CTDialogBeginName(context, *)
     state.Editing := true
     state.Edit.Value := context.Draft.Name
     state.Label.Visible := false, state.Edit.Visible := true
-    CTDialogNameChanged(context)
+    state.Save.Text := "Save"
     FocusBookInlineEdit(state.Edit)
-}
-
-CTDialogNameChanged(context, *)
-{
-    state := context.NameEditor
-    if !state.Editing
-        return
-    changed := !(Trim(state.Edit.Value) == context.Draft.Name)
-    state.Label.GetPos(&x, &y, &w, &h)
-    state.Save.GetPos(&bx)
-    gap := Max(4, Round(w * 0.015))
-    state.Edit.Move(x, y, changed ? bx - x - gap : w, h)
-    state.Save.Visible := changed
 }
 
 CTDialogFinishName(context)
@@ -512,7 +604,7 @@ CTDialogFinishName(context)
     state.Editing := false
     if context.Closed
         return
-    state.Edit.Visible := false, state.Save.Visible := false
+    state.Edit.Visible := false, state.Save.Text := "Edit"
     SetNativeGoldCaption(state.Label, context.Draft.Name)
     state.Label.Visible := true
 }
@@ -526,6 +618,16 @@ CTDialogCommitName(context)
         throw Error("Enter a valid Trainer name (up to 48 characters).")
     context.Draft.Name := name
     CTDialogFinishName(context)
+}
+
+CTDialogToggleName(context, *)
+{
+    if context.Closed
+        return
+    if context.NameEditor.Editing
+        CTDialogConfirmName(context)
+    else
+        CTDialogBeginName(context)
 }
 
 CTDialogConfirmName(context, *)
@@ -610,7 +712,7 @@ CTOpenTrainerEditor(owner, snapshot, id, canEdit, changed, labels := 0)
             context.Edits[definition[1]] := field.Edit, y := field.Next
         }
         y := CTDialogFooter(popup, y + 14, width, [["Save Trainer", CTDialogSaveTrainer.Bind(context)],
-            ["Action List", CTOpenTrainerActionList.Bind(context)], ["Cancel", CTDialogClose.Bind(context)]])
+            ["Action List", CTOpenTrainerActionList.Bind(context)], ["Cancel", CTDialogClose.Bind(context)]], true)
         CTDialogShow(context, CTParchmentFinish(popup, y))
         return context
     }

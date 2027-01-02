@@ -298,7 +298,7 @@ CTHostStart(host, record, toggle, restart)
 {
     if host.Phase != "ready" || host.ActiveId || !CTHostTrackedReady(host.Record)
         throw Error("Trainer worker not ready.")
-    payload := CTLibraryFormat([record], toggle, restart)
+    payload := CTLibraryFormat([record], toggle, restart, false)
     host.Snapshot := CTWorkerSnapshot(payload)
     host.ProfileLibrary := CTLibraryParse(payload)
     prepared := host.HasOwnProp("PreparedContinuation") && host.PreparedContinuation != ""
@@ -586,7 +586,7 @@ CTHostControllerStart(owner, record, toggle, restart)
     {
         if owner.Closing || IsObject(owner.Host) || IsObject(owner.Pending)
             throw Error("Trainer worker is busy.")
-        library := CTLibraryParse(CTLibraryFormat([record], toggle, restart))
+        library := CTLibraryParse(CTLibraryFormat([record], toggle, restart, false))
         game := owner.SelectRecord.Call()
         if !CTHostTrackedReady(game)
             throw Error("Select an exact ready launcher-owned character session.")

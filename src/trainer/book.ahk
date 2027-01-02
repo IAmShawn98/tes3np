@@ -88,7 +88,7 @@ BuildNativeTrainerBookPanel(page, command)
     for control in panel.ListRules.Right
         panel.Controls.Push(control)
     SetAccessibleTextFont(page, "s11 Norm c241408", LauncherMorrowindFont)
-    panel.Help := page.Add("Text", "x525 y177 w355 h24 Center BackgroundTrans", "Click one of your custom trainers below to get started.")
+    panel.Help := page.Add("Text", "x525 y177 w355 h24 Center BackgroundTrans", "Select a Trainer below.")
     panel.Detail := page.Add("Text", "x525 y201 w355 h24 Center BackgroundTrans", "")
     seed := A_ScriptDir "\assets\controls\map-frame.png"
     panel.EmptyFrame := CreateGameLoginProgressPicture(page, seed, 525, 231, 355, 174, "trainer empty frame")
@@ -188,8 +188,8 @@ CTBookLayoutPlan(m)
     copyY := 45 + m.Heading + 5
     listY := Max(145, copyY + m.Copy + 8)
     helpY := Max(177, listY + m.ListHeading + 4)
-    detailY := Max(201, helpY + m.Help)
-    rowTop := Max(231, detailY + m.Detail + 6)
+    detailY := helpY + m.Help
+    rowTop := detailY + m.Detail + 6
     rowH := Max(34, m.Row + 8), pitch := rowH + 1
     contentH := Max(5 * pitch - 1, 10 + 56 + 6 + m.EmptyTitle + 4 + m.EmptyCopy + 10)
     navY := Max(419, rowTop + contentH + 14)
@@ -313,7 +313,7 @@ CTBookRefreshFrames(panel, layout)
                 DllCall("gdi32\DeleteObject", "Ptr", bitmap)
 }
 
-CTBookReflow(panel)
+CTBookReflow(panel, hasTrainers := true)
 {
     global CharacterPage
     row := panel.Rows[1]
@@ -329,8 +329,8 @@ CTBookReflow(panel)
     m := {Heading: CTBookTextHeight(panel, panel.Heading, 355, 30),
         Copy: CTBookTextHeight(panel, panel.Description, 355, 57),
         ListHeading: CTBookTextHeight(panel, panel.ListHeading, 355, 28),
-        Help: CTBookTextHeight(panel, panel.Help, 355, 24),
-        Detail: CTBookTextHeight(panel, panel.Detail, 355, 24),
+        Help: hasTrainers ? CTBookTextHeight(panel, panel.Help, 355, 24) : 0,
+        Detail: panel.Detail.Text != "" ? CTBookTextHeight(panel, panel.Detail, 355, 24) : 0,
         EmptyTitle: CTBookTextHeight(panel, panel.EmptyTitle, 335, 28),
         EmptyCopy: CTBookTextHeight(panel, panel.Empty, 335, 48),
         Row: Max(run.Height, stop.Height, edit.Height, remove.Height, name.Height),
@@ -355,8 +355,8 @@ CTBookReflow(panel)
     }
     CTBookRefreshFrames(panel, layout)
     for part in [[panel.Heading,45,m.Heading],[panel.Description,layout.CopyY,m.Copy],
-        [panel.ListHeading,layout.ListY,m.ListHeading],[panel.Help,layout.HelpY,m.Help],
-        [panel.Detail,layout.DetailY,m.Detail]]
+        [panel.ListHeading,layout.ListY,m.ListHeading],[panel.Help,layout.HelpY,Max(1,m.Help)],
+        [panel.Detail,layout.DetailY,Max(1,m.Detail)]]
         CTBookMoveText(panel, part[1], 525, part[2], 355, part[3])
     ruleScale := CTBookScale(panel)
     titleExtent := MeasureAccessibleSingleLineText(panel.ListHeading, panel.ListHeading.Text)
@@ -386,16 +386,19 @@ RenderNativeTrainerBookPanel(panel, snapshot, pageNumber, selectedId, activeId, 
         panel.EmptyTitle.Text := unavailable ? "Trainer data unavailable" : "No Trainers Found"
         panel.Empty.Text := unavailable ? "Trainer data could not be read. Existing data was not changed." : CTBookEmptyCopy()
         panel.Detail.Text := ""
+        ; The tick and inline controls identify the selection. Only actual
+        ; worker status is retained, not the redundant selected-name caption.
         for row in state.Rows
-            if row.Selected
-                panel.Detail.Text := waiting ? "Waiting for game session"
-                    : CTBookDetailCaption(panel, row.CanStop ? "Running: " : "Selected: ", row.Name)
+            if row.CanStop
+                panel.Detail.Text := waiting ? "Waiting for game session" : ""
         panel.PageLabel.Text := "Page " state.Page " / " state.Pages
-        reflow := CTBookReflow(panel), layout := reflow.Geometry, m := reflow.Metrics
+        reflow := CTBookReflow(panel, !!snapshot.Profiles.Length), layout := reflow.Geometry, m := reflow.Metrics
         panel.State := state
-        for control in [panel.Heading, panel.Description, panel.ListHeading, panel.Help,
-            panel.Detail, panel.Previous, panel.Next, panel.PageLabel, panel.Create, panel.Settings]
+        for control in [panel.Heading, panel.Description, panel.ListHeading,
+            panel.Previous, panel.Next, panel.PageLabel, panel.Create, panel.Settings]
             SetBookControlVisible(control, true)
+        SetBookControlVisible(panel.Help, !!snapshot.Profiles.Length)
+        SetBookControlVisible(panel.Detail, panel.Detail.Text != "")
         for control in [panel.EmptyFrame, panel.EmptyIcon, panel.EmptyTitle, panel.Empty]
             SetBookControlVisible(control, !snapshot.Profiles.Length)
         for index, controls in panel.Rows
