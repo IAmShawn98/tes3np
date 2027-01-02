@@ -918,7 +918,11 @@ RenderButtonFace(wParam, lParam, *)
         else if !isDiscordName && !isLabel && !isCharacterName
             PaintButtonArtwork(graphics, face, width, height, shift)
         if isSquareSlot && face.HasOwnProp("TrainerSlotIcon") && face.TrainerSlotIcon != ""
-            PaintTrainerPotionIcon(graphics, face, width, height)
+        {
+            size := Max(1, Floor(Min(width, height) * 0.64))
+            PaintTrainerIconArtwork(graphics, face.TrainerImages, face.TrainerSlotIcon,
+                (width - size) // 2, (height - size) // 2, size)
+        }
         DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
         font := DllCall("SendMessageW", "Ptr", handle, "UInt", 0x31, "Ptr", 0, "Ptr", 0, "Ptr")
         oldFont := DllCall("SelectObject", "Ptr", dc, "Ptr", font, "Ptr")
@@ -978,21 +982,12 @@ RenderButtonFace(wParam, lParam, *)
         }
         else if isSquareSlot && face.HasOwnProp("TrainerSlotDigit")
         {
-            ; Draw the digit/direction independently of its optional label:
-            ; long user labels never shrink or obscure key numbers.
-            hasDecor := face.TrainerSlotIcon != "" || face.TrainerSlotLabel != ""
-            topHeight := hasDecor ? height // 2 : height
-            NumPut("Int", 3, "Int", 0, "Int", width - 3, "Int", topHeight, bounds)
-            DllCall("DrawTextW", "Ptr", dc, "WStr", face.TrainerSlotDigit
-                . (face.TrainerSlotMarker != "" ? " " face.TrainerSlotMarker : ""),
-                "Int", -1, "Ptr", bounds, "UInt", 0x8825)
-            if face.TrainerSlotLabel != ""
-            {
-                left := face.TrainerSlotIcon != "" ? Round(width * 0.32) : 3
-                NumPut("Int", left, "Int", topHeight, "Int", width - 3, "Int", height - 2, bounds)
-                DllCall("DrawTextW", "Ptr", dc, "WStr", face.TrainerSlotLabel,
+            ; Icon-bearing cells use the whole square for their artwork.
+            ; The native caption still exposes the key and marker to input/accessibility.
+            if face.TrainerSlotIcon = ""
+                DllCall("DrawTextW", "Ptr", dc, "WStr", face.TrainerSlotDigit
+                    . (face.TrainerSlotMarker != "" ? " " face.TrainerSlotMarker : ""),
                     "Int", -1, "Ptr", bounds, "UInt", 0x8825)
-            }
         }
         else if !isDiscordPortrait
         {
@@ -1223,41 +1218,47 @@ PaintSquareSlotArtwork(graphics, face, width, height)
     }
 }
 
-; Original geometric prototype artwork. Identifiers are data, not asset
-; paths, so user-supplied potion artwork can replace this renderer later.
-PaintTrainerPotionIcon(graphics, face, width, height)
+; Render the same local authorized art in the slot and chooser, retaining
+; its square aspect ratio and using nearest-neighbor at compact sizes.
+PaintTrainerIconArtwork(graphics, images, id, x, y, size)
 {
-    palette := Map("potion-red", 0xFFB94445, "potion-blue", 0xFF4786C9, "potion-green", 0xFF61A65F)
-    if !palette.Has(face.TrainerSlotIcon)
+    if images.Has(id)
+    {
+        DllCall("gdiplus\GdipSetInterpolationMode", "Ptr", graphics, "Int", 5)
+        DllCall("gdiplus\GdipDrawImageRectI", "Ptr", graphics, "Ptr", images[id].Image,
+            "Int", x, "Int", y, "Int", size, "Int", size)
+        DllCall("gdiplus\GdipSetInterpolationMode", "Ptr", graphics, "Int", 7)
         return
-    size := Max(8, Floor(Min(width,height) * 0.28))
-    x := face.TrainerSlotLabel != "" ? Max(3, Round(width * 0.03)) : (width - size) // 2
-    y := height * 3 // 4 - size // 2
-    brushes := []
+    }
+    ; Missing local art is explicit and safe: navigation remains recognizable,
+    ; and unavailable decorative images are not substituted with counterfeit art.
+    font := 0, family := 0, brush := 0, format := 0
     try
     {
-        for color in [0xFFD8CDAF, palette[face.TrainerSlotIcon], 0xFFDDC08C, 0xFFDDE9E3]
-        {
-            brush := 0
-            if DllCall("gdiplus\GdipCreateSolidFill", "UInt", color, "Ptr*", &brush)
-                return
-            brushes.Push(brush)
-        }
-        ; Glass flask, colored liquid, cork, and a small glass highlight.
-        DllCall("gdiplus\GdipFillEllipseI", "Ptr", graphics, "Ptr", brushes[1],
-            "Int", x, "Int", y + size // 3, "Int", size, "Int", Max(3, size * 2 // 3))
-        DllCall("gdiplus\GdipFillEllipseI", "Ptr", graphics, "Ptr", brushes[2],
-            "Int", x + 1, "Int", y + size // 2, "Int", Max(2, size - 2), "Int", Max(2, size // 2 - 1))
-        DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", brushes[1],
-            "Int", x + size // 3, "Int", y + 1, "Int", Max(2,size // 3), "Int", Max(2,size // 2))
-        DllCall("gdiplus\GdipFillRectangleI", "Ptr", graphics, "Ptr", brushes[3],
-            "Int", x + size // 4, "Int", y, "Int", Max(2,size // 2), "Int", Max(2,size // 5))
-        DllCall("gdiplus\GdipFillEllipseI", "Ptr", graphics, "Ptr", brushes[4],
-            "Int", x + size // 5, "Int", y + size // 2, "Int", Max(1,size // 6), "Int", Max(2,size // 4))
+        if DllCall("gdiplus\GdipCreateFontFamilyFromName", "WStr", LauncherThemeFont(), "Ptr", 0, "Ptr*", &family)
+            || DllCall("gdiplus\GdipCreateFont", "Ptr", family, "Float", Max(8, size * 0.66), "Int", 0, "Int", 2, "Ptr*", &font)
+            || DllCall("gdiplus\GdipCreateSolidFill", "UInt", 0xFFC5A45C, "Ptr*", &brush)
+            || DllCall("gdiplus\GdipCreateStringFormat", "Int", 0, "UShort", 0, "Ptr*", &format)
+            return
+        DllCall("gdiplus\GdipSetStringFormatAlign", "Ptr", format, "Int", 1)
+        DllCall("gdiplus\GdipSetStringFormatLineAlign", "Ptr", format, "Int", 1)
+        area := Buffer(16, 0)
+        NumPut("Float", x, "Float", y, "Float", size, "Float", size, area)
+        symbol := id = "previous-page" ? "<" : id = "next-page" ? ">" : "?"
+        DllCall("gdiplus\GdipDrawString", "Ptr", graphics, "WStr", symbol, "Int", 1,
+            "Ptr", font, "Ptr", area, "Ptr", format, "Ptr", brush)
     }
     finally
-        for brush in brushes
+    {
+        if format
+            DllCall("gdiplus\GdipDeleteStringFormat", "Ptr", format)
+        if brush
             DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
+        if font
+            DllCall("gdiplus\GdipDeleteFont", "Ptr", font)
+        if family
+            DllCall("gdiplus\GdipDeleteFontFamily", "Ptr", family)
+    }
 }
 
 

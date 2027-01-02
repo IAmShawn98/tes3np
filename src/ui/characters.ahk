@@ -2053,9 +2053,10 @@ RemoveVisibleProfile(position, *)
     finally EndInterfaceUpdate()
 }
 
-AddThemedEdit(owner, options, value := "")
+AddThemedEdit(owner, options, value := "", dark := false)
 {
-    return owner.Add("Edit", options " BackgroundE2CEA2 c382314 -E0x200 +Border", value)
+    return owner.Add("Edit", options (dark ? " Background171008 cEDE1C9" : " BackgroundE2CEA2 c382314")
+        . " -E0x200 +Border", value)
 }
 
 WipeCharacterData(*)

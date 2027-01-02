@@ -719,9 +719,38 @@ CTNameValid(name)
 
 ; Optional presentation metadata, separate from the executable plan.
 ; Physical page indexes are stable: new drafts never prepend pages.
+CTSlotChoices()
+{
+    return [{Id: "potion", Caption: "Potion"}, {Id: "water-breathing", Caption: "Water Breathing"},
+        {Id: "previous-page", Caption: "Previous Page"}, {Id: "next-page", Caption: "Next Page"}]
+}
+
 CTSlotIcons()
 {
-    return Map("potion-red", "Red potion", "potion-blue", "Blue potion", "potion-green", "Green potion")
+    ; Old saved prototype identifiers remain valid and round-trip unchanged.
+    icons := Map("potion-red", "Potion", "potion-blue", "Potion", "potion-green", "Potion")
+    for item in CTSlotChoices()
+        icons[item.Id] := item.Caption
+    return icons
+}
+
+CTSlotArtworkId(id)
+{
+    if id = "potion-red" || id = "potion-blue" || id = "potion-green"
+        return "potion"
+    return id
+}
+
+CTSlotDisplayIcon(info)
+{
+    ; A real page link has priority over optional visual decoration.
+    return info.Link < 0 ? "previous-page" : info.Link > 0 ? "next-page" : CTSlotArtworkId(info.Icon)
+}
+
+CTSlotDisplayName(info)
+{
+    id := CTSlotDisplayIcon(info), icons := CTSlotIcons()
+    return info.Label != "" ? info.Label : (icons.Has(id) ? icons[id] : "")
 }
 
 CTSlotDecorFormat(decor, plan)

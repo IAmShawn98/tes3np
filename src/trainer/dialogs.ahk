@@ -280,7 +280,7 @@ CTDialogField(popup, label, value, y, width, limit := 48, suffix := "", readOnly
 CTDialogFooter(popup, y, width, definitions, compact := false)
 {
     global ButtonFaces
-    inset := popup.TrainerPaper.Inset
+    inset := popup.HasOwnProp("TrainerPaper") ? popup.TrainerPaper.Inset : 22
     count := definitions.Length, gap := 12, w := Floor((width - 2 * inset - (count - 1) * gap) / count)
     buttons := [], height := 36
     for index, definition in definitions
@@ -325,6 +325,10 @@ CTDialogClose(context, *)
     if context.Closed
         return
     context.Closed := true
+    if context.HasOwnProp("IconPicker") && IsObject(context.IconPicker)
+        CTDialogCloseIconPicker(context.IconPicker)
+    if context.HasOwnProp("SlotMenu")
+        context.SlotMenu := 0
     if context.HasOwnProp("NameEditor")
         CTDialogDetachName(context)
     if context.HasOwnProp("ListEditor") && IsObject(context.ListEditor)
@@ -332,6 +336,8 @@ CTDialogClose(context, *)
     if context.ParentWasEnabled && DllCall("IsWindow", "Ptr", context.Owner.Hwnd)
         DllCall("EnableWindow", "Ptr", context.Owner.Hwnd, "Int", 1)
     CloseGoldNativePrompt(context.Gui)
+    if context.HasOwnProp("Images")
+        CTReleaseSlotImages(context.Images)
 }
 
 CTDialogError(context, message)
@@ -373,6 +379,10 @@ CTDialogBuildQuickGrid(context, y, width)
     }
     help.Move(, , , helpHeight)
     y += helpHeight + 10
+    ; Inline frame, behind the native cells; no independent window or focus.
+    padding := 7
+    frame := popup.Add("Text", "x" inset " y" y " w1 h1 BackgroundC5A45C", "")
+    fill := popup.Add("Text", "x" inset " y" y " w1 h1 Background10100E", "")
     slots := [], size := 40
     Loop 10
     {
@@ -380,6 +390,7 @@ CTDialogBuildQuickGrid(context, y, width)
         face := ButtonFaces[button.Hwnd]
         face.SquareSlot := true, face.SquareSelected := false, face.AccessibleWrappedButton := true
         face.TrainerSlot := true, face.NoAccessibleDownfit := true
+        face.TrainerImages := context.Images
         size := Max(size, MeasureAccessibleSingleLineText(button, "0 #10").Width + 10,
             MeasureAccessibleSingleLineText(button, "Ag").Height * 2 + 8)
         slots.Push(button)
@@ -390,7 +401,7 @@ CTDialogBuildQuickGrid(context, y, width)
     arrow := Max(38, MeasureAccessibleSingleLineText(left, "<").Width + 20,
         MeasureAccessibleSingleLineText(right, ">").Width + 20,
         MeasureAccessibleSingleLineText(left, "Ag").Height + 14)
-    available := inner - 2 * (arrow + arrowGap)
+    available := inner - 2 * (arrow + arrowGap + padding)
     fitted := Floor((available - 4 * gap) / 5)
     if fitted < size
         throw Error("Trainer Quick Keys cannot fit the selected text size.")
@@ -398,13 +409,26 @@ CTDialogBuildQuickGrid(context, y, width)
     size := Min(fitted, Max(size, Floor((inner * 0.42 - 4 * gap) / 5)))
     gridWidth := size * 5 + gap * 4
     start := (width - gridWidth) // 2
+    frame.Move(start - padding, y - padding, gridWidth + 2 * padding, 2 * size + gap + 2 * padding)
+    fill.Move(start - padding + 2, y - padding + 2, gridWidth + 2 * padding - 4, 2 * size + gap + 2 * padding - 4)
     for index, button in slots
         MoveStyledButton(button, start + Mod(index - 1, 5) * (size + gap),
             y + ((index - 1) // 5) * (size + gap), size, size)
     sideY := y + (size * 2 + gap - arrow) // 2
-    MoveStyledButton(left, start - arrowGap - arrow, sideY, arrow, arrow)
-    MoveStyledButton(right, start + gridWidth + arrowGap, sideY, arrow, arrow)
-    y += size * 2 + gap + 12
+    MoveStyledButton(left, start - padding - arrowGap - arrow, sideY, arrow, arrow)
+    MoveStyledButton(right, start + gridWidth + padding + arrowGap, sideY, arrow, arrow)
+    y += size * 2 + gap + padding + 6
+    SetAccessibleTextFont(popup, "s11 Norm c382314", LauncherThemeFont())
+    hover := AddBookLabel(popup, inset, y, inner, 24, "")
+    hoverH := Max(24, MeasureAccessibleSingleLineText(hover, "Ag").Height + 4)
+    hover.Move(, , , hoverH)
+    hoverFace := ButtonFaces[hover.Hwnd]
+    hoverFace.CharacterName := true, hoverFace.CharacterNameStart := 0
+    hoverFace.CharacterNameOffset := 0, hoverFace.CharacterNameOverflow := 0
+    hoverFace.NoAccessibleDownfit := true
+    for button in slots
+        ButtonFaces[button.Hwnd].TrainerHoverLabel := hover
+    y += hoverH + 6
     w := (inner - 12) // 2
     previous := AddStyledButton(popup, inset, y, w, 35, "(<) Assign Previous", CTDialogGridAction.Bind(context, "previous"))
     next := AddStyledButton(popup, inset + 12 + w, y, w, 35, "Assign Next (>)", CTDialogGridAction.Bind(context, "next"))
@@ -421,7 +445,7 @@ CTDialogBuildQuickGrid(context, y, width)
     MoveStyledButton(previous, groupX, y, w, h), MoveStyledButton(next, groupX + 12 + w, y, w, h)
     ButtonFaces[previous.Hwnd].AccessibleWrappedButton := true
     ButtonFaces[next.Hwnd].AccessibleWrappedButton := true
-    context.Grid := {Heading: heading, Help: help, Slots: slots, Left: left, Right: right, Previous: previous, Next: next}
+    context.Grid := {Heading: heading, Help: help, Slots: slots, Frame: frame, Hover: hover, Left: left, Right: right, Previous: previous, Next: next}
     popup.OnEvent("ContextMenu", CTDialogSlotMenu.Bind(context))
     CTDialogRefreshGrid(context)
     CTPaperOutline(popup, frameX, frameY, width - 2 * frameX, y + h + 12 - frameY)
@@ -438,12 +462,14 @@ CTDialogRefreshGrid(context)
         button := grid.Slots[index]
         ; Native text contains the full label; the shared painter clips it
         ; visually to a single line without shrinking the requested font.
+        name := CTSlotDisplayName(slot)
         button.Text := slot.Digit (slot.Marker != "" ? " " slot.Marker : "")
-            . (slot.Label != "" ? Chr(10) slot.Label : "")
+            . (name != "" ? Chr(10) name : "")
         face := ButtonFaces[button.Hwnd]
         face.SquareSelected := slot.Selected
         face.TrainerSlotDigit := slot.Digit, face.TrainerSlotMarker := slot.Marker
-        face.TrainerSlotIcon := slot.Icon, face.TrainerSlotLabel := slot.Label
+        face.TrainerSlotIcon := CTSlotDisplayIcon(slot), face.TrainerSlotLabel := slot.Label
+        face.TrainerHoverText := name != "" ? slot.Digit ": " name (slot.Marker != "" ? " (" slot.Marker ")" : "") : ""
         button.Enabled := slot.Enabled
         DllCall("InvalidateRect", "Ptr", button.Hwnd, "Ptr", 0, "Int", 0)
     }
@@ -468,7 +494,7 @@ CTDialogGridAction(context, action, *)
 ; Native context menu is scoped to these ten HWNDs and the current draft page.
 CTDialogSlotMenu(context, gui, control, item, isRightClick, x, y)
 {
-    if context.Closed || !context.CanEdit.Call() || context.Draft.Direction || !IsObject(control)
+    if context.Closed || IsObject(context.IconPicker) || !context.CanEdit.Call() || context.Draft.Direction || !IsObject(control)
         return
     slot := 0
     for index, button in context.Grid.Slots
@@ -476,14 +502,16 @@ CTDialogSlotMenu(context, gui, control, item, isRightClick, x, y)
             slot := index
     if !slot
         return
-    slotMenu := CTDialogBuildSlotMenu(context, slot)
-    slotMenu.Show()
+    ; AHK dispatches the command after native menu dismissal. Keep the
+    ; Menu and its bound callbacks alive for the full draft lifetime.
+    context.SlotMenu := CTDialogBuildSlotMenu(context, slot)
+    context.SlotMenu.Show()
 }
 
 CTDialogBuildSlotMenu(context, slot)
 {
     state := CTDraftGridState(context.Draft), info := state.Slots[slot], page := context.Draft.Page
-    slotMenu := Menu(), icons := Menu()
+    slotMenu := Menu()
     slotMenu.Add(info.Selected && !info.Link ? "Remove Quick Key action" : "Toggle Quick Key action",
         CTDialogSlotCommand.Bind(context, page, slot, "toggle"))
     if info.Link
@@ -501,10 +529,7 @@ CTDialogBuildSlotMenu(context, slot)
             slotMenu.Disable("Remove page key")
     }
     slotMenu.Add()
-    for id, label in CTSlotIcons()
-        icons.Add(label, CTDialogSlotCommand.Bind(context, page, slot, "icon", id))
-    slotMenu.Add("Potion icon", icons)
-    slotMenu.Add("Set label...", CTDialogSlotCommand.Bind(context, page, slot, "label"))
+    slotMenu.Add("Choose Icon", CTDialogSlotCommand.Bind(context, page, slot, "choose"))
     slotMenu.Add("Clear icon", CTDialogSlotCommand.Bind(context, page, slot, "icon", ""))
     slotMenu.Add("Clear label", CTDialogSlotCommand.Bind(context, page, slot, "clear-label"))
     if info.Icon = ""
@@ -520,7 +545,7 @@ CTDialogSlotCommand(context, page, slot, command, value := "", *)
     try
     {
         CTDialogRequireIdle(context)
-        if context.Draft.Page != page || context.Draft.Direction
+        if context.Draft.Page != page || context.Draft.Direction || IsObject(context.IconPicker)
             return
         switch command
         {
@@ -530,21 +555,213 @@ CTDialogSlotCommand(context, page, slot, command, value := "", *)
             case "remove": CTDraftRemoveSlotLink(context.Draft, slot)
             case "icon": CTDraftSetSlotDecor(context.Draft, slot, "Icon", value)
             case "clear-label": CTDraftSetSlotDecor(context.Draft, slot, "Label", "")
-            case "label":
-                info := CTDraftGridState(context.Draft).Slots[slot]
-                context.Gui.Opt("+OwnDialogs")
-                answer := InputBox("Enter a label (up to 32 characters).", "Quick Key " info.Digit, "w360 h135", info.Label)
-                if answer.Result != "OK"
-                    return
-                CTDialogRequireIdle(context)
-                if context.Draft.Page != page || context.Draft.Direction
-                    return
-                CTDraftSetSlotDecor(context.Draft, slot, "Label", Trim(answer.Value))
+            case "choose":
+                CTDialogOpenIconPicker(context, page, slot)
+                return
         }
         CTDialogRefreshGrid(context)
     }
     catch as err
         CTDialogError(context, err.Message)
+}
+
+; Local artwork is optional, fixed-name, bounded, read-only and never fetched.
+CTLoadSlotImages()
+{
+    global AppDataDirectory
+    InitButtonPainter()
+    images := Map(), folder := AppDataDirectory "\trainer\icons"
+    if !LauncherPlainDirectoryPath(folder)
+        return images
+    for choice in CTSlotChoices()
+    {
+        try
+        {
+            artwork := CTLoadSlotImage(folder "\" choice.Id ".png")
+            if IsObject(artwork)
+                images[choice.Id] := artwork
+        }
+    }
+    return images
+}
+
+CTSlotPngDimension(bytes, offset)
+{
+    return NumGet(bytes, offset, "UChar") * 16777216 + NumGet(bytes, offset + 1, "UChar") * 65536
+        + NumGet(bytes, offset + 2, "UChar") * 256 + NumGet(bytes, offset + 3, "UChar")
+}
+
+CTLoadSlotImage(path)
+{
+    handle := OpenLauncherPlainReadHandle(path)
+    if handle = -1
+        return 0
+    try
+    {
+        length := 0, read := 0
+        if !DllCall("GetFileSizeEx", "Ptr", handle, "Int64*", &length) || length < 33 || length > 65536
+            return 0
+        bytes := Buffer(length)
+        if !DllCall("ReadFile", "Ptr", handle, "Ptr", bytes, "UInt", length, "UInt*", &read, "Ptr", 0)
+            || read != length || NumGet(bytes, 0, "UInt") != 0x474E5089
+            || NumGet(bytes, 4, "UInt") != 0x0A1A0A0D || NumGet(bytes, 12, "UInt") != 0x52444849
+            return 0
+        width := CTSlotPngDimension(bytes, 16), height := CTSlotPngDimension(bytes, 20)
+        if width != height || width < 8 || width > 128
+            return 0
+    }
+    finally
+        DllCall("CloseHandle", "Ptr", handle)
+    stream := DllCall("shlwapi\SHCreateMemStream", "Ptr", bytes, "UInt", length, "Ptr")
+    if !stream
+        return 0
+    image := 0, w := 0, h := 0, accepted := false
+    try
+    {
+        if DllCall("gdiplus\GdipCreateBitmapFromStream", "Ptr", stream, "Ptr*", &image)
+            || DllCall("gdiplus\GdipGetImageWidth", "Ptr", image, "UInt*", &w)
+            || DllCall("gdiplus\GdipGetImageHeight", "Ptr", image, "UInt*", &h) || w != width || h != height
+            return 0
+        accepted := true
+        return {Image: image, Stream: stream}
+    }
+    finally
+    {
+        if !accepted
+        {
+            if image
+                DllCall("gdiplus\GdipDisposeImage", "Ptr", image)
+            ObjRelease(stream)
+        }
+    }
+}
+
+CTReleaseSlotImages(images)
+{
+    for _, artwork in images
+    {
+        DllCall("gdiplus\GdipDisposeImage", "Ptr", artwork.Image)
+        ObjRelease(artwork.Stream)
+    }
+    images.Clear()
+}
+
+CTDialogOpenIconPicker(context, page, slot)
+{
+    global LauncherMorrowindFont, ButtonFaces
+    CTDialogRequireIdle(context)
+    if context.Draft.Page != page || context.Draft.Direction || IsObject(context.IconPicker)
+        return
+    info := CTDraftGridState(context.Draft).Slots[slot], choices := CTSlotChoices()
+    width := CTParchmentWidth(context.Gui, 420, 480)
+    popup := CreateGoldNativePrompt(context.Gui, "tes3np - Choose Icon", width, 300)
+    picker := {Gui: popup, Context: context, Page: page, Slot: slot, Choices: choices,
+        Images: context.Images, Closed: false, Busy: false, Child: 0, DrawHandles: [],
+        Subclasses: [], ScrollBars: [], SubclassCallback: 0, ParentDrawCallback: 0, ParentDrawHandle: 0,
+        ParentWasEnabled: false, SelectedIcon: info.Icon, DefaultLabel: "", Buttons: Map()}
+    context.IconPicker := picker
+    try
+    {
+        x := 22, lane := width - 2 * x, y := 18
+        SetAccessibleTextFont(popup, "s15 Bold cC5A45C", LauncherMorrowindFont)
+        heading := AddGoldPromptCopyControl(popup, x, y, lane, 32, "Choose Icon - Quick Key " info.Digit, true)
+        y += 32 + heading.ExtraHeight + 8
+        SetAccessibleTextFont(popup, "s11 Norm cEDE1C9", LauncherThemeFont())
+        captions := [], selected := 0
+        for index, choice in choices
+        {
+            captions.Push(choice.Caption)
+            if CTSlotArtworkId(info.Icon) = choice.Id
+                selected := index, picker.DefaultLabel := choice.Caption
+        }
+        picker.Rows := popup.Add("ListBox", "x" x " y" y " w" lane " h140 +0x0010 +0x0040 +0x0100 -0x200000 -0x100000 Background171008 cEDE1C9", captions)
+        rowH := Max(40, MeasureAccessibleSingleLineText(picker.Rows, "Ag").Height + 16)
+        listH := rowH * Min(4, choices.Length) + 4
+        picker.Rows.Move(x, y, lane, listH)
+        picker.ScrollBars.Push(NativeListScrollCreate(picker, picker.Rows, x + lane - 20, y, listH))
+        if selected
+            picker.Rows.Choose(selected)
+        y += listH + 13
+        label := AddGoldPromptCopyControl(popup, x, y, lane, 24, "Display name", false)
+        y += 24 + label.ExtraHeight + 4
+        picker.Edit := AddThemedEdit(popup, "x" x " y" y " w" lane " h32 Limit32 -Multi", info.Label != "" ? info.Label : picker.DefaultLabel, true)
+        editH := Max(32, MeasureAccessibleSingleLineText(picker.Edit, "Ag").Height + 10)
+        picker.Edit.Move(, , , editH)
+        y += editH + 12
+        ; Shared measured themed footer and native prompt lifecycle.
+        y := CTDialogFooter(popup, y, width, [["Apply", CTDialogApplyIconPicker.Bind(picker)],
+            ["Cancel", CTDialogCloseIconPicker.Bind(picker)]], true)
+        for _, face in ButtonFaces
+            if face.Gui = popup && !face.HasOwnProp("IsLabel")
+                picker.Buttons[face.Control.Text] := face.Control
+        popup.NativePromptHeight := y + 18
+        popup.NativePromptBackground.Move(, , , popup.NativePromptHeight - 4)
+        picker.Rows.OnEvent("Change", CTDialogIconPickChanged.Bind(picker))
+        popup.OnEvent("Close", CTDialogCloseIconPicker.Bind(picker))
+        popup.OnEvent("Escape", CTDialogCloseIconPicker.Bind(picker))
+        NativeIconChoiceAttach(picker)
+        picker.ParentWasEnabled := !!DllCall("IsWindowEnabled", "Ptr", context.Gui.Hwnd)
+        DllCall("EnableWindow", "Ptr", context.Gui.Hwnd, "Int", 0)
+        ShowGoldNativePrompt(popup)
+        scale := popup.HasOwnProp("OwnedContentScale") ? popup.OwnedContentScale : 1
+        DllCall("SendMessageW", "Ptr", picker.Rows.Hwnd, "UInt", 0x01A0, "Ptr", 0, "Ptr", Max(12, Round(rowH * scale)))
+        NativeListScrollSync(picker.ScrollBars[1])
+        return picker
+    }
+    catch
+    {
+        CTDialogCloseIconPicker(picker)
+        throw
+    }
+}
+
+CTDialogIconPickChanged(picker, *)
+{
+    if picker.Closed || !picker.Rows.Value
+        return
+    choice := picker.Choices[picker.Rows.Value]
+    if picker.Edit.Value = "" || picker.Edit.Value = picker.DefaultLabel
+        picker.Edit.Value := choice.Caption
+    picker.SelectedIcon := choice.Id, picker.DefaultLabel := choice.Caption
+}
+
+CTDialogApplyIconPicker(picker, *)
+{
+    context := picker.Context
+    try
+    {
+        CTDialogRequireIdle(context)
+        if picker.Closed || context.Draft.Page != picker.Page || context.Draft.Direction
+            return
+        label := Trim(picker.Edit.Value)
+        ; The default is derived from the icon; store only user-customized text.
+        if label = picker.DefaultLabel
+            label := ""
+        CTDraftSetSlotAppearance(context.Draft, picker.Slot, picker.SelectedIcon, label)
+        CTDialogCloseIconPicker(picker)
+        CTDialogRefreshGrid(context)
+    }
+    catch as err
+    {
+        if !picker.Closed
+        {
+            picker.Gui.Opt("+OwnDialogs")
+            MsgBox(err.Message, "Choose Icon", "Icon!")
+        }
+    }
+}
+
+CTDialogCloseIconPicker(picker, *)
+{
+    if picker.Closed
+        return
+    picker.Closed := true, context := picker.Context
+    try NativeListV2DetachControls(picker)
+    try CloseGoldNativePrompt(picker.Gui)
+    try NativeListV2ReleaseCallback(picker)
+    context.IconPicker := 0
+    if !context.Closed && picker.ParentWasEnabled && DllCall("IsWindow", "Ptr", context.Gui.Hwnd)
+        DllCall("EnableWindow", "Ptr", context.Gui.Hwnd, "Int", 1)
 }
 
 ; The name belongs to the disposable draft until the main Trainer save.
@@ -696,9 +913,10 @@ CTOpenTrainerEditor(owner, snapshot, id, canEdit, changed, labels := 0)
     width := CTParchmentWidth(owner, 780, 780)
     popup := CTParchmentPrompt(owner, id ? "Edit Trainer" : "Create Trainer", width, 820)
     context := {Gui: popup, Owner: owner, Draft: draft, CanEdit: canEdit, Changed: changed,
-        Labels: labels, Edits: Map(), ListEditor: 0, Closed: false, ParentWasEnabled: false}
+        Labels: labels, Edits: Map(), ListEditor: 0, IconPicker: 0, SlotMenu: 0, Images: Map(), Closed: false, ParentWasEnabled: false}
     try
     {
+        context.Images := CTLoadSlotImages()
         y := CTDialogTitle(popup, id ? "Edit Trainer" : "Create Trainer", width)
         y := CTDialogBuildName(context, y, width)
         y := CTDialogBuildQuickGrid(context, y, width)

@@ -154,13 +154,23 @@ CTDraftRemoveSlotLink(draft, slot)
 
 CTDraftSetSlotDecor(draft, slot, field, value)
 {
-    if draft.Direction || slot < 1 || slot > 10 || (field != "Icon" && field != "Label")
+    if slot < 1 || slot > 10 || (field != "Icon" && field != "Label")
+        throw Error("Quick Key appearance is unavailable.")
+    info := CTDraftGridState(draft).Slots[slot]
+    CTDraftSetSlotAppearance(draft, slot, field = "Icon" ? value : info.Icon,
+        field = "Label" ? value : info.Label)
+}
+
+; The chooser adopts both fields together, after the existing bounded wire
+; validation. A rejected label cannot leave an icon partially applied.
+CTDraftSetSlotAppearance(draft, slot, icon, label)
+{
+    if draft.Direction || slot < 1 || slot > 10
         throw Error("Quick Key appearance is unavailable.")
     digit := CTDraftGridState(draft).Slots[slot].Digit, key := draft.Page ":" digit
     candidate := ParseMacroQuickKeyPlan(FormatMacroQuickKeyPlan(draft.Plan))
     decor := draft.Decor.Clone()
-    item := decor.Has(key) ? decor[key].Clone() : {Icon: "", Label: ""}
-    item.%field% := value
+    item := {Icon: icon, Label: label}
     if item.Icon = "" && item.Label = ""
     {
         if decor.Has(key)

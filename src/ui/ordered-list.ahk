@@ -125,6 +125,8 @@ PaintNativeListV2(wParam, lParam)
     dc := NumGet(lParam, A_PtrSize = 8 ? 32 : 24, "Ptr"), offset := A_PtrSize = 8 ? 40 : 28
     left := NumGet(lParam, offset, "Int"), top := NumGet(lParam, offset + 4, "Int")
     right := NumGet(lParam, offset + 8, "Int"), bottom := NumGet(lParam, offset + 12, "Int")
+    if entry.Role = "icon-picker"
+        return PaintNativeIconChoiceRow(editor, index, state, dc, handle, left, top, right, bottom)
     isChoice := entry.Role = "choice", heading := false, caption := ""
     if isChoice && index <= editor.ChoiceRows.Length
     {
@@ -271,7 +273,7 @@ NativeListV2SubclassProc(handle, message, wParam, lParam, subclassId, data)
             if registry.Has(handle)
             {
                 entry := registry[handle], editor := entry.Editor
-                if entry.Role = "rows" && entry.HasOwnProp("ListIndex") && editor.HasOwnProp("ScrollBars")
+                if (entry.Role = "rows" || entry.Role = "icon-picker") && entry.HasOwnProp("ListIndex") && editor.HasOwnProp("ScrollBars")
                     NativeListScrollSync(editor.ScrollBars[entry.ListIndex])
             }
         }
@@ -287,7 +289,7 @@ NativeListV2HandleMessage(handle, message, wParam, lParam)
         entry := registry[handle], editor := entry.Editor
         if entry.HasOwnProp("ScrollBar")
             return NativeListScrollMessage(entry, handle, message, wParam, lParam)
-        if entry.Role = "rows" && entry.HasOwnProp("ListIndex") && editor.HasOwnProp("ScrollBars")
+        if (entry.Role = "rows" || entry.Role = "icon-picker") && entry.HasOwnProp("ListIndex") && editor.HasOwnProp("ScrollBars")
             && message = 0x020A && !editor.Closed && !editor.Busy && !IsObject(editor.Child)
         {
             bar := editor.ScrollBars[entry.ListIndex]
@@ -399,6 +401,80 @@ NativeListV2ParentDrawProc(handle, message, wParam, lParam, subclassId, data)
         }
     }
     return DllCall("comctl32\DefSubclassProc", "Ptr", handle, "UInt", message, "Ptr", wParam, "Ptr", lParam, "Ptr")
+}
+
+; Shared single native list with image-and-caption rows. The picker has
+; no action-list drag/edit/remove semantics; native selection stays intact.
+NativeIconChoiceAttach(editor)
+{
+    draw := NativeListV2DrawRegistry(), subclasses := NativeListV2SubclassRegistry()
+    draw[editor.Rows.Hwnd] := {Editor: editor, Role: "icon-picker"}
+    editor.DrawHandles := [editor.Rows.Hwnd]
+    editor.ScrollTexture := NativeListScrollLoadTexture()
+    entries := [[editor.Rows.Hwnd, "icon-picker"]]
+    for part in ["Up", "Track", "Down"]
+        entries.Push([editor.ScrollBars[1].%part%.Hwnd, "gold-" part])
+    editor.SubclassCallback := CallbackCreate(NativeListV2SubclassProc, , 6)
+    for item in entries
+    {
+        if !DllCall("comctl32\SetWindowSubclass", "Ptr", item[1], "Ptr", editor.SubclassCallback,
+            "UPtr", 0x4C32, "UPtr", 0, "Int")
+            throw OSError()
+        editor.Subclasses.Push(item[1])
+        subclasses[item[1]] := {Editor: editor, Role: item[2], ListIndex: 1}
+        if InStr(item[2], "gold-") = 1
+            subclasses[item[1]].ScrollBar := editor.ScrollBars[1]
+    }
+    editor.ParentDrawCallback := CallbackCreate(NativeListV2ParentDrawProc, "Fast", 6)
+    if !DllCall("comctl32\SetWindowSubclass", "Ptr", editor.Gui.Hwnd,
+        "Ptr", editor.ParentDrawCallback, "UPtr", 0x4C33, "UPtr", 0, "Int")
+        throw OSError()
+    editor.ParentDrawHandle := editor.Gui.Hwnd
+}
+
+PaintNativeIconChoiceRow(editor, index, state, dc, handle, left, top, right, bottom)
+{
+    active := index >= 1 && index <= editor.Choices.Length, selected := active && (state & 1)
+    NativeGoldScrollFill(dc, left, top, right, bottom, selected ? 0x244359 : 0x081017)
+    if !active
+        return true
+    row := editor.Choices[index], h := bottom - top
+    if selected
+    {
+        NativeGoldScrollFill(dc, left, top, right, top + 1, 0x5CA4C5)
+        NativeGoldScrollFill(dc, left, bottom - 1, right, bottom, 0x5CA4C5)
+        NativeGoldScrollFill(dc, left, top, left + 1, bottom, 0x5CA4C5)
+        NativeGoldScrollFill(dc, right - 1, top, right, bottom, 0x5CA4C5)
+    }
+    size := Max(1, h - Max(6, h // 5)), x := left + Max(5, h // 7), y := top + (h - size) // 2
+    saved := DllCall("gdi32\SaveDC", "Ptr", dc, "Int")
+    if !saved
+        return true
+    graphics := 0
+    try
+    {
+        font := DllCall("SendMessageW", "Ptr", handle, "UInt", 0x31, "Ptr", 0, "Ptr", 0, "Ptr")
+        if font
+            DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", font)
+        DllCall("gdi32\SetBkMode", "Ptr", dc, "Int", 1)
+        DllCall("gdi32\SetTextColor", "Ptr", dc, "UInt", 0xC9E1ED)
+        if !DllCall("gdiplus\GdipCreateFromHDC", "Ptr", dc, "Ptr*", &graphics)
+        {
+            PaintTrainerIconArtwork(graphics, editor.Images, row.Id, x, y, size)
+            DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics), graphics := 0
+        }
+        bounds := NativeListV2Rect(x + size + Max(8, h // 5), top, right - 4, bottom)
+        DllCall("user32\DrawTextW", "Ptr", dc, "WStr", row.Caption, "Int", -1, "Ptr", bounds, "UInt", 0x8824)
+        if state & 0x10
+            DllCall("user32\DrawFocusRect", "Ptr", dc, "Ptr", NativeListV2Rect(left, top, right, bottom))
+    }
+    finally
+    {
+        if graphics
+            DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
+        DllCall("gdi32\RestoreDC", "Ptr", dc, "Int", saved)
+    }
+    return true
 }
 
 NativeListV2AttachControls(editor)

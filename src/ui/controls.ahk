@@ -218,6 +218,7 @@ ResetThemedPointerState()
     ; press, hover, capture, or keyboard-focus handle across that transition.
     oldHover := HoverButton
     UpdateCharacterNameHover(oldHover, 0)
+    UpdateTrainerSlotHover(oldHover, 0)
     oldPress := PressedButton
     oldFocus := KeyboardFocusButton
     PressedButton := 0
@@ -275,6 +276,7 @@ UpdateButtonHover()
         if handle
             ShowButtonFace(handle)
     UpdateCharacterNameHover(previous, nextHover)
+    UpdateTrainerSlotHover(previous, nextHover)
 }
 
 ; The existing 30 ms pointer poll drives only the currently hovered
@@ -306,6 +308,46 @@ UpdateCharacterNameHover(previous, nextHover)
         face.CharacterNameOffset := offset
         DllCall("InvalidateRect", "Ptr", nextHover, "Ptr", 0, "Int", 0)
     }
+}
+
+UpdateTrainerSlotHover(previous, nextHover)
+{
+    global ButtonFaces
+    ; One existing pointer poll; no timer or moving HWND per slot.
+    if ButtonFaces.Has(previous) && previous != nextHover
+    {
+        old := ButtonFaces[previous]
+        if old.HasOwnProp("TrainerHoverLabel")
+            SetTrainerSlotHoverText(old.TrainerHoverLabel, "")
+    }
+    if !ButtonFaces.Has(nextHover)
+        return
+    face := ButtonFaces[nextHover]
+    if !face.HasOwnProp("TrainerHoverLabel")
+        return
+    label := face.TrainerHoverLabel
+    if !DllCall("IsWindowEnabled", "Ptr", face.Window) || !face.Control.Enabled
+    {
+        SetTrainerSlotHoverText(label, "")
+        return
+    }
+    SetTrainerSlotHoverText(label, face.HasOwnProp("TrainerHoverText") ? face.TrainerHoverText : "")
+    UpdateCharacterNameHover(label.Hwnd, label.Hwnd)
+}
+
+SetTrainerSlotHoverText(label, value)
+{
+    global ButtonFaces
+    if !ButtonFaces.Has(label.Hwnd) || !DllCall("IsWindow", "Ptr", label.Hwnd)
+        return
+    if label.Text = value
+        return
+    label.Text := value
+    face := ButtonFaces[label.Hwnd]
+    label.GetPos(, , &width)
+    face.CharacterNameOverflow := Max(0, MeasureAccessibleSingleLineText(label, value).Width - width + 4)
+    face.CharacterNameStart := 0, face.CharacterNameOffset := 0
+    DllCall("InvalidateRect", "Ptr", label.Hwnd, "Ptr", 0, "Int", 0)
 }
 
 PressButton(wParam, lParam, msg, hwnd)

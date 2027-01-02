@@ -54,6 +54,21 @@ CheckNativeTrainerDraft()
     CTDraftSetSlotDecor(draft, 2, "Label", "Other")
     CTDraftSetSlotDecor(draft, 2, "Label", "")
     CTFixtureRequireFailure(() => CTDraftSetSlotDecor(draft, 1, "Icon", "unknown"))
+    CTDraftSetSlotAppearance(draft, 2, "water-breathing", "Fish Pot Crate")
+    info := CTDraftGridState(draft).Slots[2]
+    if info.Icon != "water-breathing" || info.Label != "Fish Pot Crate" || CTSlotDisplayIcon(info) != "water-breathing"
+        throw Error("Quick Key chooser appearance did not stage both fields.")
+    CTFixtureRequireFailure(() => CTDraftSetSlotAppearance(draft, 2, "potion", "012345678901234567890123456789012"))
+    if CTDraftGridState(draft).Slots[2].Icon != "water-breathing"
+        throw Error("Invalid label partially replaced the chosen icon.")
+    CTDraftSetSlotAppearance(draft, 3, "previous-page", "")
+    if CTDraftGridState(draft).Slots[3].Link || FormatMacroQuickKeyPlan(draft.Plan) != savedPlan
+        throw Error("Decorative navigation icon changed the executable plan.")
+    CTDraftSetSlotAppearance(draft, 9, "potion", "Link label")
+    if CTSlotDisplayIcon(CTDraftGridState(draft).Slots[9]) != "next-page"
+        throw Error("Real navigation link lost its direction artwork.")
+    CTDraftSetSlotAppearance(draft, 3, "", "")
+    CTDraftSetSlotAppearance(draft, 9, "", "")
     CTDraftGridAction(draft, "right")
     CTDraftGridAction(draft, "right")
     CTDraftSetSlotDecor(draft, 1, "Icon", "potion-red")
@@ -77,6 +92,8 @@ CheckNativeTrainerDraft()
     CTDraftGridAction(edited, "slot1")
     if CTDraftGridState(edited).Slots[1].Icon != "potion-blue"
         || CTDraftGridState(edited).Slots[1].Label != "Fishing potion"
+        || CTDraftGridState(edited).Slots[2].Icon != "water-breathing"
+        || CTDraftGridState(edited).Slots[2].Label != "Fish Pot Crate"
         throw Error("Saved Quick Key appearance did not round-trip.")
     CTDraftSetSlotDecor(edited, 1, "Label", "")
     if copied.Profiles[1].Plan != record.Plan || copied.Profiles[1].Decor != record.Decor

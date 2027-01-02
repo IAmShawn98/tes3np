@@ -558,6 +558,109 @@ CTGuiFixtureEditorGeometry(context)
     }
 }
 
+; Actual native popup selection. A Win32 thread timer can run inside
+; TrackPopupMenu's modal message loop. Never click screen coordinates or
+; send global keys; require the exact live HMENU and same-process thread.
+CTGuiFixtureMenuTick(state, hwnd, message, id, elapsed)
+{
+    if state.Failed || !IsObject(state.Context.SlotMenu)
+        return
+    menu := state.Context.SlotMenu.Handle
+    window := 0
+    Loop 128
+    {
+        window := DllCall("FindWindowExW", "Ptr", 0, "Ptr", window, "WStr", "#32768", "Ptr", 0, "Ptr")
+        if !window
+            return
+        pid := 0
+        thread := DllCall("GetWindowThreadProcessId", "Ptr", window, "UInt*", &pid, "UInt")
+        if thread != state.Thread || pid != state.Pid || !DllCall("IsWindowVisible", "Ptr", window)
+            continue
+        if DllCall("SendMessageW", "Ptr", window, "UInt", 0x01E1, "Ptr", 0, "Ptr", 0, "Ptr") != menu
+            continue
+        if A_TickCount - state.Start > 2200
+        {
+            state.Failed := true
+            DllCall("EndMenu")
+            return
+        }
+        if state.Posted
+            return
+        count := DllCall("GetMenuItemCount", "Ptr", menu, "Int")
+        Loop count
+        {
+            position := A_Index - 1, caption := Buffer(256, 0)
+            DllCall("GetMenuStringW", "Ptr", menu, "UInt", position, "Ptr", caption, "Int", 128, "UInt", 0x400)
+            if StrGet(caption, "UTF-16") != state.Caption
+                continue
+            if DllCall("GetMenuState", "Ptr", menu, "UInt", position, "UInt", 0x400, "UInt") & 3
+            {
+                state.Failed := true
+                DllCall("EndMenu")
+                return
+            }
+            rect := Buffer(16, 0), point := Buffer(8, 0)
+            if !DllCall("GetMenuItemRect", "Ptr", 0, "Ptr", menu, "UInt", position, "Ptr", rect)
+                return
+            NumPut("Int", (NumGet(rect, 0, "Int") + NumGet(rect, 8, "Int")) // 2,
+                "Int", (NumGet(rect, 4, "Int") + NumGet(rect, 12, "Int")) // 2, point)
+            if !DllCall("ScreenToClient", "Ptr", window, "Ptr", point)
+                return
+            xy := (NumGet(point, 0, "Int") & 0xFFFF) | ((NumGet(point, 4, "Int") & 0xFFFF) << 16)
+            state.Posted := !!(DllCall("PostMessageW", "Ptr", window, "UInt", 0x0200, "Ptr", 0, "Ptr", xy)
+                && DllCall("PostMessageW", "Ptr", window, "UInt", 0x0201, "Ptr", 1, "Ptr", xy)
+                && DllCall("PostMessageW", "Ptr", window, "UInt", 0x0202, "Ptr", 0, "Ptr", xy))
+            return
+        }
+        state.Failed := true
+        DllCall("EndMenu")
+        return
+    }
+}
+
+CTGuiFixtureSelectSlotMenu(context, slot, caption, predicate)
+{
+    global AppDataDirectory
+    CTGuiFixtureAssert(A_Args.Length && A_Args[1] = "--check-trainer-gui"
+        && InStr(AppDataDirectory, A_Temp "\tes3np-launcher-check-") = 1,
+        "Native menu automation requires the disposable Trainer GUI fixture.")
+    handle := context.Grid.Slots[slot].Hwnd
+    CTGuiFixtureAssert(DllCall("IsWindowEnabled", "Ptr", context.Gui.Hwnd)
+        && DllCall("IsWindowVisible", "Ptr", handle), "Quick Key native menu owner not ready.")
+    rect := Buffer(16, 0)
+    DllCall("GetWindowRect", "Ptr", handle, "Ptr", rect)
+    xy := ((NumGet(rect, 0, "Int") + 5) & 0xFFFF) | (((NumGet(rect, 4, "Int") + 5) & 0xFFFF) << 16)
+    state := {Context: context, Caption: caption, Thread: DllCall("GetCurrentThreadId", "UInt"),
+        Pid: DllCall("GetCurrentProcessId", "UInt"), Posted: false, Failed: false, Start: A_TickCount}
+    callback := CallbackCreate(CTGuiFixtureMenuTick.Bind(state), "Fast", 4), timer := 0
+    WriteMenuSmokeProgress("STEP | Trainer | native slot menu: " caption " | START")
+    try
+    {
+        timer := DllCall("SetTimer", "Ptr", 0, "UPtr", 0, "UInt", 30, "Ptr", callback, "UPtr")
+        CTGuiFixtureAssert(timer && DllCall("PostMessageW", "Ptr", handle, "UInt", 0x007B, "Ptr", handle, "Ptr", xy),
+            "Could not post native context-menu request.")
+        CTGuiFixtureWait(() => state.Failed || (state.Posted && predicate.Call()), "Native slot menu did not execute: " caption)
+        CTGuiFixtureAssert(!state.Failed && state.Posted && predicate.Call(), "Native slot menu failed: " caption)
+    }
+    finally
+    {
+        if timer
+            DllCall("KillTimer", "Ptr", 0, "UPtr", timer)
+        CallbackFree(callback)
+    }
+    WriteMenuSmokeProgress("STEP | Trainer | native slot menu: " caption " | PASS")
+}
+
+CTGuiFixtureChooseIconRow(picker, index)
+{
+    h := DllCall("SendMessageW", "Ptr", picker.Rows.Hwnd, "UInt", 0x01A1, "Ptr", 0, "Ptr", 0, "Int")
+    xy := 8 | (((index - 1) * h + h // 2) << 16)
+    CTGuiFixtureAssert(h > 4 && DllCall("PostMessageW", "Ptr", picker.Rows.Hwnd, "UInt", 0x0201, "Ptr", 1, "Ptr", xy)
+        && DllCall("PostMessageW", "Ptr", picker.Rows.Hwnd, "UInt", 0x0202, "Ptr", 0, "Ptr", xy),
+        "Native icon row input failed.")
+    CTGuiFixtureWait(() => picker.SelectedIcon = picker.Choices[index].Id, "Native icon selection did not transfer.")
+}
+
 CTGuiFixtureEditor(controller)
 {
     global AppDataDirectory, ButtonFaces
@@ -570,6 +673,7 @@ CTGuiFixtureEditor(controller)
         && !context.NameEditor.Edit.Visible && context.NameEditor.Save.Visible && context.NameEditor.Save.Text = "Edit"
         && context.Grid.Slots.Length = 10, "Create Trainer did not open a named, empty ten-slot draft.")
     CTGuiFixtureEditorGeometry(context)
+    CTGuiFixtureAssert(context.Images.Count = 4, "Local icon fixture did not decode four square PNGs.")
     CTGuiFixtureCaption(context.Gui, context.NameEditor.Label, "default name", true)
     CTGuiFixtureOpenName(context)
     CTGuiFixtureTypeName(context, "Cancelled draft name")
@@ -585,12 +689,45 @@ CTGuiFixtureEditor(controller)
     CTGuiFixtureAssert((DllCall("GetMenuState", "Ptr", slotMenu.Handle, "UInt", 1, "UInt", 0x400, "UInt") & 3)
         && !(DllCall("GetMenuState", "Ptr", slotMenu.Handle, "UInt", 2, "UInt", 0x400, "UInt") & 3),
         "Native slot menu did not disable only Previous on Page 1.")
-    CTDialogSlotCommand(context, 1, 3, "icon", "potion-green")
-    CTGuiFixtureAssert(ButtonFaces[context.Grid.Slots[3].Hwnd].TrainerSlotIcon = "potion-green",
-        "Potion presentation did not reach the shared painter.")
-    CTDialogSlotCommand(context, 1, 9, "next")
+    CTGuiFixtureSelectSlotMenu(context, 3, "Choose Icon", () => IsObject(context.IconPicker))
+    picker := context.IconPicker
+    pickerHandles := CTGuiFixturePrompt(picker.Gui, context.Gui, false)
+    CTGuiFixtureChooseIconRow(picker, 1)
+    picker.Edit.Value := "Fish Pot XP"
+    CTGuiFixtureActivate(picker.Buttons["Apply"], () => picker.Closed, false, "Apply selected icon and custom name")
+    CTGuiFixtureAssertGone(pickerHandles)
+    info := CTDraftGridState(context.Draft).Slots[3]
+    CTGuiFixtureAssert(info.Icon = "potion" && info.Label = "Fish Pot XP"
+        && ButtonFaces[context.Grid.Slots[3].Hwnd].TrainerSlotIcon = "potion"
+        && SHA256File(CTStoragePath(AppDataDirectory)) = hash,
+        "Icon chooser failed to stage both fields without writing the library.")
+    CTGuiFixtureSelectSlotMenu(context, 3, "Choose Icon", () => IsObject(context.IconPicker))
+    picker := context.IconPicker
+    CTGuiFixtureChooseIconRow(picker, 2)
+    picker.Edit.Value := "Cancelled custom label"
+    CTGuiFixtureActivate(picker.Buttons["Cancel"], () => picker.Closed, false, "Cancel icon chooser")
+    CTGuiFixtureAssert(CTDraftGridState(context.Draft).Slots[3].Icon = "potion"
+        && CTDraftGridState(context.Draft).Slots[3].Label = "Fish Pot XP", "Chooser Cancel changed appearance.")
+    CTGuiFixtureSelectSlotMenu(context, 3, "Clear label", () => CTDraftGridState(context.Draft).Slots[3].Label = "")
+    CTGuiFixtureAssert(CTDraftGridState(context.Draft).Slots[3].Icon = "potion", "Clear label removed icon.")
+    CTGuiFixtureSelectSlotMenu(context, 3, "Choose Icon", () => IsObject(context.IconPicker))
+    picker := context.IconPicker
+    picker.Edit.Value := "Fish Pot XP"
+    CTGuiFixtureActivate(picker.Buttons["Apply"], () => picker.Closed, false, "Apply only a custom name")
+    CTGuiFixtureSelectSlotMenu(context, 3, "Clear icon", () => CTDraftGridState(context.Draft).Slots[3].Icon = "")
+    CTGuiFixtureAssert(CTDraftGridState(context.Draft).Slots[3].Label = "Fish Pot XP", "Clear icon removed label.")
+    CTGuiFixtureSelectSlotMenu(context, 3, "Clear label", () => CTDraftGridState(context.Draft).Slots[3].Label = "")
+    CTGuiFixtureSelectSlotMenu(context, 9, "Assign Next", () => CTDraftGridState(context.Draft).Slots[9].Link = 1)
     CTGuiFixtureAssert(context.Draft.Page = 1 && InStr(context.Grid.Slots[9].Text, ">"),
         "Direct next assignment did not show its marker on the originating page.")
+    CTGuiFixtureActivate(context.Grid.Right, () => context.Draft.Page = 2, false, "Browse to Page 2")
+    CTGuiFixtureSelectSlotMenu(context, 10, "Assign Previous", () => CTDraftGridState(context.Draft).Slots[10].Link = -1)
+    CTGuiFixtureAssert(context.Draft.Page = 2
+        && ButtonFaces[context.Grid.Slots[10].Hwnd].TrainerSlotIcon = "previous-page", "Previous link changed the originating page.")
+    CTGuiFixtureSelectSlotMenu(context, 10, "Remove page key", () => !CTDraftGridState(context.Draft).Slots[10].Link)
+    CTGuiFixtureActivate(context.Grid.Left, () => context.Draft.Page = 1, false, "Return to Page 1")
+    CTGuiFixtureSelectSlotMenu(context, 4, "Toggle Quick Key action", () => CTDraftGridState(context.Draft).Slots[4].Marker = "#1")
+    CTGuiFixtureSelectSlotMenu(context, 4, "Remove Quick Key action", () => CTDraftGridState(context.Draft).Slots[4].Marker = "")
     CTGuiFixtureActivate(context.Grid.Slots[2], () => InStr(context.Grid.Slots[2].Text, "#1"), false, "Assign first quick key")
     CTGuiFixtureActivate(context.Grid.Slots[1], () => InStr(context.Grid.Slots[1].Text, "#2"), true, "Assign second quick key")
     CTGuiFixtureActivate(context.Grid.Next, () => context.Draft.Direction = 1, false, "Start page-key assignment")
@@ -965,6 +1102,28 @@ CTGuiFixtureNativeNavigation()
     }
 }
 
+CTGuiFixtureStageIconSample()
+{
+    global AppDataDirectory
+    CTGuiFixtureAssert(A_Args.Length && A_Args[1] = "--check-trainer-gui"
+        && InStr(AppDataDirectory, A_Temp "\tes3np-launcher-check-") = 1, "Icon sample requires disposable fixture.")
+    folder := AppDataDirectory "\trainer\icons"
+    CTGuiFixtureAssert(!FileExist(folder), "Unexpected icon fixture folder.")
+    DirCreate(folder)
+    encoded := "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAJElEQVR4nGOQkxSBowUpCIRLnGEQaiBGEbL4YNQwCIN1JMYDACoAsYGpGECMAAAAAElFTkSuQmCC", size := 0
+    CTGuiFixtureAssert(DllCall("crypt32\CryptStringToBinaryW", "WStr", encoded, "UInt", 0, "UInt", 1,
+        "Ptr", 0, "UInt*", &size, "Ptr", 0, "Ptr", 0), "Could not size synthetic fixture PNG.")
+    sample := Buffer(size)
+    CTGuiFixtureAssert(DllCall("crypt32\CryptStringToBinaryW", "WStr", encoded, "UInt", 0, "UInt", 1,
+        "Ptr", sample, "UInt*", &size, "Ptr", 0, "Ptr", 0), "Could not decode synthetic fixture PNG.")
+    for choice in CTSlotChoices()
+    {
+        file := FileOpen(folder "\" choice.Id ".png", "w", "CP0")
+        try CTGuiFixtureAssert(file.RawWrite(sample, size) = size, "Could not write disposable icon sample.")
+        finally file.Close()
+    }
+}
+
 CheckNativeTrainerGuiSmoke()
 {
     global LauncherGui, LauncherScale, LauncherHeading, AppDataDirectory, MacroRoot, MacroItems, MacroSessionLinks
@@ -990,6 +1149,7 @@ CheckNativeTrainerGuiSmoke()
             profiles.Push(CTRecord(A_Index, A_Index = 2 ? "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW" : "Native fixture " A_Index,
                 "LCtrl", ParseMacroQuickKeyPlan("1|-,-,-"), AFSequenceParse("camera"), AFSequenceParse("fish"), CTTimingDefaults()))
         CTStorageCommit(CTStorageEmpty(), profiles, "F8", "F9")
+        CTGuiFixtureStageIconSample()
         state := {Idle: true, ActiveId: 0, Starts: 0, Stops: 0}
         worker := {State: () => state, Start: CTGuiFixtureWorkerStart.Bind(state), Stop: CTGuiFixtureWorkerStop.Bind(state),
             Labels: () => Map("camera", "C", "pole", "R")}
